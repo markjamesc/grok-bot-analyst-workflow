@@ -405,6 +405,10 @@ def g3k(root):
             g.add(f"{lab} reconciles", False, f"unreadable: {e}")
             continue
         g.add(f"{lab} reconciles", n == exp, f"{n} rows; expected {exp}")
+    # Change 8: G3K also checks the assembled design package names the locked version (FR-01), before the lock card.
+    s3k = _plain(R_STEP["G3"][1], g)
+    design_version_checks(g, s3k)
+    assembled_version_checks(g, root, s3k, d)
     repair.cap_checks(g, gates_scope={"G3K", "G3S"})
     return g.result()
 
@@ -443,6 +447,7 @@ def g3(root):
     decision_flip_checks(g, d)
     rounding_tolerance_checks(g, d)
     design_version_checks(g, _plain(R_STEP["G3"][1], g))
+    assembled_version_checks(g, root, _plain(R_STEP["G3"][1], g), d)
     stale_nested_ref_checks(g, root, "design")
     review_checks(g, "artifacts/stage3/reviews/second_designer_compare.json", "second_designer", subj, "Second Designer compare")
     review_checks(g, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", subj, "Risk Reviewer red-team")
@@ -680,6 +685,62 @@ def design_version_checks(g, s3):
           + ("" if dv is not None else "; design_version has no version number"))
 
 
+VERSIONED_STAGE3_REF = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*docs/stage3/[\w./-]*?_v(\d+)\.[A-Za-z0-9]+)(?![\w])")
+SUPERSEDE_LINE = re.compile(r"supersed|replaced by|replaces\b|history", re.IGNORECASE)
+
+
+def assembled_files(root, s3, d):
+    """Project paths of the assembled design package: the locked design's deliverables and stage_records, the
+    review_subjects of GROK_DESIGN (the pin's design file), and the two design receipts themselves."""
+    s3 = s3 if isinstance(s3, dict) else {}
+    d = d if isinstance(d, dict) else {}
+    out = [R_STEP["G3"][1], GROK_DESIGN]
+    for x in s3.get("deliverables") or [] if isinstance(s3.get("deliverables"), list) else []:
+        p = x if isinstance(x, str) else (x.get("path") if isinstance(x, dict) else None)
+        if text(p):
+            out.append(p)
+    for x in s3.get("stage_records") or [] if isinstance(s3.get("stage_records"), list) else []:
+        if isinstance(x, dict) and text(x.get("path")):
+            out.append(x["path"])
+    out += [x for x in d.get("review_subjects") or [] if text(x)] if isinstance(d.get("review_subjects"), list) else []
+    return list(dict.fromkeys(out))
+
+
+def assembled_version_checks(g, root, s3, d):
+    """Slimming review change 8 (case02 FR-01: the assembled deliverables still named the v02 design files after the
+    design was locked at a later version; the Risk Reviewer caught it, G3 did not). Every versioned docs/stage3 path
+    named INSIDE an assembled design file (deliverables, stage records, review subjects, the design receipts) carries the
+    locked design version (fixture files: the fixture version). A line that says the path was superseded or replaced, or
+    that it is history, may name an older version. The file-name check of case02 change A7 stays as it is."""
+    s3 = s3 if isinstance(s3, dict) else {}
+    dv, fv = _version_number(s3.get("design_version")), _version_number(s3.get("fixture_version"))
+    wrong, unreadable = [], []
+    for rel in assembled_files(root, s3, d):
+        full = safe_rel(root, rel)
+        if full is None or not os.path.isfile(full):
+            unreadable.append(rel)
+            continue
+        try:
+            with open(full, "r", encoding="utf-8") as fh:
+                body = fh.read()
+        except UnicodeDecodeError:
+            continue   # binary files name no paths
+        g.use(rel)
+        for line in body.splitlines():
+            if SUPERSEDE_LINE.search(line):
+                continue
+            for m in VERSIONED_STAGE3_REF.finditer(line):
+                want = fv if "/fixtures/" in m.group(1) else dv
+                if want is not None and int(m.group(2)) != want:
+                    wrong.append(f"{rel} names {m.group(1)} (locked v{want:02d})")
+    g.add("Assembled design files name the locked design version", dv is not None and not wrong and not unreadable,
+          f"design_version {s3.get('design_version')!r}"
+          + (f"; older/other version named: {sorted(set(wrong))[:6]}" if wrong else "")
+          + (f"; assembled file missing: {unreadable[:4]}" if unreadable else "")
+          + ("" if dv is not None else "; design_version has no version number")
+          + ("" if wrong or unreadable or dv is None else "; every versioned docs/stage3 path inside the package matches"))
+
+
 def stale_nested_refs(root, stage):
     """Case02 change A10. [(send id, attachment, nested path, cited sha256)] for every {path, sha256} reference inside a
     JSON attachment of a send in artifacts/operations/<stage>.json that no longer matches the current file, and that is
@@ -889,6 +950,9 @@ def g4d(root):
         if ref:
             g.inputs.append(ref)
     repair.cap_checks(g)
+    # Change 15c: a later PASS supersedes an earlier FAIL receipt; no stale FAIL receipt is left current at close.
+    from gates import stage4_receipts
+    stage4_receipts.checks(g)
     r_stage_checks(g, "execution")
     # If the R Procedure Gate already recorded its Workflow Gate report (R `complete execution`), never overwrite it:
     # recompute every check without writing and require the recorded report to be unchanged.

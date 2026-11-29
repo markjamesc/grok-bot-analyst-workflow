@@ -116,6 +116,13 @@ def owner_approval_checks(g, root, ap, stage, label):
           f"approval {t} must be strictly after {basis} {prior} and not after now")
     ok_pc, det_pc = RC.recorded_precheck_ok(root, ap, stage)
     g.add(f"{label}: structured receipt checked before the approval", ok_pc, det_pc)
+    if stage == "3":
+        # Change 9: the approval cites the lock precheck record it was made after; that record is a PASS on the current files.
+        from gates import lockprecheck as LP
+        lp = ap.get("lockprecheck")
+        ok_lp, det_lp = LP.current_ok(root, ref=lp, before=ap.get("approval_timestamp")) if isinstance(lp, dict) \
+            else (False, "approval cites no lock precheck record (lockprecheck {path, sha256})")
+        g.add(f"{label}: lock precheck (G4a/G4b on the exact fixtures) PASS before the approval", ok_lp, det_lp)
 
 
 # ------------------------------------------------------------------------------------------------ tool (writes)
@@ -173,6 +180,12 @@ def approve(root, stage, cid, quote, expect):
         rec.update(claims_sha256=pc["receipts"][1]["sha256"],
                    deliverables=[ref_of(root, d.get("path")) for d in dl if isinstance(d, dict) and text(d.get("path"))])
     rec["receipt_precheck"] = pc
+    if stage == "3":
+        from gates import lockprecheck as LP
+        ok_lp, det_lp = LP.current_ok(root, before=h["TIMESTAMP"])
+        if not ok_lp:
+            raise SH.Refused(f"lock precheck (G4a/G4b on the exact fixtures) not PASS before the approval: {det_lp}")
+        rec["lockprecheck"] = LP.history_ref(root)
     write_json_atomic(rec, out)
     return rec
 

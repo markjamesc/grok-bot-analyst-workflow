@@ -10,6 +10,9 @@
 - Capture Stakeholder and owner chat messages with `python3 -m gates.stakeholder capture` (exact text, timestamp; never retype a message or type a hash), and, after `python3 -m gates.receipt check` PASSes on the receipt (owner card from the files), record a lock with `gates.stakeholder lock` only from the owner's own captured words, when the parent asks.
 - Seal each captured reply, chat message and sent packet (chmod a-w) when you capture or send it. Close a stage only after `python3 -m gates.close <closing gate> <root>` exits 0.
 - Run G3S through the Database Connector; the G3S record keeps the requested snapshot and each query's opened snapshot identity.
+- Before any Stage 3 lock card, run `python3 -m gates.lockprecheck <root>` (G4a/G4b on the exact fixtures); `gates.receipt check --stage 3` gives no card until it PASSes on the current files.
+- Before sending a Stage 4 packet, run `python3 -m gates.packet_kind check <root> <packet>`; a build packet carries the locked contract sections and no peer output.
+- In Stage 4, produce the versioned test reports with `python3 -m gates.versioned_reports` (never by hand), and supersede every FAIL receipt a later PASS replaced with `python3 -m gates.stage4_receipts supersede` before G4d.
 - Run G5P on every Stage 5 ledger before review and before placement; the G5P record binds the ledger and every report it reviewed, and goes into each Stage 5 review packet.
 - Never edit a gate during a live run, never substitute a manual stand-in for an implemented gate, and never waive or soften a FAIL.
 

@@ -44,7 +44,7 @@ from gates.derivability import derivability_checks, raised_in_replies
 INDEX = "artifacts/packets/index.json"
 FIELDS = ["PACKET_ID", "ROLE", "STAGE", "TASK", "INPUTS", "ALLOWED TO SEE", "NOT ALLOWED TO SEE", "RULES",
           "EXPECTED OUTPUT", "REPLY ENDS WITH"]
-OPTIONAL = ["SUPERSEDES"]
+OPTIONAL = ["SUPERSEDES", "KIND", "OUTPUT_RULES", "CHECKPOINT_OUTPUT_RULES", "CHECKPOINTS", "RECEIPT_DEPENDENCIES", "ACCEPTED_CODE"]  # kind fields: gates/packet_kind.py
 STAGES = {"1", "2", "2F", "3", "4", "5"}
 ROLES = {"lead-designer", "second-designer", "risk-reviewer", "sql-analyst", "analyst-r-a", "analyst-r-b"}
 DEFAULT_FORBIDDEN_PREFIXES = ["private/"]
@@ -224,6 +224,11 @@ def _check_packet(g, root, p, all_ids, forbidden_strings, forbidden_prefixes):
     if (f.get("STAGE") or [""])[0].strip().upper() == "5" and _norm_role((f.get("ROLE") or [""])[0]) in ("second-designer", "risk-reviewer"):
         ips = {m.group("path"): m.group("sha").lower() for m in (INPUT_RE.match(x) for x in in_lines) if m}
         precheck_checks(g, root, lab, ips)
+    if (f.get("STAGE") or [""])[0].strip().upper() == "4":
+        # Change 15b: a Stage 4 packet is complete for its kind (build packets carry the locked contract sections).
+        from gates import packet_kind
+        for name, ok_k, det_k in packet_kind.kind_checks(root, f, lab):
+            g.add(name, ok_k, det_k)
     tph = guards.placeholder_refs(root, [m.group("path") for m in (INPUT_RE.match(x) for x in in_lines) if m])
     g.add(f"{lab} no template placeholder references", not tph,
           (guards.describe(tph) + " -- " + guards.TEMPLATE_HINT) if tph else "none")

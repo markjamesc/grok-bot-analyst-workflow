@@ -27,6 +27,11 @@ and on the gate fixtures.
 | G6 Certificate | Implemented, tested | `stage_gates.g6` | requires the R `finalize` certificate (ported in `procedure.py`) and re-checks every hash it recorded | good path + 10 faults; R vs Python `finalize` verdict parity |
 | Structured receipt step | Implemented, tested | `receipt` (`python3 -m gates.receipt`), checked inside G1, G2, G3, G5, G6 | R receipt checks (`validate_stage_receipt`) | `test_slim_review_fixes.py` |
 | Owner approvals, Stages 3 and 5 | Implemented, tested | `approval` (`python3 -m gates.approval`), checked inside G3, G5, G6 | none | `test_slim_review_fixes.py`, `test_planted_defects_v01.py` (5 planted defects) |
+| Lock precheck (no Stage 3 card before G4a/G4b pass on the fixtures) | Implemented, tested | `lockprecheck` (`python3 -m gates.lockprecheck`), checked inside `receipt check --stage 3`, `approval approve --stage 3`, G3 | real G4a/G4b on a mirror of the fixtures | `test_r2_stage34_tooling.py` |
+| Assembled design names the locked version | Implemented, tested | `stage_gates.assembled_version_checks` in G3K and G3 | none | `test_r2_stage34_tooling.py` |
+| Versioned test reports for m_validation | Implemented, tested | `versioned_reports` (`python3 -m gates.versioned_reports`) | ported R m_validation run on the output | `test_r2_stage34_tooling.py` |
+| Packet-kind completeness (Stage 4) | Implemented, tested | `packet_kind` (`python3 -m gates.packet_kind check`), checked inside G0 | none | `test_r2_stage34_tooling.py` |
+| Stale FAIL Stage 4 receipts | Implemented, tested | `stage4_receipts` (`python3 -m gates.stage4_receipts list|supersede`), checked inside G4d | none | `test_r2_stage34_tooling.py` |
 | Stage close check | Implemented, tested | `close.close_check` (`python3 -m gates.close`) | none (reads recorded verdicts) | certified-base PASS + G3 FAIL refused + changed input + missing record + CLI exit codes (`test_case03_changes.py`) |
 | GP Assembly regression | Implemented, tested | `gp_assembly`, `assembly` | none | 16 assembly + 6 GP tests |
 | Repair cap (3, then ESCALATE) | Implemented, tested | `repair` | — | in G3K/G4d tests |
@@ -45,6 +50,10 @@ python3 -m gates.packet promote <project_root> <packet id>   # captured -> answe
 python3 -m gates.stakeholder init|capture|statement|lock <project_root> --stage 1|2 ...   # live Stakeholder chat (docs/handoff.md); lock needs --expect-sha256
 python3 -m gates.receipt render|check <project_root> --stage 1..5 [--expect-sha256 <sha>[,<sha>]]   # structured receipt step, owner card
 python3 -m gates.approval capture|approve <project_root> --stage 3|5 ...   # owner design / finish approval from captured words
+python3 -m gates.lockprecheck <project_root>   # Stage 3: G4a/G4b on the exact fixtures; required before any Stage 3 card or approval
+python3 -m gates.packet_kind check <project_root> <packet path>   # Stage 4: packet complete for its kind, before send
+python3 -m gates.versioned_reports <project_root> --receipt <methodology receipt> --out <new receipt>   # m_validation reports
+python3 -m gates.stage4_receipts list|supersede <project_root> ...   # stale FAIL Stage 4 receipts
 python3 -m gates.workflow_gate <project_root> [--dry-run]
 GATES_FRAMEWORK_ROOT=<R repo> python3 -m gates.procedure start|begin|complete|status|finalize|amend|successor <root> ...
 python3 -m gates.assembly <project_root> <split.json> [--report-only]

@@ -10,6 +10,8 @@ Commands (exit 0 PASS / written, 1 FAIL / refused, 2 usage):
   python3 -m gates.receipt render <root> --stage 1|2|3|4|5     # writes docs/receipts/<receipt name>.md for each receipt
   python3 -m gates.receipt check  <root> --stage 1|2|3|4|5 [--expect-sha256 <64 hex>[,<64 hex>]]
       prints the owner card (path, bytes, sha256 of each receipt and view, generated from the files) and every check.
+      The card is printed only when every check PASSes; at Stage 3 that includes a current lock precheck PASS
+      (python3 -m gates.lockprecheck: G4a/G4b on the exact fixtures, change 9).
 
 A view is never typed: it is render(receipt), byte for byte, and names the receipt's sha256 and bytes. An edited
 view, a missing view, or a view of an older receipt fails the precheck. Hashes on the card come from the files; an
@@ -122,6 +124,11 @@ def precheck(root, stage, expect=None):
         vraw = _read(root, vrel)
         add(f"{vrel}: view rendered from the current receipt", vraw is not None and vraw == render(rel, raw),
             "view == render(receipt) byte for byte" if vraw is not None else f"{vrel} missing; run gates.receipt render")
+    if str(stage) == "3":
+        # Change 9 (owner rule: no lock card until the next stage's entry gates pass on the exact files): no Stage 3 lock card until G4a/G4b pass on the exact fixtures.
+        from gates import lockprecheck as LP
+        ok_lp, det_lp = LP.current_ok(root)
+        add("Lock precheck: G4a/G4b PASS on the exact fixtures (no Stage 3 card before it)", ok_lp, det_lp)
     return checks
 
 
@@ -213,7 +220,9 @@ def main(argv=None):
         expect = LIST_SEP.split(a[i].strip()) if i < len(a) else [""]
     checks = precheck(root, stage, expect)
     ok = bool(checks) and all(c["result"] == PASS for c in checks)
-    print(json.dumps({"result": PASS if ok else FAIL, "stage": stage, "card": card(root, stage), "checks": checks}, indent=1))
+    # Change 9: no owner card is produced unless every check passes (the card is what the owner approves).
+    print(json.dumps({"result": PASS if ok else FAIL, "stage": stage, "card": card(root, stage) if ok else None,
+                      **({} if ok else {"card_withheld": "no owner card until every check PASSes"}), "checks": checks}, indent=1))
     return 0 if ok else 1
 
 

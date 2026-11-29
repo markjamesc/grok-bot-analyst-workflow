@@ -2,6 +2,56 @@
 
 All notable changes to this design draft are recorded here. Dates are America/Chicago.
 
+## 0.7.1 — 2026-11-29 (slimming-review round 2: Stage 3 lock precheck, design version, Stage 4 tooling; local branch, not pushed)
+
+Builds changes 9, 8 and 15 of the slimming review's merged change list (changes 8 and 15 were open in 0.7.0). No existing
+check is removed or loosened; each change adds checks, and each new check has the negative tests the review names
+(`gates/tests/test_r2_stage34_tooling.py`).
+
+- **Change 9, lock precheck** (`gates/lockprecheck.py`). No Stage 3 lock card until G4a and G4b pass on the exact fixtures
+  (owner rule: no lock card until the next stage's entry gates pass on the exact files): the real G4a/G4b run on a mirror where each output is a locked worked answer; a gate crash is a FAIL;
+  only three named checks that cannot hold before the lock are not counted. `gates.receipt check --stage 3` withholds the
+  card (the card is now printed only when every receipt check PASSes, at every stage), `gates.approval approve --stage 3`
+  refuses, and G3 FAILs unless the cited precheck is a PASS on the current files made no later than the approval. Replays:
+  case02 v04 bare-float tolerance (fixture and output) and blank F1 keys FAIL; the well-shaped fixtures PASS.
+- **Change 8, assembled design names the locked version** (G3K and G3). Versioned `docs/stage3/..._vNN` paths named inside
+  the assembled design files must carry the locked design version (fixtures: the fixture version); supersession/history
+  lines are exempt. Replay of case02 FR-01 FAILs G3K and G3; the corrected assembly PASSes. The A7 file-name check now
+  also runs at G3K.
+- **Change 15a, versioned test reports** (`gates/versioned_reports.py`). Produces every report m_validation requires (20
+  with eight metamorphic relations) from recorded evidence, bound to the locked validation components; failing evidence is
+  written as FAIL; write-once reports and a new methodology receipt.
+- **Change 15b, packet-kind completeness** (`gates/packet_kind.py`, inside G0). Stage 4 build packets carry the locked
+  contract sections (equal to the locked design) and accepted code, and no peer or comparison output; review packets ask
+  for must fix / advisory. An ACC002-style incomplete packet FAILs before send and `packet promote` refuses it.
+- **Change 15c, stale FAIL receipts** (`gates/stage4_receipts.py`, inside G4d). A FAIL receipt left beside the cited PASS
+  receipt FAILs G4d until it is superseded in `artifacts/stage4/receipt_supersessions.json`.
+- **Docs.** gates.md records the Lead ruling on the "strictly later than the previous stage" order (Stage 3: later of R
+  framing completion and the Stage 2 owner lock, else the Stage 2 lock; Stage 5: R execution completion, else the Stage 3
+  approval) and that a Stage 5 approval may equal the R finish time; README, gate-runner role updated.
+
+Known limits (not built; recorded so no one assumes they are covered):
+- Change 5: nonce-bound review replies and operations ledgers written at dispatch/intake are not built; replies are still
+  matched by `ANSWERED <id>` and the ledgers are written by the operations role.
+- Change 6: templates' exact required lines and one parser shared by Parent preflight and G0 are not built.
+- Change 12: soft size budget and findings-only reviews are procedure text only; nothing measures or enforces them.
+- Change 13: the docs and schema alignments (capacity_stance, who supplies review_subjects, owner_holds example,
+  decision_thresholds number/value, Stage 1-2 role mapping, Sunday questions in packets) are not all done; only the items
+  documented in gates.md are.
+- Change 14: the R framing review-subject pattern is not added; R `complete framing` PASS is not framing closure, and G2
+  stays mandatory.
+- Change 17: the Sunday accuracy rows are not all enforced by gates (decision-flip fixtures and rounding tolerances are;
+  Stage 1 status-quo/defer rows, Stage 2 alternative explanation, Stage 5 best-justified action and separate causal claim
+  are not).
+- Change 19: companion and status-word checks exist from case03, but the number-word replay (case02 C74-C79) and the full
+  G5P/G5 cross-check row were not built or re-verified here.
+- Change 20: Stage 4 gate records are not sealed, the harness result is not a G4c input, and G4d does not bind G4a/G4b by
+  hash beyond "PASS and current".
+- The design-lock placeholder guard still false-alarms on a real sentence such as "Replace every NNN suffix..." (it is a
+  port of the R check; fixing it needs an R change for parity).
+- The G2F owner decision is still a bare `approval_ok` (non-placeholder text and a timestamp), not the captured-words
+  approval used for Stages 3 and 5.
+
 ## 0.7.0 — 2026-11-29 (slimming-review fixes, local branch, not pushed)
 
 Fixes called for by the accuracy-first slimming review of Stages 2-5 (2026-11-23) and the lock-receipt step draft. No

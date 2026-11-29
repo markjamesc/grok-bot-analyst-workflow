@@ -268,14 +268,17 @@ def add_stage3(root, sql_overrides=None):
 def approve_design(root, text="Approved: design hash as listed", timestamp=None):
     """Owner design approval in the hardened form (gates/approval.py): the owner's captured words, a seconds-precision
     time after the framing step, and the structured-receipt precheck recorded."""
+    from gates import lockprecheck as LP
     from gates import receipt as RC
-    ts = timestamp or _now_ts()
     render_receipt_views(root, "3")
+    LP.record(root, LP.run(root))   # change 9: the lock precheck runs before any Stage 3 card or approval
+    ts = timestamp or _now_ts()
     wj(root, "artifacts/stage3_owner_approval.json", {"design_sha256": sha(os.path.join(root, "artifacts/stage3_locked_design.json")),
                                                      "grok_design_sha256": sha(os.path.join(root, "artifacts/stage3_grok_design.json")),
                                                      "approval_text": text, "approval_timestamp": ts,
                                                      "capture": owner_capture(root, "3", text, ts),
-                                                     "receipt_precheck": RC.precheck_record(root, "3")})
+                                                     "receipt_precheck": RC.precheck_record(root, "3"),
+                                                     "lockprecheck": LP.history_ref(root)})
 
 
 def add_stage4_outputs(root, overrides=None):
