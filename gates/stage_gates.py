@@ -20,6 +20,7 @@ from gates import methodology as M
 from gates import procedure as P
 from gates import guards, reconcile, repair, sql_select_only
 from gates import stakeholder as SH
+from gates import approval as AP
 from gates import workflow_gate as WG
 from gates.common import (FAIL, GATE_DIR, PASS, PLACEHOLDER_RE, Gate, ToolError, approval_ok, gate_record_current, gate_record_read, ref_current, ref_of,
                           review_checks, safe_rel, sha256_file, text, write_once, TIMESTAMP_RE)
@@ -135,12 +136,16 @@ def stage2_conversation_checks(g, f):
     if c1 and c2:
         g.add("Stage 2 chat: same brief as Stage 1", c1.rec.get("brief") == c2.rec.get("brief"), "brief {path, sha256} equal in both records")
     ts = SH.source_checks(g, "Framing", f.get("sources"), convs, brief)
-    allowed = SH.numbers(brief)
+    # Slimming review change 1 (probe P5): the brief and owner-authorised quotes are read with spelled numbers, and clock
+    # times are skipped, so a brief that says "ten" traces a threshold of 10. The threshold side is read as written.
+    # The check itself is kept whole: it caught the wait-trigger numbers placed inside the threshold (practice run
+    # 2026-11-23, F5: untraced 15, 25, 5 ...), and that replay must still FAIL.
+    allowed = SH.numbers(brief, words=True)
     for c in convs:
         for s in c.statements.values():
             if s.get("kind") in ("rule_change", "twist") and SH._in(s.get("quote"), c.bodies.get(s.get("capture"))) \
                     and SH._authorized(c, s):
-                allowed |= SH.numbers(s.get("quote"))
+                allowed |= SH.numbers(s.get("quote"), words=True)
     th = f.get("threshold")
     th_nums = SH.numbers(json.dumps(th) if not isinstance(th, str) else th)
     extra = sorted(th_nums - allowed)
@@ -152,7 +157,9 @@ def stage2_conversation_checks(g, f):
 
 # ------------------------------------------------------------------------------------------------ G2F feasibility
 F_TOP = {"stage", "questions", "owner_decision", "sources"}
-F_Q = {"question_id", "feasibility", "reason", "structure", "quality"}
+F_Q = {"question_id", "feasibility", "reason", "structure", "quality", "terms"}
+F_TERM = {"term", "confirmed", "reason"}
+FEAS_RANK = {"yes": 2, "partly": 1, "no": 0}
 F_STRUCT = {"table", "column", "type", "nullable", "primary_key", "foreign_key", "grain", "description", "available"}
 F_QUAL = {"table", "column", "issue", "null_rate", "duplicate_rate", "coverage", "freshness", "note", "severity"}
 F_SOURCE = {"name", "kind", "description"}
@@ -204,7 +211,25 @@ def g2f(root):
     leaks = [p for p, k, v in _walk(fz) if isinstance(v, str) and ("answer_key" in v.lower() or "answer key" in v.lower())]
     g.add("Structure and quality only (no values, no answer key)", not bad and not leaks,
           f"forbidden keys {bad}; answer-key mentions {leaks}" if bad or leaks else "ok")
-    needs_owner = any(isinstance(q, dict) and q.get("feasibility") in ("partly", "no") for q in qs)
+    # Slimming review 1C / change 7 (case01 RR-2F-01): a question-level "yes" can hide a term confirmed only "partly".
+    # Term confirmations are read; the weakest of the question and its terms decides whether the owner must rule.
+    weak_terms = []
+    for i, q in enumerate(qs):
+        q = q if isinstance(q, dict) else {}
+        lab = f"Question {q.get('question_id', i)}"
+        terms = q.get("terms", [])
+        ok_t = isinstance(terms, list) and all(isinstance(t, dict) and set(t) <= F_TERM and text(t.get("term"))
+                                               and t.get("confirmed") in FEAS_RANK for t in terms)
+        g.add(f"{lab} term confirmations well-formed", ok_t, f"terms: [{{term, confirmed yes|partly|no, reason?}}] (keys {sorted(F_TERM)})")
+        qrank = FEAS_RANK.get(q.get("feasibility"), 0)
+        below = [t.get("term") for t in (terms if ok_t else []) if FEAS_RANK[t["confirmed"]] < qrank]
+        weak_terms += [t.get("term") for t in (terms if ok_t else []) if t["confirmed"] in ("partly", "no")]
+        od = fz.get("owner_decision")
+        ruled = approval_ok(od) and isinstance(od, dict) and od.get("decision") in ("proceed", "stop")
+        g.add(f"{lab} no term weaker than the question unless the owner ruled", not below or ruled,
+              "question feasibility equals its weakest term, or an owner_decision records the ruling"
+              + (f"; weaker terms: {below}" if below else ""))
+    needs_owner = any(isinstance(q, dict) and q.get("feasibility") in ("partly", "no") for q in qs) or bool(weak_terms)
     if needs_owner:
         od = fz.get("owner_decision")
         g.add("Owner decision on partly/no", approval_ok(od) and isinstance(od, dict) and od.get("decision") in ("proceed", "stop"),
@@ -432,7 +457,15 @@ def g3(root):
     g.add("Owner approved the exact design hash", approval_ok(ap) and cur_design is not None and cur_grok is not None
           and str(ap.get("design_sha256", "")).lower() == cur_design and str(ap.get("grok_design_sha256", "")).lower() == cur_grok,
           "stage3_owner_approval.json design_sha256 and grok_design_sha256 must equal the current files")
+    _use_capture(g, ap)
+    AP.owner_approval_checks(g, root, ap, "3", "Owner design approval")
     return g.result()
+
+
+def _use_capture(g, ap):
+    cap = ap.get("capture") if isinstance(ap, dict) else None
+    if isinstance(cap, dict) and text(cap.get("path")) and safe_rel(g.root, cap["path"]) is not None:
+        g.use(cap["path"])
 
 
 # Fields the nested R Workflow Gate (gates/workflow_gate.py, run inside G4d) reads from the locked Stage 3 design.
@@ -963,6 +996,8 @@ def g5(root):
     status_word_checks(g, root, [pth for pth in dpaths if text(pth)] + comps)
     stale_nested_ref_checks(g, root, "finish")
     finish_order_checks(g, root, c, ap5 or {}, comps)
+    _use_capture(g, ap5)
+    AP.owner_approval_checks(g, root, ap5 or {}, "5", "Owner finish approval")
     subj = [CLAIMS] + [pth for pth in dpaths if text(pth)] + comps
     review_checks(g, S5_REVIEWS[0], "second_designer", subj, "Second Designer inference")
     review_checks(g, S5_REVIEWS[1], "risk_reviewer", subj, "Risk Reviewer numbers")
@@ -1366,6 +1401,8 @@ def g6(root):
           and str(ap.get("claims_sha256", "")).lower() == cur_claims and bool(adl) and adl == cdl
           and all(ref_current(root, {"path": k, "sha256": v}) for k, v in adl.items()),
           "stage5_owner_approval.json claims_sha256 and deliverables must equal the current claims ledger and files")
+    _use_capture(g, ap)
+    AP.owner_approval_checks(g, root, ap, "5", "Owner finish approval")
     # R Procedure Gate certificate, and every hash it recorded still current
     cert = g.load(R_CERT, "R final certificate") or {}
     g.add("R certificate PASS", cert.get("result") == PASS and cert.get("certified") is True

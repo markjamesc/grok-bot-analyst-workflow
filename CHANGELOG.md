@@ -2,6 +2,44 @@
 
 All notable changes to this design draft are recorded here. Dates are America/Chicago.
 
+## 0.7.0 — 2026-11-29 (slimming-review fixes, local branch, not pushed)
+
+Fixes called for by the accuracy-first slimming review of Stages 2-5 (2026-11-23) and the lock-receipt step draft. No
+check that caught a real defect is removed; every change below adds or narrows a check, and every new check has a planted
+failure in the tests.
+
+- **Number trace (G1 and G2).** Clock times (9:41, 09:41:05 am) are not read as numbers; the brief and owner-authorised
+  quotes are read with spelled numbers ("twelve" traces 12, "ten" traces 10). Invented numbers are still untraced, and the
+  wait-trigger-in-threshold defect still FAILs G2. Ends the v03 ST1-20/ST1-23 false alarms and probe P5.
+- **Structured receipt step** (`gates/receipt.py`). The owning role writes the receipt JSON; the view is rendered from it;
+  `gates.receipt check` prints the owner card from the files. Lock and approval tools refuse unless the check PASSes;
+  G1, G2, G3, G5 and G6 verify the stored precheck still matches the current receipt and view.
+- **Stage 1-2 lock** (`gates.stakeholder lock`). `--expect-sha256` (required on the CLI) binds the owner-approved digest;
+  the lock must be strictly later than every capture it relies on (probe P6 tie now FAILs); captures need seconds; the
+  tool refuses a non-plain lock quote and a lock that is not strictly later.
+- **Stage 3 and 5 approvals** (`gates/approval.py`). Owner-captured words, plain approval words, seconds-precision time
+  equal to the capture, strictly later than the previous stage and not in the future, receipt precheck stored. Probes
+  P1-P4 (refusal text, 2020 timestamps) now FAIL G3/G5; G6 applies the same checks. The older exact-hash checks stay.
+- **G2F term confirmations.** A question-level "yes" with a term confirmed partly/no FAILs unless an owner_decision exists
+  (case01 RR-2F-01).
+- **Tests.** `gates/tests/test_slim_review_fixes.py` (regressions), `gates/tests/test_planted_defects_v01.py` (5 planted
+  defects), `gates/tests/slim_bases.py`; the synthetic fixture now renders receipt views and writes approvals in the
+  hardened form.
+
+Cuts (procedure only; no gate check is removed, no code needed):
+- Extra post-capture G0 and any G0 between G5 and G6: re-checks unchanged files; `packet promote` runs G0 itself and one
+  fresh G0 before every close stays (review 1A row 9, 4A row 5).
+- Second G0 around each Database Connector exchange: the exchange is outside the packet index (review 1A row 12).
+- Per-intermediate-gate Coordinator go (G3K, G3S, G4a-c) and separate activation rounds: no recorded catch; decided once at
+  the stage-closing gate (review 1A row 1, 2A row 4).
+- Full re-review of wording-only revisions becomes confirm-only; the whole current file is still sent because review
+  coverage binds the current hash (review 1A row 6).
+
+Not in this change (open): nonce/ledger-writing intake tooling (change 5), template/derivability parser unification
+(change 6), G3K locked-version naming (change 8), Stage 4 versioned-report tool and packet-kind completeness (change 15),
+G4c sealed records (change 20), the R framing review-subject pattern (change 14; G2 stays mandatory), the methodology
+"Replace..." placeholder false alarm (R-ported check; needs an R change for parity).
+
 ## 0.6.4 — 2026-11-22 (repair round 4)
 
 Fixes for false passes the third independent review reproduced on 0.6.3 (e1f257a). Lessons L47–L50.

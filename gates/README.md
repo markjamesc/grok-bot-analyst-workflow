@@ -25,6 +25,8 @@ and on the gate fixtures.
 | G5 Claims | Implemented, tested | `stage_gates.g5` | R `complete finish` checks (validate_stage_receipt incl. m_finish claim ledger and m_ai, operations ledger, closure) | good path + 12 faults; R stage-check parity; companion (2), status-word and triage (4), uncovered_claims and finding-id (3) tests (`test_case03_changes.py`) |
 | G5P Stage 5 precheck | Implemented, tested | `stage_gates.g5p` | none (runs exactly the G5 claim and content checks; no R or review checks) | mirror test + unplaced-ledger, CSV, path, threshold and hold tests (`test_case02_changes.py`); companion, status-word and stale-reference tests (`test_case03_changes.py`) |
 | G6 Certificate | Implemented, tested | `stage_gates.g6` | requires the R `finalize` certificate (ported in `procedure.py`) and re-checks every hash it recorded | good path + 10 faults; R vs Python `finalize` verdict parity |
+| Structured receipt step | Implemented, tested | `receipt` (`python3 -m gates.receipt`), checked inside G1, G2, G3, G5, G6 | R receipt checks (`validate_stage_receipt`) | `test_slim_review_fixes.py` |
+| Owner approvals, Stages 3 and 5 | Implemented, tested | `approval` (`python3 -m gates.approval`), checked inside G3, G5, G6 | none | `test_slim_review_fixes.py`, `test_planted_defects_v01.py` (5 planted defects) |
 | Stage close check | Implemented, tested | `close.close_check` (`python3 -m gates.close`) | none (reads recorded verdicts) | certified-base PASS + G3 FAIL refused + changed input + missing record + CLI exit codes (`test_case03_changes.py`) |
 | GP Assembly regression | Implemented, tested | `gp_assembly`, `assembly` | none | 16 assembly + 6 GP tests |
 | Repair cap (3, then ESCALATE) | Implemented, tested | `repair` | — | in G3K/G4d tests |
@@ -40,7 +42,9 @@ python3 -m gates.attempt <GATE_ID> <project_root> <attempt id>  # exit 0 only if
 python3 -m gates.run G5P <project_root> --ledger=<claims json>   # precheck any ledger before review or placement
 python3 -m gates.close <CLOSING_GATE> <project_root>  # exit 0 only if the stage may be sealed closed (G1 G2 G2F G3 G4d G5 G6)
 python3 -m gates.packet promote <project_root> <packet id>   # captured -> answered, only on a G0 PASS
-python3 -m gates.stakeholder init|capture|statement|lock <project_root> --stage 1|2 ...   # live Stakeholder chat (docs/handoff.md)
+python3 -m gates.stakeholder init|capture|statement|lock <project_root> --stage 1|2 ...   # live Stakeholder chat (docs/handoff.md); lock needs --expect-sha256
+python3 -m gates.receipt render|check <project_root> --stage 1..5 [--expect-sha256 <sha>[,<sha>]]   # structured receipt step, owner card
+python3 -m gates.approval capture|approve <project_root> --stage 3|5 ...   # owner design / finish approval from captured words
 python3 -m gates.workflow_gate <project_root> [--dry-run]
 GATES_FRAMEWORK_ROOT=<R repo> python3 -m gates.procedure start|begin|complete|status|finalize|amend|successor <root> ...
 python3 -m gates.assembly <project_root> <split.json> [--report-only]

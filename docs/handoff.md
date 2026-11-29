@@ -58,7 +58,9 @@ The Stakeholder gets no packet. It is briefed with exactly two files, the public
 python3 -m gates.stakeholder init <root> --stage 1 --brief <brief> --persona <persona> --run-kind live
 python3 -m gates.stakeholder capture <root> --stage 1 --id S1-M01 --speaker stakeholder --timestamp <ISO with zone> --text-file <exact chat text>
 python3 -m gates.stakeholder statement <root> --stage 1 --id ST1 --capture S1-M01 --kind brief_fact --quote "<exact words>" --brief-quote "<brief line>"
-python3 -m gates.stakeholder lock <root> --stage 1 --capture <owner capture id> --quote "<owner's lock words>"
+python3 -m gates.receipt render <root> --stage 1        # the view is rendered from the receipt the Lead wrote
+python3 -m gates.receipt check <root> --stage 1         # owner card: bytes and sha256 from the files; must PASS
+python3 -m gates.stakeholder lock <root> --stage 1 --capture <owner capture id> --quote "<owner's lock words>" --expect-sha256 <sha256 from the card>
 ```
 
 - The text file holds the message exactly as it appears in the chat (copied from the chat record, not retyped). The tool writes `captures/stage<N>_chat/<id>.txt` once, read-only, computes its sha256 and regenerates `SHA256SUMS`.

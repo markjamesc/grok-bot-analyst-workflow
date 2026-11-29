@@ -130,8 +130,42 @@ def add_live_stakeholder(root):
     """Stages 1 and 2 as captured group chats: brief, persona, captures, statements and the owner locks."""
     wt(root, "inputs/public/brief.md", BRIEF)
     wt(root, "inputs/stakeholder/persona.md", PERSONA)
+    render_receipt_views(root, "1", "2")     # structured-receipt step: views rendered before the owner locks
     add_conversation(root, "1", CHAT1, STATEMENTS1, "S1-M04", "Confirm Stage 1 as written, lock it.")
     add_conversation(root, "2", CHAT2, STATEMENTS2, "S2-M02", "Approved, lock the framing.")
+
+
+def render_receipt_views(root, *stages):
+    """Render the readable views of the stage receipts (gates/receipt.py); a receipt that does not parse is skipped so a
+    planted defect still reaches the gate."""
+    from gates import receipt as RC
+    for st in stages:
+        try:
+            RC.render_views(root, st)
+        except (FileNotFoundError, PermissionError, ValueError, UnicodeDecodeError):
+            pass
+
+
+def owner_capture(root, stage, text, timestamp):
+    """An owner capture for a Stage 3/5 approval (gates/approval.py layout), written directly so tests can make several."""
+    d = os.path.join(root, f"captures/stage{stage}_owner")
+    os.makedirs(d, exist_ok=True)
+    n = len([x for x in os.listdir(d) if x.endswith(".txt")]) + 1
+    cid = f"A{stage}-{n:02d}"
+    body = (f"CAPTURE_ID: {cid}\nSTAGE: {stage}\nSPEAKER: owner\nTIMESTAMP: {timestamp}\n---\n{text}\n").encode("utf-8")
+    with open(os.path.join(d, f"{cid}.txt"), "wb") as fh:
+        fh.write(body)
+    return ref(root, f"captures/stage{stage}_owner/{cid}.txt")
+
+
+def _now_ts():
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _step_done(root, step):
+    st = rj(root, "artifacts/procedure/run_state.json")
+    return st["completed_steps"][step]["completed_at_utc"]
 
 # Repair round 1 (2026-11-22): c3 totals exactly the threshold of 10 (TH1: expand only above 10), so an implementation that
 # uses >= 10 instead of > 10 writes "expand" for c3 and fails G4a against the worked answer and G4b against its peers.
@@ -231,10 +265,17 @@ def add_stage3(root, sql_overrides=None):
     approve_design(root)
 
 
-def approve_design(root, text="Approved: design hash as listed"):
+def approve_design(root, text="Approved: design hash as listed", timestamp=None):
+    """Owner design approval in the hardened form (gates/approval.py): the owner's captured words, a seconds-precision
+    time after the framing step, and the structured-receipt precheck recorded."""
+    from gates import receipt as RC
+    ts = timestamp or _now_ts()
+    render_receipt_views(root, "3")
     wj(root, "artifacts/stage3_owner_approval.json", {"design_sha256": sha(os.path.join(root, "artifacts/stage3_locked_design.json")),
                                                      "grok_design_sha256": sha(os.path.join(root, "artifacts/stage3_grok_design.json")),
-                                                     "approval_text": text, "approval_timestamp": "2026-11-09T12:00:00-06:00"})
+                                                     "approval_text": text, "approval_timestamp": ts,
+                                                     "capture": owner_capture(root, "3", text, ts),
+                                                     "receipt_precheck": RC.precheck_record(root, "3")})
 
 
 def add_stage4_outputs(root, overrides=None):
@@ -323,10 +364,16 @@ def add_stage5(root, claims=None):
            [{"id": "RR5-01", "class": "advisory", "status": "open"}])
 
 
-def approve_finish(root, text="Approved: finish package as listed"):
+def approve_finish(root, text="Approved: finish package as listed", timestamp=None):
+    """Owner finish approval in the hardened form. The R project here completed every step at build time, so the
+    approval is stamped at the R finish completion (allowed: not after it) and is later than the execution step."""
+    from gates import receipt as RC
+    ts = timestamp or _step_done(root, "finish")
+    render_receipt_views(root, "5")
     return wj(root, "artifacts/stage5_owner_approval.json", {
         "claims_sha256": sha(os.path.join(root, "artifacts/stage5_claims.json")),
-        "deliverables": [ref(root, d) for d in DELIVERABLES], "approval_text": text, "approval_timestamp": "2026-11-10T09:00:00-06:00"})
+        "deliverables": [ref(root, d) for d in DELIVERABLES], "approval_text": text, "approval_timestamp": ts,
+        "capture": owner_capture(root, "5", text, ts), "receipt_precheck": RC.precheck_record(root, "5")})
 
 
 def packet_text(root, pid, role="Risk Reviewer", stage="4", inputs=None, extra="", expected="artifacts/stage4/reviews/risk_reviewer_g4c.json",
