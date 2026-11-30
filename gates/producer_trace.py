@@ -83,6 +83,23 @@ def ignored(rel):
     return False
 
 
+def parse_writes(files, root):
+    """rc14 (review recheck v13, M6 sweep): sorted project-relative paths of the regular project files opened write-only
+    (O_WRONLY) in the strace -ff output files: outputs and logs the producer wrote, which are not reads."""
+    rroot = os.path.realpath(root)
+    out = set()
+    for f in files:
+        with open(f, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                m = _LINE.match(line.rstrip("\n"))
+                if not m or _is_read(m.group(1), m.group(2)) or "O_DIRECTORY" in m.group(2) or "O_PATH" in m.group(2):
+                    continue
+                path = os.path.realpath(_unescape(m.group(4)))
+                if (path == rroot or path.startswith(rroot + os.sep)) and os.path.isfile(path):
+                    out.add(os.path.relpath(path, rroot).replace(os.sep, "/"))
+    return sorted(out)
+
+
 def parse_traces(files, root):
     """Sorted project-relative paths of the regular project files opened for reading in the strace -ff output files."""
     rroot = os.path.realpath(root)
@@ -141,6 +158,7 @@ def run_traced(root, producer, tables, timeout=TIMEOUT):
         res["exit"] = r.returncode
         res["stderr"] = "\n".join(r.stderr.decode("utf-8", "replace").strip().splitlines()[-5:])
         res["reads"] = parse_traces(glob.glob(os.path.join(tmp, "trace*")), root)
+        res["writes"] = parse_writes(glob.glob(os.path.join(tmp, "trace*")), root)      # rc14: writes are not reads
         if os.path.isfile(outp):
             with open(outp, encoding="utf-8", newline="") as fh:
                 res["output"] = fh.read()

@@ -73,7 +73,14 @@ def lint(sql):
     words = {w.upper() for w in re.findall(r"[A-Za-z_][A-Za-z_0-9]*", body)}
     bad = sorted(words & set(FORBIDDEN))
     if bad:
-        probs.append(f"forbidden keywords: {bad}")
+        # rc14 (review recheck v13, SQL sweep): the refusal names a repair. replace() stays refused by the pinned guard
+        # (item 7, P6): it shares the REPLACE statement's keyword
+        fix = (" (write and session statements are not allowed; if a word is a column or table name, write it in double "
+               f"quotes, e.g. \"{bad[0].lower()}\"")
+        if "REPLACE" in bad:
+            fix += "; replace() is refused by the pinned guard: do the text change in the R or Python build, or with "
+            fix += "substr() and instr()"
+        probs.append(f"forbidden keywords: {bad}{fix})")
     return probs
 
 

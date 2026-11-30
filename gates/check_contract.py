@@ -588,6 +588,20 @@ def outside_references(root, rel, helpers=None, hashed=()):
     return list(dict.fromkeys(out))
 
 
+# rc14 (review recheck v13, M6 sweep): a path joined from literal parts only (os.path.join('shared', 'limits.txt'),
+# file.path('shared', 'limits.txt')) is a literal path too
+_LIT_JOIN = re.compile(r"""(?:os\.path\.join|file\.path)\(\s*((?:(['"])[^'"\n]*\2\s*,\s*)*(['"])[^'"\n]*\3)\s*\)""")
+
+
+def _joined_literals(text_):
+    out = []
+    for m in _LIT_JOIN.finditer(text_):
+        parts = re.findall(r"""(['"])([^'"\n]*)\1""", m.group(1))
+        if len(parts) > 1:
+            out.append("/".join(p for _q, p in parts))
+    return out
+
+
 def unseen_literal_paths(root, rel, helpers, code_files, seen, reads):
     """rc12 (review recheck v11, M6): refusals. Every project file named by a literal path string (or a literal source()/import) in the producer,
     its declared helpers and the code files the traced runs loaded, that the traced runs never opened and that is not
@@ -619,13 +633,16 @@ def unseen_literal_paths(root, rel, helpers, code_files, seen, reads):
         d, _pr = (_r_deps(root, f, text_) if f.lower().endswith((".r", ".rmd")) else _py_deps(root, f, text_))
         named = list(d)
         todo += [norm(q) for q in d if norm(q) not in done]
-        for s_ in _literal_strings(f, text_):
+        for s_ in _literal_strings(f, text_) + _joined_literals(text_):
             if s_ and len(s_) < 300 and "\n" not in s_ and os.path.isabs(s_):
                 ab = os.path.realpath(s_)
                 if ab.startswith(rroot + os.sep) and os.path.isfile(ab):
                     named.append(os.path.relpath(ab, rroot))
             elif s_ and len(s_) < 300 and "\n" not in s_:
                 named += _resolve_local(root, os.path.dirname(f), s_)
+        # rc14 (review recheck v13, M6): a code file named by a literal path (absolute or relative: source('/abs/x.R'),
+        # runpy.run_path('x.py')) is a helper load and is scanned too, so its own literal dependencies are found
+        todo += [norm(q) for q in named if norm(q).lower().endswith((".r", ".rmd", ".py")) and norm(q) not in done]
         for x in dict.fromkeys(norm(n) for n in named):
             if x in seen or any(under(x, dd) for dd in declared) or PT.ignored(x):
                 continue                         # PT.ignored: .git, bytecode caches, package libraries (never hashed)
@@ -756,7 +773,8 @@ def traced_closure(root, rel, tables, helpers=None, helper_roots=None, reads=Non
     (traced project reads), outside (reads outside the allowed places), output (CSV text the producer wrote), problem
     (static or tracing problem), failed (non-zero exit, with stderr)."""
     from gates import producer_trace as PT
-    out = {"sha": None, "files": [], "reads": [], "outside": [], "output": None, "problem": None, "failed": None}
+    out = {"sha": None, "files": [], "reads": [], "outside": [], "output": None, "problem": None, "failed": None,
+           "writes": []}
     _s, files, prob = producer_closure(root, rel, helpers, helper_roots, reads)
     if prob:
         out["problem"] = prob
@@ -766,6 +784,7 @@ def traced_closure(root, rel, tables, helpers=None, helper_roots=None, reads=Non
         out["problem"] = r["problem"]
         return out
     out["reads"] = r["reads"]
+    out["writes"] = [f for f in r.get("writes", []) if f not in r["reads"]]   # rc14: written only, never read
     out["outside"] = [f for f in r["reads"] if not _read_allowed(f, rel, helpers, helper_roots, reads)]
     out["files"] = sorted(dict.fromkeys(files + r["reads"]))
     out["sha"] = traced_hash(root, out["files"])
@@ -816,7 +835,7 @@ def main(argv=None):
             print(f"HINT: {w}")
         # rc12 (review recheck v11, M6): the gate refuses these unless another fixture run reads them or they are declared
         code = [f for f in tr["reads"] if f.lower().endswith((".r", ".rmd", ".py"))]
-        for w in unseen_literal_paths(a[1], a[2], a[3:], code, tr["files"], reads):
+        for w in unseen_literal_paths(a[1], a[2], a[3:], code, tr["files"] + tr["writes"], reads):
             print(f"UNSEEN (refused at G3 unless another run reads it): {w}")
         return 0
     if len(a) < 3 or a[0] != "closure":
@@ -850,7 +869,7 @@ def code_result_problem(root, x, full, p, helper_roots=None):
         return f"{p}: the producer's hashed files cannot be formed ({dprob}); the recorded fixture outputs cannot be trusted"
     cols = [c for c in x.get("columns") or [] if isinstance(c, str)]
     fired, empty_in, results = [], [], []
-    seen_all, code_seen = set(files), []
+    seen_all, code_seen, written = set(files), [], set()
     for i, run in enumerate(runs):
         run = run if isinstance(run, dict) else {}
         lab = f"{p} fixture output {i + 1}"
@@ -875,6 +894,14 @@ def code_result_problem(root, x, full, p, helper_roots=None):
         if tr["outside"]:
             return (f"{lab}: the producer read {tr['outside']} outside its folder, helper_roots, fixtures/ and data/; "
                     f"declare them in producer.reads (or producer.helpers)")
+        # rc14 (review recheck v13, M6): every data table the producer read (traced) is one of the run's declared,
+        # typed tables; a table read directly (a lookup under fixtures/ or data/, or anywhere in the project) is refused
+        undeclared_tables = [f for f in tr["reads"] if os.path.splitext(f)[1].lower() in DATA_EXT
+                             and f not in {os.path.normpath(v).replace(os.sep, "/") for v in tpaths.values()}]
+        if undeclared_tables:
+            return (f"{lab}: the producer read table(s) {undeclared_tables} that are not among this run's tables: add each "
+                    f"to the run's tables (read it through GATE_TABLE_<name>) and declare its columns in numeric_columns "
+                    f"or text_columns")
         if run.get("producer_sha256") != tr["sha"]:
             return (f"{lab}: stale (producer_sha256 is not the current hash {tr['sha'][:12]} of the producer, its folder's "
                     f"files, declared helpers, helper roots, reads and the files it read when traced: "
@@ -882,6 +909,7 @@ def code_result_problem(root, x, full, p, helper_roots=None):
         if tr["failed"]:
             return f"{lab}: the producer failed when the gate ran it on the run's tables ({tr['failed']})"
         seen_all |= set(tr["files"])
+        written |= set(tr["writes"])          # rc14 (review recheck v13, M6 sweep): writes are not reads
         code_seen += [f for f in tr["reads"] if f.lower().endswith((".r", ".rmd", ".py"))]
         out, prob = _fixture_table(root, run.get("output"))
         if prob or out is None:
@@ -930,7 +958,7 @@ def code_result_problem(root, x, full, p, helper_roots=None):
                 return (f"{lab}: the stop's condition `when` {'holds' if by_when else 'does not hold'} but the output "
                         f"{'has rows' if out[1] else 'has none'} (when is not the producer's behaviour)")
     # rc12 (review recheck v11, M6): a literal project path in the producer, its helpers or the code it loaded that no traced run opened
-    unseen = unseen_literal_paths(root, p, prod.get("helpers"), code_seen, seen_all, prod.get("reads"))
+    unseen = unseen_literal_paths(root, p, prod.get("helpers"), code_seen, seen_all | written, prod.get("reads"))
     if unseen:
         return f"{p}: {unseen[0]}" + (f" (and {len(unseen) - 1} more)" if len(unseen) > 1 else "")
     if agg:

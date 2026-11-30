@@ -43,6 +43,10 @@ NUMBER_RESULT_FUNCS = {"count", "length", "octet_length", "instr", "unicode", "r
                        "changes", "total_changes", "last_insert_rowid", "row_number", "rank", "dense_rank",
                        "percent_rank", "cume_dist"}
 TEXT_CONVERSIONS = set("sqQwz%c")
+# rc14 (review recheck v13, SQL): functions whose result is text (an operand that keeps an ordering comparison textual)
+TEXT_RESULT_FUNCS = {"upper", "lower", "trim", "ltrim", "rtrim", "substr", "substring", "replace", "quote", "hex", "char",
+                     "date", "time", "datetime", "strftime", "timediff", "typeof", "printf", "format", "group_concat",
+                     "string_agg", "soundex", "concat", "concat_ws", "unistr", "unistr_quote", "sqlite_version"}
 ORDER_OPS = {"<", "<=", ">", ">="}
 ARITH_OPS = {"+", "-", "*", "/", "%", "<<", ">>", "&", "|"}
 EQ_OPS = {"=", "==", "!=", "<>", "is", "is not", "is distinct from", "is not distinct from"}
@@ -658,6 +662,40 @@ class Analyzer:
     def unresolved(self, what):
         self.problems.append(what)
 
+    def sel_exprs(self, sel):
+        """rc14 (review recheck v13, SQL sweep): the result expressions of a subquery's first SELECT (None for a star
+        or VALUES), so a subquery operand is judged by what it returns."""
+        cores = sel.get("cores") or []
+        if not cores or cores[0].get("k") != "core" or any(rc["k"] == "star" for rc in cores[0]["cols"]):
+            return None
+        return [rc["e"] for rc in cores[0]["cols"]]
+
+    def sub_cols(self, sel, sc):
+        """rc14: one origin node per subquery column, carrying its result expression when known."""
+        cols = self.select(sel, sc, sc.ctes)
+        ex = self.sel_exprs(sel)
+        ex = ex if ex and len(ex) == len(cols) else [None] * len(cols)
+        return [{"k": "origin", "orig": c.orig, "lits": c.lits, "src": s} for c, s in zip(cols, ex)]
+
+    def numeric_affinity(self, e, orig):
+        """rc14 (review recheck v13, SQL sweep): True when SQLite gives the operand NUMERIC affinity, so an equality
+        or IN with a text operand reads that text as a number ('010' = 10): a numeric-declared column (bare, bracketed,
+        COLLATE), a CAST to a numeric type, or a scalar subquery returning one. Literals, arithmetic and functions have
+        no affinity (a text column then compares them as text)."""
+        k = e["k"]
+        if k == "wrap":
+            return self.numeric_affinity(e["e"], orig)
+        if k == "origin":
+            return self.numeric_affinity(e["src"], orig) if e.get("src") is not None else any(o in self.numeric for o in orig)
+        if k == "subq":
+            ex = self.sel_exprs(e["sel"])
+            return bool(ex) and self.numeric_affinity(ex[0], orig)
+        if k == "cast":
+            return any(x in e["typ"] for x in NUMERIC_TYPES)
+        if k == "col":
+            return any(o in self.numeric for o in orig)
+        return False
+
     def numeric_side(self, e, orig):
         """rc13 (review recheck v12, SQL): True when an operand is a number: a numeric literal, a numeric-declared column,
         arithmetic, a numeric function or a CAST to a numeric type. A declared text column ordered against anything else
@@ -667,6 +705,20 @@ class Analyzer:
             return self.numeric_side(e["e"], orig)
         if k == "lit":
             return e["typ"] == "num"
+        if k == "origin" and e.get("src") is not None:   # rc14: a subquery column, judged by its result expression
+            return self.numeric_side(e["src"], orig)
+        if k == "subq":
+            ex = self.sel_exprs(e["sel"])
+            if ex:
+                return self.numeric_side(ex[0], orig)
+        # rc14 (review recheck v13, SQL): the operand's own result type comes first: CAST(amount AS TEXT), a || b and a
+        # text function are text whatever their origins (code > CAST(amount AS TEXT) is text ordering)
+        if k == "cast":
+            return any(x in e["typ"] for x in NUMERIC_TYPES)
+        if k == "concat":
+            return False
+        if k == "func" and e["name"] in TEXT_RESULT_FUNCS:
+            return False
         if any(o in self.numeric for o in orig):
             return True
         if k in ("arith", "neg"):
@@ -847,7 +899,8 @@ class Analyzer:
             inner = []
             self.from_(item["src"], parent, ctes, inner)
             if item["alias"]:
-                sources.append(_Src(item["alias"], [c for s in inner for c in s.cols]))
+                # rc14 (review recheck v13, SQL): the aliased join shows each USING/NATURAL column once, as SQLite does
+                sources.append(_Src(item["alias"], [c for s in inner for c in s.cols if c.name.lower() not in s.hide]))
             else:
                 sources.extend(inner)
 
@@ -905,6 +958,8 @@ class Analyzer:
             return E, E
         if k == "col":
             return self.lookup(e, sc, prefer_alias)
+        if k == "origin":                        # rc14: one column of a subquery opposite a row value
+            return e["orig"], e["lits"]
         if k == "wrap":
             return self.expr(e["e"], sc, prefer_alias)
         if k == "neg":
@@ -920,8 +975,14 @@ class Analyzer:
             return E, E
         if k == "cmp":
             if e["l"]["k"] == "row" or e["r"]["k"] == "row":
-                ls = e["l"]["items"] if e["l"]["k"] == "row" else [e["l"]]
-                rs = e["r"]["items"] if e["r"]["k"] == "row" else [e["r"]]
+                # rc14 (review recheck v13, SQL): a scalar subquery opposite a row value supplies one value per column
+                def side(x):
+                    if x["k"] == "row":
+                        return x["items"]
+                    if x["k"] == "subq":
+                        return self.sub_cols(x["sel"], sc)
+                    return [x]
+                ls, rs = side(e["l"]), side(e["r"])
                 if len(ls) != len(rs):
                     self.unresolved("row values of different sizes are compared: give both the same number of values")
                 for a, b in zip(ls, rs):
@@ -933,6 +994,12 @@ class Analyzer:
                 for (o, _l), other in zip(fl, reversed(ns)):
                     if other:
                         self.numeric_use(o, f"'{e['op']}' with a number")
+            else:
+                # rc14 (review recheck v13, SQL sweep): equality with a NUMERIC-affinity operand reads the text as a number
+                na = [self.numeric_affinity(e["l"], fl[0][0]), self.numeric_affinity(e["r"], fl[1][0])]
+                for (o, _l), other in zip(fl, reversed(na)):
+                    if other:
+                        self.numeric_use(o, f"'{e['op']}' with a number column")
             self.combine(fl)
             return E, E
         if k == "between":
@@ -946,25 +1013,33 @@ class Analyzer:
         if k == "in":
             # rc13 (review recheck v12, SQL): a row value on the left is resolved column by column and matched by
             # position with each list row, the subquery's columns or the table's columns
-            lefts = [self.expr(x, sc) for x in (e["e"]["items"] if e["e"]["k"] == "row" else [e["e"]])]
+            # rc14 (review recheck v13, SQL sweep): each pair keeps its expression, so an IN between a text column and a
+            # NUMERIC-affinity operand (a number column or a subquery returning one) is a numeric read
+            lnodes = e["e"]["items"] if e["e"]["k"] == "row" else [e["e"]]
+            lefts = [(x, self.expr(x, sc)) for x in lnodes]
             rights = []
             if e["items"] is not None:
                 for it in e["items"]:
-                    rights.append([self.expr(x, sc) for x in (it["items"] if it["k"] == "row" else [it])])
+                    rights.append([(x, self.expr(x, sc)) for x in (it["items"] if it["k"] == "row" else [it])])
             elif e["sel"] is not None:
-                rights.append([(c.orig, c.lits) for c in self.select(e["sel"], sc, sc.ctes)])
+                rights.append([(n, (n["orig"], n["lits"])) for n in self.sub_cols(e["sel"], sc)])
             else:
                 fake = {"k": "table", "name": e["table"], "args": None, "alias": None}
                 tmp = []
                 self.source(fake, sc, sc.ctes, tmp)
                 if tmp:
-                    rights.append([(c.orig, c.lits) for c in tmp[0].cols])
+                    rights.append([({"k": "origin", "orig": c.orig, "lits": c.lits, "src": None}, (c.orig, c.lits))
+                                   for c in tmp[0].cols])
             for r in rights:
                 if len(r) != len(lefts):
                     self.unresolved(f"IN compares {len(lefts)} value(s) with {len(r)}: give both sides the same number "
                                     f"of columns")
                     continue
-                for a, b in zip(lefts, r):
+                for (an, a), (bn, b) in zip(lefts, r):
+                    if self.numeric_affinity(bn, b[0]):
+                        self.numeric_use(a[0], "IN with a number column")
+                    if self.numeric_affinity(an, a[0]):
+                        self.numeric_use(b[0], "IN with a number column")
                     self.combine([a, b])
             return E, E
         if k == "like":
