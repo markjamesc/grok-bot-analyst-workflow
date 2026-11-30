@@ -92,7 +92,8 @@ def output_columns(sql, tables):
 # " Alice " stay the exact text, so identifiers and edge spaces are never changed before the query runs.
 # rc5 (review recheck v04): trailing zeros after a decimal point are ordinary numeric spelling ("3.0", "1.50" are numbers),
 # and fixture input columns are typed per column, like a database column: a column is numeric only when every non-empty
-# cell is a plain decimal number; one identifier such as "001" keeps the whole column as text.
+# cell is a plain decimal number; one identifier such as "001" keeps the whole column as text. rc8: used only to check a
+# declared numeric column and to find undeclared columns a query reads as numbers; no column is typed by inference.
 CANON_INT = re.compile(r"-?(?:0|[1-9][0-9]*)\Z")
 CANON_DEC = re.compile(r"-?(?:0|[1-9][0-9]*)\.[0-9]+\Z")
 
@@ -120,44 +121,115 @@ def numeric_columns(header, rows):
             if all(_is_num_text(str(r.get(c))) for r in rows if r.get(c) not in (None, ""))}
 
 
-def _decl(table, col, names):
-    """a run's column declaration entry is a column name (every table) or `table.column` (rc7)."""
-    names = set(names or ())
-    return col in names or f"{table}.{col}" in names
+def column_typing(tables, num_decl=(), text_columns=()):
+    """rc8 (review recheck v07, SQL): ({table: numeric column set}, problem). No inference within or across tables: every
+    fixture column is TEXT unless the run declares it numeric in `numeric_columns` as "table.column". A declaration must
+    name a column of the run's tables and every non-empty cell of a declared column must be a plain decimal number; a bare
+    column name is refused (it would type every table). `text_columns` is accepted for older records but changes nothing
+    (text is the default); a column declared both ways is refused."""
+    out = {t: set() for t in tables}
+    seen = set()
+    for d in num_decl or ():
+        if not (isinstance(d, str) and d.count(".") == 1 and all(NAME_RE.match(x) for x in d.split("."))):
+            return None, f"numeric_columns entry {d!r} must be \"table.column\""
+        t, c = d.split(".")
+        if t not in tables or c not in tables[t][0]:
+            return None, f"declared numeric column {d} is not a column of the run's fixture tables"
+        header, rows = tables[t]
+        if c not in numeric_columns(header, rows):
+            return None, f"declared numeric column {d} holds a cell that is not a plain number"
+        out[t].add(c)
+        seen.add(d)
+    for d in text_columns or ():
+        if isinstance(d, str) and (d in seen or any(d == x.split(".")[1] for x in seen)):
+            return None, f"column {d!r} is declared both numeric and text"
+    return out, None
 
 
-def column_typing(tables, text_columns=(), num_decl=()):
-    """rc7 (review recheck v06): ({table: numeric column set}, pooled names, changed [table.column], problem).
+def _execute(sql, tables, typing, per_cell=False):
+    """Run the query on the fixture tables in memory. typing: {table: numeric column set} (declared). per_cell=True is
+    the numeric probe: every other cell written as a plain number is stored as a number too ("001" and other text stay
+    exactly as written)."""
+    con = sqlite3.connect(":memory:")
+    try:
+        for t, (header, rows) in tables.items():
+            if not (NAME_RE.match(t) and header):
+                return None, f"fixture table {t!r} has no valid name or header"
+            num = typing[t]
+            con.execute(f"CREATE TABLE {_q(t)} ({', '.join(_q(c) for c in header)})")
+            con.executemany(f"INSERT INTO {_q(t)} VALUES ({', '.join('?' for _ in header)})",
+                            [[_typed(r.get(c), per_cell or c in num) for c in header] for r in rows])
+        con.execute("PRAGMA query_only = ON")
+        con.set_authorizer(S._authorizer)
+        cur = con.execute(sql)
+        out = cur.fetchall()
+        return [d[0] for d in cur.description or []], [list(r) for r in out]
+    except sqlite3.Error as e:
+        return None, f"engine: {e}"
+    finally:
+        con.close()
 
-    Each table's column is typed on its own (rc5: numeric when every non-empty cell is a plain decimal number). A column
-    NAME is pooled as text in every table when some table holds it as a MIXED column (plain numbers and other text, such
-    as "001" next to "1": an identifier) or the run declares the bare name in `text_columns`; so a join on that name
-    compares text with text and "1" matches "1" (rc6's join fix). A purely descriptive text column ("red") that only
-    shares its name with a numeric column of another table changes nothing there (rc6 pooled every name). `text_columns`
-    and `numeric_columns` entries may be `table.column`; a declared numeric column must hold only plain numbers."""
-    per, mixed = {}, set()
-    for t, (header, rows) in tables.items():
-        per[t] = numeric_columns(header, rows)
-        for c in header:
-            cells = [str(r.get(c)) for r in rows if r.get(c) not in (None, "")]
-            if any(_is_num_text(v) for v in cells) and not all(_is_num_text(v) for v in cells):
-                mixed.add(c)
-    pooled = mixed | {c for c in (text_columns or ()) if isinstance(c, str) and "." not in c}
-    out, changed = {}, []
-    for t, (header, rows) in tables.items():
-        num = set()
-        for c in header:
-            if _decl(t, c, num_decl):
-                if c not in per[t]:
-                    return None, pooled, changed, f"declared numeric column {t}.{c} holds a cell that is not a plain number"
-                num.add(c)
-            elif _decl(t, c, text_columns) or c in pooled:
-                if c in per[t]:
-                    changed.append(f"{t}.{c}")
-            elif c in per[t]:
-                num.add(c)
-        out[t] = num
-    return out, pooled, changed, None
+
+def _numeric_literals(sql):
+    """The query with every quoted literal that is a plain number ('5', '1.50') written as that number, for the numeric
+    probe only (so a text comparison such as code = '5' reads the same both ways). Comments, quoted identifiers and other
+    literals are left as they are."""
+    out, i, n = [], 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "-" and sql.startswith("--", i):
+            j = sql.find("\n", i)
+            j = n if j < 0 else j
+            out.append(sql[i:j]); i = j
+        elif ch == "/" and sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(sql[i:j]); i = j
+        elif ch in "\"`[":
+            close = "]" if ch == "[" else ch
+            j = sql.find(close, i + 1)
+            j = n if j < 0 else j + 1
+            out.append(sql[i:j]); i = j
+        elif ch == "'":
+            j, buf = i + 1, []
+            while j < n:
+                if sql[j] == "'" and j + 1 < n and sql[j + 1] == "'":
+                    buf.append("'"); j += 2
+                elif sql[j] == "'":
+                    break
+                else:
+                    buf.append(sql[j]); j += 1
+            lit = "".join(buf)
+            out.append(lit if _is_num_text(lit) else sql[i:j + 1])
+            i = j + 1
+        else:
+            out.append(ch); i += 1
+    return "".join(out)
+
+
+def _result_key(res):
+    header, rows = res
+    if header is None:
+        return ("error", rows)
+    return (tuple(header), tuple(sorted(tuple(canon_value(v) for v in r) for r in rows)))
+
+
+def reads_digits_as_numbers(sql, tables, typing, base=None):
+    """rc8: (columns, problem). The query's result on the fixture is compared with a numeric probe in which every
+    undeclared cell written as a plain number is a number (and quoted plain-number literals are numbers). Equality reads
+    the same both ways (a plain number has one spelling, so joins and text comparisons agree); a numeric comparison,
+    range, MIN/MAX, numeric literal or ordering with LIMIT on an undeclared column does not. A difference means the query
+    reads undeclared text as numbers: the columns returned are the undeclared plain-number columns the query names."""
+    base = base or _execute(sql, tables, typing)
+    if base[0] is None:
+        return [], base[1]
+    probe = _execute(_numeric_literals(sql), tables, typing, per_cell=True)
+    if _result_key(probe) == _result_key(base):
+        return [], None
+    words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sql))
+    cols = sorted(f"{t}.{c}" for t, (header, rows) in tables.items() for c in header
+                  if c not in typing[t] and c in words and any(_is_num_text(str(r.get(c))) for r in rows if r.get(c)))
+    return cols or ["(columns not named directly)"], None
 
 
 def canon_value(v):
@@ -180,34 +252,30 @@ def canon_value(v):
     return ("t", t)
 
 
-def run_on_fixture(sql, tables, text_columns=(), num_decl=()):
+def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
     """rc3 review M6: run a query, under the pinned SELECT-only rules and read-only authorizer, on synthetic fixture tables
     loaded into an in-memory database (tables: {name: (header, rows as dicts)}). Never opens a snapshot or any file.
+    rc8 (review recheck v07, SQL): every column is text unless declared in `numeric_columns` ("table.column"); text is
+    compared exactly ("001" != "1", no trim). If the query's result on the fixture changes when undeclared plain-number
+    cells are read as numbers (a numeric comparison, range, MIN/MAX or numeric literal on them), the run is refused.
     Returns (header, rows as lists) or (None, problem)."""
     probs = [f"pinned SELECT-only rule: {p}" for p in S.lint(sql)]
     if probs:
         return None, "; ".join(probs)
-    typing, _pooled, _changed, tprob = column_typing(tables, text_columns, num_decl)
+    typing, tprob = column_typing(tables, num_decl, text_columns)
     if tprob:
         return None, tprob
-    con = sqlite3.connect(":memory:")
-    try:
-        for t, (header, rows) in tables.items():
-            if not (NAME_RE.match(t) and header):
-                return None, f"fixture table {t!r} has no valid name or header"
-            num = typing[t]
-            con.execute(f"CREATE TABLE {_q(t)} ({', '.join(_q(c) for c in header)})")
-            con.executemany(f"INSERT INTO {_q(t)} VALUES ({', '.join('?' for _ in header)})",
-                            [[_typed(r.get(c), c in num) for c in header] for r in rows])
-        con.execute("PRAGMA query_only = ON")
-        con.set_authorizer(S._authorizer)
-        cur = con.execute(sql)
-        out = cur.fetchall()
-        return [d[0] for d in cur.description or []], [list(r) for r in out]
-    except sqlite3.Error as e:
-        return None, f"engine: {e}"
-    finally:
-        con.close()
+    base = _execute(sql, tables, typing)
+    if base[0] is None:
+        return base
+    hits, prob = reads_digits_as_numbers(sql, tables, typing, base)
+    if prob:
+        return None, prob
+    if hits:
+        return None, (f"the query reads undeclared text as numbers (its result on this fixture changes when plain-number "
+                      f"cells are numbers; columns {hits}); every fixture column is text unless declared: add numeric "
+                      f"columns to numeric_columns [\"table.column\"], or compare them as text")
+    return base
 
 
 def main(argv=None):

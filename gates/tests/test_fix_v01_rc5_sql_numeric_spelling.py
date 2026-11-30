@@ -33,7 +33,8 @@ class NumericSpelling(unittest.TestCase):
 
     def test_trailing_zero_amounts_are_numbers_inside_the_query(self):                      # rc4-fail
         header, rows = SP.run_on_fixture("SELECT id FROM t WHERE amount > 1.6 ORDER BY id",
-                                         {"t": (["id", "amount"], [{"id": "a", "amount": "1.50"}, {"id": "b", "amount": "2"}])})
+                                         {"t": (["id", "amount"], [{"id": "a", "amount": "1.50"}, {"id": "b", "amount": "2"}])},
+                                         num_decl=["t.amount"])                          # rc8: declared, not inferred
         self.assertEqual(rows, [["b"]])
 
     def test_sql_check_with_trailing_zero_expected_values_passes(self):                     # rc4-fail
@@ -41,8 +42,9 @@ class NumericSpelling(unittest.TestCase):
         empty = self.csv("amt_none.csv", "id,amount\na,0.50\n")
         exp_rows = self.csv("amt_exp_rows.csv", "id,amount\na,3.0\n")
         exp_none = self.csv("amt_exp_none.csv", "id,amount\n")
-        x = {"id": "C1", "kind": "check", "fixture_runs": [{"tables": {"t": full}, "expected": exp_rows},
-                                                          {"tables": {"t": empty}, "expected": exp_none}]}
+        nc = ["t.amount"]                                                                # rc8: declared, not inferred
+        x = {"id": "C1", "kind": "check", "fixture_runs": [{"tables": {"t": full}, "expected": exp_rows, "numeric_columns": nc},
+                                                          {"tables": {"t": empty}, "expected": exp_none, "numeric_columns": nc}]}
         self.assertIsNone(CC.sql_result_problem(self.r, x, "SELECT id, amount FROM t WHERE amount > 1", "sql/c1.sql"))
 
     def test_identifier_column_stays_text_even_with_plain_numbers_in_it(self):

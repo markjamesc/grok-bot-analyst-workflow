@@ -22,15 +22,19 @@ Q = "SELECT o.id FROM orders o JOIN labels l ON o.id = l.id WHERE o.value < 10"
 
 class Typing(unittest.TestCase):
     def test_descriptive_text_column_does_not_change_numeric_amounts(self):              # rc6-fail
-        header, rows = SP.run_on_fixture(Q, {"orders": ORDERS, "labels": LABELS})
-        self.assertEqual(rows, [[1]])
+        # rc8: no inference; an undeclared amount compared as a number is refused, the declared one works
+        header, prob = SP.run_on_fixture(Q, {"orders": ORDERS, "labels": LABELS})
+        self.assertIsNone(header)
+        self.assertIn("orders.value", prob)
+        header, rows = SP.run_on_fixture(Q, {"orders": ORDERS, "labels": LABELS}, num_decl=["orders.value"])
+        self.assertEqual(rows, [["1"]])
 
     def test_numeric_columns_declaration_keeps_amounts_numeric(self):                    # rc6-fail
         labels = (["id", "value"], [{"id": "1", "value": "red"}, {"id": "2", "value": "5"}])     # mixed: pools `value`
-        header, rows = SP.run_on_fixture(Q, {"orders": ORDERS, "labels": labels})
-        self.assertEqual(rows, [])                                                       # amounts typed as text
+        header, prob = SP.run_on_fixture(Q, {"orders": ORDERS, "labels": labels})
+        self.assertIsNone(header)                                                        # rc8: refused, not typed as text
         header, rows = SP.run_on_fixture(Q, {"orders": ORDERS, "labels": labels}, num_decl=["orders.value"])
-        self.assertEqual(rows, [[1]])
+        self.assertEqual(rows, [["1"]])
 
     def test_declared_numeric_column_with_text_is_a_problem(self):                       # rc6-fail
         header, prob = SP.run_on_fixture(Q, {"orders": ORDERS, "labels": LABELS}, num_decl=["labels.value"])
@@ -69,7 +73,8 @@ class ContractHint(unittest.TestCase):
         return CC.sql_result_problem(self.r, x, Q, "sql/c1.sql")
 
     def test_sql_check_with_descriptive_labels_passes(self):                             # rc6-fail
-        self.assertIsNone(self.check("id,value\n1,red\n2,blue\n"))
+        self.assertIsNone(self.check("id,value\n1,red\n2,blue\n", numeric_columns=["orders.value"]))   # rc8: declared
+        self.assertIn("orders.value", self.check("id,value\n1,red\n2,blue\n") or "")                   # rc8: refused
 
     def test_mismatch_from_pooled_typing_names_the_column(self):                         # rc6-fail
         p = self.check("id,value\n1,red\n2,5\n")

@@ -33,8 +33,9 @@ class JoinTyping(unittest.TestCase):
     def test_numbers_stay_numbers_when_no_table_has_text_under_the_name(self):
         header, rows = SP.run_on_fixture(
             "SELECT a.k FROM a JOIN b ON a.k = b.k WHERE a.amount > 1.6",
-            {"a": (["k", "amount"], [{"k": "1", "amount": "1.50"}, {"k": "2", "amount": "2"}]), "b": (["k"], [{"k": "2"}])})
-        self.assertEqual(rows, [[2]])
+            {"a": (["k", "amount"], [{"k": "1", "amount": "1.50"}, {"k": "2", "amount": "2"}]), "b": (["k"], [{"k": "2"}])},
+            num_decl=["a.amount"])                                                        # rc8: declared, not inferred
+        self.assertEqual(rows, [["2"]])
 
     def test_exact_values_stay_strict(self):
         header, rows = SP.run_on_fixture("SELECT id FROM a WHERE id = '001'", {"a": (["id"], [{"id": "001"}, {"id": "1"}])})

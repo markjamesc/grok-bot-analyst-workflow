@@ -305,6 +305,8 @@ FIXTURE_TABLES = {
     "fixtures/sql/customers_ok.csv": CUSTOMERS_OK,
     "fixtures/sql/customers_short.csv": "id\nc1\nc2\n",
 }
+# rc8 (review recheck v07, SQL): every fixture column is text unless the run declares it numeric ("table.column")
+SQL_NUMERIC = {"STOP_negative_amount": ["orders.amount"]}
 SQL_RUNS = {   # producer id -> [(orders, customers, expected csv)]
     "completeness": [("orders_ok", "customers_ok", "problem\n"), ("orders_dup", "customers_ok", "problem\norders short\n")],
     "keys": [("orders_ok", "customers_ok", "id,n\n"), ("orders_dup", "customers_ok", "id,n\n3,2\n")],
@@ -323,7 +325,7 @@ def fixture_runs(root, pid):
     for i, (o, c, exp) in enumerate(SQL_RUNS[pid]):
         e = wt(root, f"fixtures/sql/expected_{pid}_{i + 1}.csv", exp)
         out.append({"tables": {"orders": ref(root, f"fixtures/sql/{o}.csv"), "customers": ref(root, f"fixtures/sql/{c}.csv")},
-                    "expected": e})
+                    "expected": e, **({"numeric_columns": SQL_NUMERIC[pid]} if pid in SQL_NUMERIC else {})})
     return out
 
 
