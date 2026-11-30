@@ -188,6 +188,10 @@ class Case02Changes(unittest.TestCase):
         o = F.rj(r, SG.OUTPUTS)
         files = ["artifacts/gates/G4b.json"] + [x["path"] for i in ("ra", "rb", "sql") for x in o["outputs"][i].values()] + [SG.CORRECTIONS]
         F.review(r, "artifacts/stage4/reviews/risk_reviewer_g4c.json", "risk_reviewer", files)
+        # FIX_PLAN_v01 item 6: the G4c review states the decision fit (same rule; triggered holds exposed)
+        d = F.rj(r, "artifacts/stage4/reviews/risk_reviewer_g4c.json")
+        d["decision_fit"] = {"rule_ids": ["TH1"], "same_rule": True, "holds_exposed": [], "triggered_rows": 0}
+        F.wj(r, "artifacts/stage4/reviews/risk_reviewer_g4c.json", d)
 
     def test_g4c_corrections_log_malformed(self):
         r = self.copy()

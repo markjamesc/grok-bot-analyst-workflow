@@ -255,6 +255,11 @@ def add_stage3(root, sql_overrides=None):
                   {"kind": "pooling", "fixture": "F1", "flips": "pooling both customers puts the total above 10 for everyone"},
                   {"kind": "missing_values", "not_applicable": "amount has no missing values in the frozen schema (G2F quality)"},
                   {"kind": "duplicate_join", "fixture": "F1", "flips": "a duplicated customer row would double c2's total to 14"}],
+              "design_choices": [
+                  {"id": "DC1", "choice": "count active customers only", "basis": {"kind": "framing", "quote": "Active customers"},
+                   "interpretation_sensitive": False},
+                  {"id": "DC2", "choice": "sum order amount per customer and expand only strictly above the threshold",
+                   "basis": {"kind": "framing", "quote": "Order amount per customer"}, "interpretation_sensitive": True, "fixture": "F1"}],
               "review_subjects": ["artifacts/stage3_grok_design.json", "artifacts/stage3_locked_design.json"]}
     wj(root, "artifacts/stage3_grok_design.json", design)
     add_check_contract(root, gates)
@@ -343,10 +348,13 @@ def add_stage4_outputs(root, overrides=None):
     wj(root, "artifacts/stage4/outputs.json", o)
 
 
-def add_g4c_review(root, findings=None):
+def add_g4c_review(root, findings=None, decision_fit=None):
     o = rj(root, "artifacts/stage4/outputs.json")
     files = ["artifacts/gates/G4b.json"] + [r["path"] for impl in ("ra", "rb", "sql") for r in o["outputs"][impl].values()]
-    review(root, "artifacts/stage4/reviews/risk_reviewer_g4c.json", "risk_reviewer", files, findings)
+    rv = review(root, "artifacts/stage4/reviews/risk_reviewer_g4c.json", "risk_reviewer", files, findings)
+    d = rj(root, "artifacts/stage4/reviews/risk_reviewer_g4c.json")
+    d["decision_fit"] = dict({"rule_ids": ["TH1"], "same_rule": True, "holds_exposed": [], "triggered_rows": 0}, **(decision_fit or {}))
+    return wj(root, "artifacts/stage4/reviews/risk_reviewer_g4c.json", d)
 
 
 def add_assembly(root):

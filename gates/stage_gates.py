@@ -20,6 +20,7 @@ from gates import check_contract as CC
 from gates import package as PKG
 from gates import techlock as TL
 from gates import feasibility_ruling as FR
+from gates import decision_fit as DF
 from gates import methodology as M
 from gates import procedure as P
 from gates import guards, reconcile, repair, sql_select_only
@@ -475,6 +476,7 @@ def g3_core_checks(g):
     stale_nested_ref_checks(g, root, "design")
     PKG.package_checks(g)          # FIX_PLAN_v01 item 4: manifest-backed reference lint, decision labels, G3S rerun
     CC.contract_checks(g, d)       # FIX_PLAN_v01 item 4: check contract (producers, scopes, overbroad stops)
+    DF.stage3_checks(g, d)         # FIX_PLAN_v01 item 6: every design choice links to the locked framing or an owner ruling
     review_checks(g, "artifacts/stage3/reviews/second_designer_compare.json", "second_designer", subj, "Second Designer compare")
     review_checks(g, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", subj, "Risk Reviewer red-team")
     review_checks(g, "artifacts/stage3/reviews/risk_reviewer_source_gates.json", "risk_reviewer",
@@ -952,6 +954,8 @@ def g4c_core_checks(g):
                 files.append(r["path"])
     corr = corrections_checks(g, root)
     review_checks(g, "artifacts/stage4/reviews/risk_reviewer_g4c.json", "risk_reviewer", files + corr, "Risk Reviewer post-reconciliation")
+    # FIX_PLAN_v01 item 6: decision fit (same rule; no owner hold suppressed). Through readiness it blocks the Stage 4 lock.
+    DF.stage4_checks(g, _plain(GROK_DESIGN, g) or {}, o)
 
 
 CORRECTIONS = "artifacts/stage4/corrections.json"
