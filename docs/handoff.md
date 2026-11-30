@@ -14,16 +14,19 @@ ALLOWED TO SEE: <list>
 NOT ALLOWED TO SEE: answer key; peer paths before freeze; <others>
 RULES: <only the rules this task needs>
 EXPECTED OUTPUT: <named output paths and format; parts if large>
-REPLY ENDS WITH: ANSWERED <PACKET_ID> + list of produced files
+REPLY ENDS WITH: ANSWERED <PACKET_ID> + list of produced files, then END_REPLY <SEND_ID> <nonce>
 ```
 
-Every reply ends like this, with the `PRODUCED FILES:` list never blank and `ANSWERED` as the last line:
+The Gate Runner's renderer (`gates.handoff prepare`) adds `SEND_ID: <send id>` and writes the REPLY ENDS WITH line with this send's one nonce; nobody types them.
+
+Every reply ends like this, with the `PRODUCED FILES:` list never blank, then `ANSWERED`, then `END_REPLY` as the last line (nothing after it):
 
 ```text
 PRODUCED FILES:
 - <path of each file written>
 
 ANSWERED <PACKET_ID>
+END_REPLY <SEND_ID> <nonce>
 ```
 
 A reply that settled a missing item from the public files says so before the list, one line per item, and keeps working:
@@ -39,10 +42,10 @@ MISSING INPUT: <item>
 ```
 
 ## Parent duties
-Gate runs (G0 included), captures, promotes, seals and closes are done by the Gate Runner; SQL is executed by the Database Connector; stage advancement is the Coordinator's (docs/roles/). The parent's own duties:
+Gate runs (G0 included), captures, promotes, seals and closes are done by the Gate Runner; SQL is executed by the Database Connector; stage advancement is the Coordinator's (docs/roles/). Every `gates.handoff` command (request, prepare, send-record, intake, resume, close) and `gates.techlock lock` are run by the Gate Runner, never by the parent. The parent's own duties:
 - List every packet in `artifacts/packets/index.json` (id, path, status draft/sent/answered, sealed sha256, and the sealed reply once answered) and have the Gate Runner run G0 before each send and after each capture.
 - Build each sent packet from the template as a new file; never send the template. G0 rejects `TEMPLATE` text, `{{placeholders}}` and the format's `<...>` placeholders.
-- A packet is answered only when the child's reply arrives and ends with `ANSWERED <PACKET_ID>`. A file appearing on disk is not a completed send.
+- A packet is answered only when the child's reply arrives and ends with `ANSWERED <PACKET_ID>` then `END_REPLY <SEND_ID> <nonce>`, and the Gate Runner's `gates.handoff intake` promotes it on a G0 PASS. A file appearing on disk is not a completed send.
 - Record send time, the packet hash, and the captured reply hash in the run ledger.
 - Name the output paths in each packet under EXPECTED OUTPUT. The child writes only to those paths.
 - Check the reply against EXPECTED OUTPUT before the Gate Runner seals it.

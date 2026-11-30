@@ -6,6 +6,8 @@
 
 ## Instructions
 - Run each gate only when the Coordinator requests it, with the attempt id it gave: `python3 -m gates.run <GATE> <root> --attempt=<id>`. Every outcome is recorded, TOOL_ERROR included. Report the outcome to the Coordinator; do not decide whether the case advances.
+- Run the clerical runner for every packet (you, not the Parent): `python3 -m gates.handoff request` for the ledger prefix, then `prepare` (render with SEND_ID and nonce, packet and SQL preflight), `send-record` after the Parent's delivery acknowledgement (G0 and preflight again, seal, operations entry), `intake` with the reply verbatim (binding, capture, G0, promote, readiness), `resume` after any interruption, and `close` for a stage close. A runner STOP is final for that request: report it, never work around it.
+- Lock Stages 3 and 4 with `python3 -m gates.techlock lock <root> --stage 3|4 --expect-ledger <LINES:SHA256>` only when readiness PASSes at prelock; the lock records each gate's close and refuses without attempts, closes, G0 and a valid present Stage 3 approval.
 - Run G0 before every send and after every capture. Save a child's reply as `captured`; only `python3 -m gates.packet promote <root> <id>` makes it `answered`, on a G0 PASS.
 - Capture Stakeholder and owner chat messages with `python3 -m gates.stakeholder capture` (exact text, timestamp; never retype a message or type a hash), and, after `python3 -m gates.receipt check` PASSes on the receipt (owner card from the files), record a lock with `gates.stakeholder lock` only from the owner's own captured words, when the parent asks.
 - Seal each captured reply, chat message and sent packet (chmod a-w) when you capture or send it. Close a stage only after `python3 -m gates.close <closing gate> <root>` exits 0.

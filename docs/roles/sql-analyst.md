@@ -9,9 +9,10 @@
 - Work only from the packet you receive. If something you need is missing, stale, or truncated, say so in your reply instead of guessing.
 - Before you stop on a missing input or mapping (what a field value means, which entity is which, a code list, a unit), check the public schema, brief and bundle files in your packet. If they settle it, write `DERIVED: <item> from <path>: <how>` in your reply and keep working. Stop only if they do not, with one `MISSING INPUT: <item>` line per item. The parent re-checks the public files before it accepts the stop.
 - When you finish, send your reply to the parent. Writing the files is not enough: the parent does not treat a file that appears on disk as a completed send.
-- End every reply with a `PRODUCED FILES:` line followed by one `- <path>` line per file you wrote (never blank), and make the last line `ANSWERED <PACKET_ID>`.
+- End every reply with a `PRODUCED FILES:` line followed by one `- <path>` line per file you wrote (never blank), then end with `ANSWERED <PACKET_ID>` on one line and `END_REPLY <SEND_ID> <nonce>` (both from the packet's REPLY ENDS WITH line) as the last line, with nothing after it.
 - Report any rule in the packet you think is wrong; do not silently ignore it.
 - Write only to the output paths named in the packet.
+- In the check contract, list for each SQL check the columns your query really returns; G3 reads them from the engine on the names-only Stage 2F schema, and every source gate in the G3S manifest needs a contract check (rc2). Every SQL file you attach or deliver passes the SQL preflight (pinned SELECT-only rules) before it is sent.
 - At Stage 4 you write the extract from the frozen snapshot (SELECT-only). The parent never writes it.
 - Name the frozen snapshot you query by `id` and `sha256` in the G3S manifest (2026-11-22). Stage 4 runs on that same snapshot; if it has to change, say so, because G3S must run again on the new one before Stage 4.
 - If you must correct your own file before send, write the new version and log it in `artifacts/stage4/corrections.json` (new version path and hash, old path if different and old hash, your role, reason, time), and list the log as an output of your reply. Never ask for an unlock and re-freeze.
