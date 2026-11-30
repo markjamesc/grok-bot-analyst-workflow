@@ -326,6 +326,8 @@ SQL check reads the query as a tree instead of token patterns, and tracing cover
 
 ## Known limits (rc12)
 
+Superseded by the rc13 list below.
+
 These are logged, not fixed. Each entry says its class and what happens:
 
 - declared fail-closed refusals (each with a fix message, not a wrong result): everything in the rc11 list; a text
@@ -341,3 +343,36 @@ These are logged, not fixed. Each entry says its class and what happens:
   numeric must be declared numeric, so text functions see the number form (`1.50` is stored as 1.5) until a fixture
   value shows it is a code. An ordering comparison on a new text value built from a declared text column (`upper(code)
   > 'M'`, `code || '' > '10'`) compares text with text, as the database does in both readings; it is not refused.
+
+## Review fixes (release candidate rc13)
+
+rc13 answers the v12 review with the owner's decisions: explicit types, no inference. It is the final design round.
+
+| Fix | Module | What changed | Tests |
+|---|---|---|---|
+| Explicit types | `sql_preflight`, `check_contract` | Every column of every fixture table a check uses (SQL and code producers) is declared in `numeric_columns` or `text_columns` (`"table.column"`, on the check for every run or on the run), and every output column in `numeric_output_columns` or `text_output_columns`. A missing declaration is refused ("columns without a declared type: ...; declare each in numeric_columns (quantities) or text_columns (identifiers, codes, labels)"). The rc12 value test on text declarations is removed, so a code such as `1.50` can be declared text and stays exact text (A5). The output comparison follows the declaration: text compares exactly, numeric by value (A6). The query runs once on the declared types with SQLite's own semantics; the rc8-rc12 probe of undeclared plain-number cells and its literal rewriting no longer apply, because no column is undeclared (A1). | `test_fix_v01_rc13_sql_explicit_types.py`, `test_fix_v01_rc13_m6_types_literals.py` |
+| SQL rows, joins, types and repairs | `sql_tree`, `sql_preflight` | A row value on the left of `IN` is resolved column by column and matched by position with each list row, the subquery's columns or the table's columns; a width mismatch is refused (A1). A `USING` or `NATURAL` join shows each shared column once in `*`. A `CAST` type with brackets (`DECIMAL(10,2)`) is read. An ordering comparison or `BETWEEN` on a declared text column is a numeric use only against a number (a numeric literal, a numeric column, arithmetic, a numeric function or `CAST` to a numeric type); text against text (`code > 'M'`, `CAST(code AS TEXT) > '10'`) is text ordering and passes. A view or system table (`sqlite_master`) is refused with "materialise it as a fixture table"; a recursive CTE whose origins do not settle is refused. Every refusal names a concrete repair: a truth value is compared explicitly (`code <> ''`), a computed `printf` format is written as a literal, a numeric use is declared numeric (`numeric_columns`) or written as a text comparison (A4). | `test_fix_v01_rc13_sql_explicit_types.py` |
+| M6 literal paths | `check_contract` | The literal-path scan follows statically discovered helpers recursively (a literal import or `source()` found in a scanned file is scanned too, whether or not a fixture run loaded it), and absolute paths inside the project are read like relative ones (A3). | `test_fix_v01_rc13_m6_types_literals.py` |
+| Older tests | `gates/tests` | Tests from rc4-rc12 write out the declarations they left implicit (`fixture_project.run_typed` / `typed`: an undeclared input column was text and an undeclared output column was compared by value); tests of superseded behaviour assert the rc13 behaviour, each with an rc13 comment. | the changed test files |
+| Docs | `docs/gates.md`, role docs | The rc13 rules and known limits below; the SQL Analyst and Lead Designer roles declare every column's type. | `test_fix_v01_rc13_docs.py` |
+
+## Known limits (rc13)
+
+These are logged, not fixed. Each entry says its class and what happens:
+
+- declared fail-closed refusals (each with a fix message, not a wrong result): everything in the rc11 list; a column
+  without a declared type (declare it numeric or text); a numeric declaration on a column holding a non-number (declare
+  it text, or correct the cell); a column whose origin cannot be resolved or a query the type check cannot read (the
+  message names the part to rewrite); a view or system table in a fixture check (materialise it as a fixture table); a
+  literal project path no traced run opened (declare it in `producer.reads` or `producer.helpers`); a dot file read
+  outside the allowed places (for example an R `.Rprofile` at the project root) until it is declared; a gate run whose
+  output differs from the recorded output in any character;
+- mis-declaration (stated plainly): an honest but wrong explicit type, such as a quantity declared text, is taken as
+  declared; `amount = '5.0'` then compares text and a numeric use (`amount > 10`, `SUM(amount)`) is still refused. It is
+  mitigated by the independent R-A/R-B builds and the SQL Analyst's independent query, which would also need to miss it;
+- residual gaps (stated plainly): a path computed at run time on a branch the fixtures never take is neither hashed nor
+  checked (mitigated by the fixture-coverage requirement: rows and no-rows runs, every stop and negative);
+  mutable external inputs off the fixture path (files outside the project root, a home-directory config, a network or
+  database connection, package behaviour) are not bound; inside the project, `.git`, bytecode caches and package libraries are
+  ignored. The query runs with SQLite's own semantics on the declared types, as on the real database (for example unary
+  `+` removes a column's affinity); the expected-result comparison judges the rows.

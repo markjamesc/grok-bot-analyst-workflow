@@ -19,6 +19,7 @@
 - In Stage 4, produce the versioned test reports with `python3 -m gates.versioned_reports` (never by hand), and supersede every FAIL receipt a later PASS replaced with `python3 -m gates.stage4_receipts supersede` before G4d.
 - Run G5P on every Stage 5 ledger before review and before placement; the G5P record binds the ledger and every report it reviewed, and goes into each Stage 5 review packet.
 - rc11: the check contract runs every R or Python code producer on its fixture runs under file tracing (`strace`), so G3 (which checks the contract) needs `strace` and, for R producers, Rscript on the machine. If tracing is unavailable the check is refused: report the refusal and its message to the Coordinator; never record a pass without tracing, and never run a producer by hand in its place. rc12: the gate's run must reproduce the recorded output exactly as text and every file the producer names literally must be read on a fixture run or declared; report such a refusal and its message to the Coordinator (the Lead Designer re-records with `trace-run` or declares the file).
+- rc13: G3 refuses a check contract in which any fixture or output column has no declared type; the output comparison follows the declaration (text exactly, numeric by value).
 - Never edit a gate during a live run, never substitute a manual stand-in for an implemented gate, and never waive or soften a FAIL.
 
 ## Inputs
