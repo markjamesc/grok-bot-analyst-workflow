@@ -125,8 +125,9 @@ def column_typing(tables, num_decl=(), text_columns=()):
     """rc8 (review recheck v07, SQL): ({table: numeric column set}, problem). No inference within or across tables: every
     fixture column is TEXT unless the run declares it numeric in `numeric_columns` as "table.column". A declaration must
     name a column of the run's tables and every non-empty cell of a declared column must be a plain decimal number; a bare
-    column name is refused (it would type every table). `text_columns` is accepted for older records but changes nothing
-    (text is the default); a column declared both ways is refused."""
+    column name is refused (it would type every table). A column declared both numeric and text is refused.
+    rc9 (review recheck v08, SQL): a `text_columns` entry ("table.column", or a bare name for every table holding it) must
+    name a column of the run's tables; its effect is in text_exempt."""
     out = {t: set() for t in tables}
     seen = set()
     for d in num_decl or ():
@@ -141,24 +142,73 @@ def column_typing(tables, num_decl=(), text_columns=()):
         out[t].add(c)
         seen.add(d)
     for d in text_columns or ():
-        if isinstance(d, str) and (d in seen or any(d == x.split(".")[1] for x in seen)):
+        if not (isinstance(d, str) and _text_targets(tables, d)):
+            return None, f"text_columns entry {d!r} is not a column of the run's fixture tables (\"table.column\")"
+        if any(f"{t}.{c}" in seen for t, c in _text_targets(tables, d)):
             return None, f"column {d!r} is declared both numeric and text"
     return out, None
 
 
-def _execute(sql, tables, typing, per_cell=False):
-    """Run the query on the fixture tables in memory. typing: {table: numeric column set} (declared). per_cell=True is
-    the numeric probe: every other cell written as a plain number is stored as a number too ("001" and other text stay
-    exactly as written)."""
+def _text_targets(tables, d):
+    if d.count(".") == 1:
+        t, c = d.split(".")
+        return [(t, c)] if t in tables and c in tables[t][0] else []
+    return [(t, d) for t, (header, _rows) in tables.items() if d in header]
+
+
+def spelling_collisions(tables, typing):
+    """rc9: {table: column set} of the columns holding a plain number that another cell of the run (in any column that is
+    not declared numeric) spells differently with the same value, e.g. "1" and "1.0". As text those cells differ; read as
+    numbers they are equal, so the numeric probe cannot tell an exact text join from a numeric read on them."""
+    from decimal import Decimal
+    spell = {}
+    for t, (header, rows) in tables.items():
+        for c in header:
+            if c in typing[t]:
+                continue
+            for r in rows:
+                v = r.get(c)
+                if v not in (None, "") and _is_num_text(str(v)):
+                    spell.setdefault(Decimal(str(v)), {}).setdefault(str(v), set()).add((t, c))
+    out = {t: set() for t in tables}
+    for texts in spell.values():
+        if len(texts) > 1:
+            for cols in texts.values():
+                for t, c in cols:
+                    out[t].add(c)
+    return out
+
+
+def text_exempt(tables, typing, text_columns=()):
+    """rc9 (review recheck v08, SQL): {table: column set} of the declared text columns that are exact text in BOTH runs
+    (column affinity TEXT, never read as numbers by the probe). A declaration takes effect only on a column with a spelling
+    collision (see spelling_collisions): there the probe would equate "1" with "1.0", so the declaration says the cells are
+    identifiers compared exactly. On any other column the declaration has no effect: text and number readings agree on
+    equality there, so the probe still checks it and a quantity declared as text cannot silence a numeric comparison."""
+    coll = spelling_collisions(tables, typing)
+    out = {t: set() for t in tables}
+    for d in text_columns or ():
+        for t, c in _text_targets(tables, d) if isinstance(d, str) else []:
+            if c in coll[t]:
+                out[t].add(c)
+    return out
+
+
+def _execute(sql, tables, typing, probe=False, text=None):
+    """Run the query on the fixture tables in memory. typing: {table: numeric column set} (declared); text: {table:
+    column set} exact text with TEXT affinity (text_exempt). rc9: a declared numeric column has NUMERIC affinity, as a
+    numeric database column does (amount = '5' matches 5 in both runs; undeclared text stays exact). probe=True is the numeric probe: every other cell written as a
+    plain number is stored as a number ("001" and other text stay exactly as written)."""
+    text = text or {t: set() for t in tables}
     con = sqlite3.connect(":memory:")
     try:
         for t, (header, rows) in tables.items():
             if not (NAME_RE.match(t) and header):
                 return None, f"fixture table {t!r} has no valid name or header"
-            num = typing[t]
-            con.execute(f"CREATE TABLE {_q(t)} ({', '.join(_q(c) for c in header)})")
+            num, txt = typing[t], text.get(t, set())
+            con.execute(f"CREATE TABLE {_q(t)} ({', '.join(_q(c) + (' TEXT' if c in txt else ' NUMERIC' if c in num else '') for c in header)})")
             con.executemany(f"INSERT INTO {_q(t)} VALUES ({', '.join('?' for _ in header)})",
-                            [[_typed(r.get(c), per_cell or c in num) for c in header] for r in rows])
+                            [[_typed(r.get(c), c not in txt and (probe or c in num)) for c in header] for r in rows])
         con.execute("PRAGMA query_only = ON")
         con.set_authorizer(S._authorizer)
         cur = con.execute(sql)
@@ -170,26 +220,32 @@ def _execute(sql, tables, typing, per_cell=False):
         con.close()
 
 
-def _numeric_literals(sql):
-    """The query with every quoted literal that is a plain number ('5', '1.50') written as that number, for the numeric
-    probe only (so a text comparison such as code = '5' reads the same both ways). Comments, quoted identifiers and other
-    literals are left as they are."""
+def _round_trips(lit):
+    """rc9: True when SQLite writes the number back exactly as the literal spells it ('5', '1.5', '1.0'; not '1.50')."""
+    con = sqlite3.connect(":memory:")
+    try:
+        return con.execute(f"SELECT CAST({lit} AS TEXT)").fetchone()[0] == lit
+    except sqlite3.Error:
+        return False
+    finally:
+        con.close()
+
+
+def _quoted_numbers(sql):
+    """(the query with quoted plain-number literals unquoted, rewritten?) helper: yields (start, end, literal text)."""
     out, i, n = [], 0, len(sql)
     while i < n:
         ch = sql[i]
         if ch == "-" and sql.startswith("--", i):
             j = sql.find("\n", i)
-            j = n if j < 0 else j
-            out.append(sql[i:j]); i = j
+            i = n if j < 0 else j
         elif ch == "/" and sql.startswith("/*", i):
             j = sql.find("*/", i + 2)
-            j = n if j < 0 else j + 2
-            out.append(sql[i:j]); i = j
+            i = n if j < 0 else j + 2
         elif ch in "\"`[":
             close = "]" if ch == "[" else ch
             j = sql.find(close, i + 1)
-            j = n if j < 0 else j + 1
-            out.append(sql[i:j]); i = j
+            i = n if j < 0 else j + 1
         elif ch == "'":
             j, buf = i + 1, []
             while j < n:
@@ -200,10 +256,25 @@ def _numeric_literals(sql):
                 else:
                     buf.append(sql[j]); j += 1
             lit = "".join(buf)
-            out.append(lit if _is_num_text(lit) else sql[i:j + 1])
+            if _is_num_text(lit):
+                out.append((i, j + 1, lit))
             i = j + 1
         else:
-            out.append(ch); i += 1
+            i += 1
+    return out
+
+
+def _numeric_literals(sql, round_trip_only=True):
+    """The query with quoted plain-number literals written as numbers, for the numeric probe only (so a text comparison
+    such as code = '5' reads the same both ways). rc9 (review recheck v08, SQL): by default only a literal SQLite writes
+    back exactly ('5', '1.5') is rewritten, so a text use of the literal (LENGTH('1.50'), concatenation) keeps its text;
+    round_trip_only=False also rewrites the others ('1.50'), for the second probe only."""
+    out, last = [], 0
+    for a, b, lit in _quoted_numbers(sql):
+        if round_trip_only and not _round_trips(lit):
+            continue
+        out.append(sql[last:a]); out.append(lit); last = b
+    out.append(sql[last:])
     return "".join(out)
 
 
@@ -214,22 +285,46 @@ def _result_key(res):
     return (tuple(header), tuple(sorted(tuple(canon_value(v) for v in r) for r in rows)))
 
 
-def reads_digits_as_numbers(sql, tables, typing, base=None):
-    """rc8: (columns, problem). The query's result on the fixture is compared with a numeric probe in which every
-    undeclared cell written as a plain number is a number (and quoted plain-number literals are numbers). Equality reads
-    the same both ways (a plain number has one spelling, so joins and text comparisons agree); a numeric comparison,
-    range, MIN/MAX, numeric literal or ordering with LIMIT on an undeclared column does not. A difference means the query
-    reads undeclared text as numbers: the columns returned are the undeclared plain-number columns the query names."""
-    base = base or _execute(sql, tables, typing)
-    if base[0] is None:
-        return [], base[1]
-    probe = _execute(_numeric_literals(sql), tables, typing, per_cell=True)
-    if _result_key(probe) == _result_key(base):
-        return [], None
+def _named_number_columns(sql, tables, skip):
     words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sql))
-    cols = sorted(f"{t}.{c}" for t, (header, rows) in tables.items() for c in header
-                  if c not in typing[t] and c in words and any(_is_num_text(str(r.get(c))) for r in rows if r.get(c)))
-    return cols or ["(columns not named directly)"], None
+    return sorted(f"{t}.{c}" for t, (header, rows) in tables.items() for c in header
+                  if c not in skip[t] and c in words and any(_is_num_text(str(r.get(c))) for r in rows if r.get(c)))
+
+
+def reads_digits_as_numbers(sql, tables, typing, base=None, text=None, declared_text=None):
+    """rc8/rc9: (columns, problem, hint). The query's result on the fixture is compared with a numeric probe in which every
+    undeclared cell written as a plain number is a number (and quoted literals SQLite writes back exactly are numbers).
+    Declared numeric columns and effective text columns (text_exempt) read the same in both runs. A difference means the
+    query reads undeclared text as numbers (a numeric comparison, range, MIN/MAX, numeric literal or ordering on it), or
+    joins two spellings of one number ("1" and "1.0", which then needs text_columns). rc9 (review recheck v08, SQL): when
+    the query also holds a quoted number SQLite would write differently ('1.50') and names an undeclared plain-number
+    column, a second probe also reads that literal as a number; a difference there is refused too (fail closed)."""
+    text = text or {t: set() for t in tables}
+    declared_text = declared_text or text
+    base = base or _execute(sql, tables, typing, text=text)
+    if base[0] is None:
+        return [], base[1], ""
+    skip = {t: typing[t] | text[t] for t in tables}
+    coll = spelling_collisions(tables, typing)
+    probe = _execute(_numeric_literals(sql), tables, typing, probe=True, text=text)
+    if _result_key(probe) != _result_key(base):
+        cols = _named_number_columns(sql, tables, skip)
+        both = [x for x in cols if x.split(".")[1] in coll[x.split(".")[0]]]
+        hint = (f"; {both} hold one number spelled two ways (e.g. \"1\" and \"1.0\"): if they are identifiers compared "
+                f"exactly, declare them in text_columns") if both else ""
+        return cols or ["(columns not named directly)"], None, hint
+    odd = [lit for _a, _b, lit in _quoted_numbers(sql) if not _round_trips(lit)]
+    if odd:
+        skip2 = {t: typing[t] | declared_text[t] for t in tables}
+        cols = _named_number_columns(sql, tables, skip2)
+        if cols:
+            text2 = {t: text[t] | declared_text[t] for t in tables}
+            base2 = _execute(sql, tables, typing, text=text2)
+            probe2 = _execute(_numeric_literals(sql, round_trip_only=False), tables, typing, probe=True, text=text2)
+            if _result_key(probe2) != _result_key(base2):
+                return cols, None, (f"; the quoted number(s) {odd} change meaning when read as numbers: write them as "
+                                    f"SQLite writes the number (e.g. '1.5') or unquoted")
+    return [], None, ""
 
 
 def canon_value(v):
@@ -258,6 +353,9 @@ def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
     rc8 (review recheck v07, SQL): every column is text unless declared in `numeric_columns` ("table.column"); text is
     compared exactly ("001" != "1", no trim). If the query's result on the fixture changes when undeclared plain-number
     cells are read as numbers (a numeric comparison, range, MIN/MAX or numeric literal on them), the run is refused.
+    rc9 (review recheck v08, SQL): `text_columns` exempts a column from the probe only where one number is spelled two
+    ways in the run ("1" and "1.0"); such a column is exact text (TEXT affinity) in both runs. Quoted literals are read as
+    numbers in the probe only when SQLite writes them back exactly; see reads_digits_as_numbers.
     Returns (header, rows as lists) or (None, problem)."""
     probs = [f"pinned SELECT-only rule: {p}" for p in S.lint(sql)]
     if probs:
@@ -265,16 +363,19 @@ def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
     typing, tprob = column_typing(tables, num_decl, text_columns)
     if tprob:
         return None, tprob
-    base = _execute(sql, tables, typing)
+    text = text_exempt(tables, typing, text_columns)
+    declared = {t: {c for d in text_columns or () if isinstance(d, str) for tt, c in _text_targets(tables, d) if tt == t}
+                for t in tables}
+    base = _execute(sql, tables, typing, text=text)
     if base[0] is None:
         return base
-    hits, prob = reads_digits_as_numbers(sql, tables, typing, base)
+    hits, prob, hint = reads_digits_as_numbers(sql, tables, typing, base, text, declared)
     if prob:
         return None, prob
     if hits:
         return None, (f"the query reads undeclared text as numbers (its result on this fixture changes when plain-number "
                       f"cells are numbers; columns {hits}); every fixture column is text unless declared: add numeric "
-                      f"columns to numeric_columns [\"table.column\"], or compare them as text")
+                      f"columns to numeric_columns [\"table.column\"], or compare them as text{hint}")
     return base
 
 
