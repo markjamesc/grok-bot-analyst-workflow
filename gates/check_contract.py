@@ -65,3 +65,14 @@ def contract_checks(g, d):
     g.add("Check contract: every scope stated", bool(checks) and not scope_bad, f"{scope_bad[:5]}" if scope_bad else f"scopes in {SCOPES}")
     g.add("Check contract: no stop rule reaches a fixture expected to complete", not overbroad,
           f"overbroad stop: {overbroad[:5]}" if overbroad else "ok")
+    # FIX_PLAN_v01 item 7: fixture-only negatives, one per required category (a declared fixture, or a stated reason why the
+    # category cannot arise).
+    neg = c.get("negatives") if isinstance(c.get("negatives"), list) else []
+    covered = {}
+    for n in neg:
+        n = n if isinstance(n, dict) else {}
+        if n.get("category") in NEGATIVES and ((n.get("fixture") in fx) or _t(n.get("not_applicable"))):
+            covered[n["category"]] = True
+    miss = [k for k in NEGATIVES if k not in covered]
+    g.add("Check contract: fixture-only negatives cover every required category", not miss,
+          f"missing (a declared fixture or not_applicable reason): {miss}" if miss else f"categories {list(NEGATIVES)}")

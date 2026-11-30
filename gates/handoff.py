@@ -363,9 +363,113 @@ def render_binding(pid, data, fields):
     return {"body_b64": base64.b64encode("".join(out).encode("utf-8")).decode("ascii"), "send_id": sid, "rendered": True}
 
 
+# ------------------------------------------------------------------------------------------------ packet preflight (item 7)
+# Folders a packet may never point outputs at or list (plant P7: the CPL-3-06 BLOCKED reply and the name-only exposure).
+# Refusals name only the folder the packet itself states; nothing inside a protected folder is ever listed.
+NEVER_NAMED = ("private", "PRIVATE_grader", "control/", "work/sql_analyst/")
+NOT_WRITABLE = NEVER_NAMED + ("captures/", "transcripts/", "packets/", "artifacts/gates/", "artifacts/handoff/", "artifacts/techlock/",
+                              "artifacts/operations/", "inputs/", "data/")
+PREFLIGHT_FIELDS = ("TASK", "INPUTS", "ALLOWED TO SEE", "RULES", "EXPECTED OUTPUT", "OUTPUT_RULES", "CHECKPOINT_OUTPUT_RULES")
+FRAMING = "artifacts/stage2_framing.json"
+DESIGN = "artifacts/stage3_grok_design.json"
+CONTRACT = "artifacts/stage3/check_contract.json"
+# (stage, role) -> files the packet must attach: definitions (the locked framing), validation components (the check
+# contract) and the fixture-import contract (the design's fixtures). A project may add more in REQUIRED_ATTACH_FILE.
+REQUIRED_ATTACH = {("3", "lead-designer"): (FRAMING,), ("3", "second-designer"): (FRAMING,),
+                   ("3", "sql-analyst"): (FRAMING, CONTRACT),
+                   ("4", "analyst-r-a"): (FRAMING, DESIGN, CONTRACT), ("4", "analyst-r-b"): (FRAMING, DESIGN, CONTRACT),
+                   ("4", "sql-analyst"): (FRAMING, DESIGN, CONTRACT)}
+REQUIRED_ATTACH_FILE = "artifacts/handoff/required_attachments.json"
+PATH_LINE_RE = re.compile(r"^\s*(?:[-*\u2022]\s+)?(\S+)")
+
+
+def _role_slug(fields):
+    return re.sub(r"[\s_]+", "-", ((fields.get("ROLE") or [""])[0]).strip().lower())
+
+
+def _listed_paths(fields, name):
+    out = []
+    for v in fields.get(name) or []:
+        for line in str(v).splitlines():
+            m = PATH_LINE_RE.match(line)
+            if m and ("/" in m.group(1) or "." in m.group(1)) and not m.group(1).endswith(":"):
+                out.append(m.group(1).rstrip(",;"))
+    return out
+
+
+def _protected(root, rel, prefixes=NEVER_NAMED):
+    idx = _index(root)
+    extra = [p for k in ("forbidden_path_prefixes", "forbidden_prefixes", "trap_prefixes") for p in (idx.get(k) or [])
+             if isinstance(p, str) and p]
+    low = rel[2:] if rel.startswith("./") else rel
+    return any(low == p.rstrip("/") or low.startswith(p) for p in tuple(prefixes) + tuple(extra))
+
+
 def preflight(root, pid, data, fields):
-    """Packet preflight before send (extended in item 7). Returns {result, failing[]}."""
-    return {"result": PASS, "failing": []}
+    """Packet preflight before send. Returns {result, checks[], failing[]} (no file under a protected folder is listed)."""
+    from gates import package as PKG
+    checks = []
+
+    def add(name, ok, det):
+        checks.append({"check": name, "result": PASS if ok else FAIL, "detail": det})
+    stage = _stage_of(fields)
+    role = _role_slug(fields)
+    outs = _listed_paths(fields, "EXPECTED OUTPUT")
+    bad_rel = [p for p in outs if p.startswith(("/", "~")) or ".." in p.split("/") or safe_rel(root, p) is None]
+    add("Packet preflight: outputs are root-relative", bool(outs) and not bad_rel,
+        f"{len(outs)} outputs" + (f"; not root-relative: {bad_rel}" if bad_rel else "") if outs else "EXPECTED OUTPUT lists no file")
+    named = []
+    for f in PREFLIGHT_FIELDS:
+        for p in _listed_paths(fields, f):
+            if _protected(root, p) or _protected(root, os.path.dirname(p) + "/"):
+                named.append(f)
+                break
+    prot_out = sorted({os.path.dirname(p) or "." for p in outs if p not in bad_rel and _protected(root, p, NOT_WRITABLE)})
+    add("Packet preflight: no protected or trap folder named", not named and not prot_out,
+        ("refused: an output directory is protected or a trap (" + ", ".join(prot_out) + ")" if prot_out else
+         f"refused: a protected or trap folder is named in {sorted(set(named))}") if (named or prot_out) else "ok")
+    stale_out, unwritable = [], []
+    for p in outs:
+        if p in bad_rel or _protected(root, p, NOT_WRITABLE):
+            continue
+        full = os.path.join(root, p)
+        if os.path.exists(full):
+            stale_out.append(p)
+        d = os.path.dirname(full)
+        while d and not os.path.exists(d) and d.startswith(os.path.abspath(root)):
+            d = os.path.dirname(d)
+        if not os.access(d, os.W_OK):
+            unwritable.append(os.path.relpath(d, root))
+    add("Packet preflight: fresh, writable output paths", not stale_out and not unwritable,
+        (f"already exist (a new version needs a new name): {stale_out}; " if stale_out else "")
+        + (f"not writable: {unwritable}" if unwritable else "") or "ok")
+    need = list(REQUIRED_ATTACH.get((stage, role), ()))
+    cfg, err = load_json_strict(os.path.join(root, REQUIRED_ATTACH_FILE)) if os.path.exists(os.path.join(root, REQUIRED_ATTACH_FILE)) else ({}, None)
+    if err:
+        add("Packet preflight: required attachments", False, f"{REQUIRED_ATTACH_FILE}: {err}")
+    else:
+        need += [p for p in (cfg or {}).get(f"{stage}/{role}", []) if isinstance(p, str)]
+        listed = set(_listed_paths(fields, "INPUTS"))
+        miss = [p for p in dict.fromkeys(need) if p not in listed or not os.path.isfile(os.path.join(root, p))]
+        add("Packet preflight: required attachments", not miss,
+            f"missing definition, validation component or fixture-import contract: {miss}" if miss else f"{len(need)} required, all attached")
+    ins = _listed_paths(fields, "INPUTS")
+    gone = [p for p in ins if safe_rel(root, p) is None or not os.path.isfile(os.path.join(root, p))]
+    add("Packet preflight: every input exists at a root-relative path", not gone,
+        f"missing or not root-relative: {[p for p in gone if not _protected(root, p)]}" if gone else f"{len(ins)} inputs")
+    stale = []
+    if os.path.isfile(os.path.join(root, DESIGN)):
+        man = PKG.build_manifest(root, "3")
+        cur = man["current"]
+        for m in PKG.TOKEN.finditer(data.decode("utf-8", "replace")):
+            p = m.group(1)
+            c = cur.get(PKG.logical(p))
+            if c is not None and c != p:
+                stale.append(f"{p} (current {c})")
+    add("Packet preflight: versioned names are the current versions", not stale,
+        f"stale version typed: {stale[:5]}" if stale else "every versioned name is the current one in the package manifest")
+    failing = [c["check"] + ": " + c["detail"] for c in checks if c["result"] != PASS]
+    return {"result": PASS if not failing else FAIL, "checks": checks, "failing": failing}
 
 
 def send_record(root, pid, ack, expect, ai="grok", ops_role=None, ledger=None):

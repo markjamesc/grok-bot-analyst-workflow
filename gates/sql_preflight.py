@@ -1,0 +1,104 @@
+"""SQL preflight before dispatch (FIX_PLAN_v01 item 7; plant P6).
+
+Checks a query against the pinned SELECT-only rules (gates.sql_select_only: static lint, then execution under the same
+read-only authorizer) on a synthetic, empty schema built from table and column names only, so a query the guard or the
+engine would refuse is caught before a packet goes out, not after a BLOCKED reply. No snapshot is opened and no data value
+is read. SQLite compound-SELECT rules are covered by the engine itself (for example an ORDER BY term that does not match a
+result column of a UNION; the keys_v04 lesson).
+
+  python3 -m gates.sql_preflight <root> <sql file>... [--schema <schema.json>]
+      schema.json: {"tables": {"<table>": ["<column>", ...]}}; default: the table/column names in the Stage 2F
+      feasibility structure entries (artifacts/stage2f_feasibility.json).
+Exit 0 every file PASS, 1 any FAIL, 2 usage.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import sys
+
+from gates import sql_select_only as S
+from gates.common import FAIL, PASS, load_json_strict, safe_rel
+
+FEASIBILITY = "artifacts/stage2f_feasibility.json"
+NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def schema_from_feasibility(root):
+    fz, err = load_json_strict(os.path.join(root, FEASIBILITY))
+    tables = {}
+    for q in (fz or {}).get("questions", []) if isinstance(fz, dict) else []:
+        for it in (q.get("structure") or []) if isinstance(q, dict) else []:
+            if isinstance(it, dict) and isinstance(it.get("table"), str) and isinstance(it.get("column"), str):
+                tables.setdefault(it["table"], [])
+                if it["column"] not in tables[it["table"]]:
+                    tables[it["table"]].append(it["column"])
+    return tables
+
+
+def _q(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def check(sql, tables):
+    """[problem, ...]; empty means the query passes the pinned rules and runs on the synthetic schema."""
+    probs = [f"pinned SELECT-only rule: {p}" for p in S.lint(sql)]
+    if probs:
+        return probs
+    if not tables:
+        return ["no synthetic schema (table and column names) to check against"]
+    con = sqlite3.connect(":memory:")
+    try:
+        for t, cols in tables.items():
+            if not cols:
+                continue
+            con.execute(f"CREATE TABLE {_q(t)} ({', '.join(_q(c) for c in cols)})")
+        con.execute("PRAGMA query_only = ON")
+        con.set_authorizer(S._authorizer)
+        con.execute(sql).fetchall()
+    except sqlite3.Error as e:
+        probs.append(f"engine refused it on the synthetic schema: {e}")
+    finally:
+        con.close()
+    return probs
+
+
+def main(argv=None):
+    a = list(sys.argv[1:] if argv is None else argv)
+    schema = None
+    if "--schema" in a:
+        i = a.index("--schema")
+        schema, a = a[i + 1], a[:i] + a[i + 2:]
+    if len(a) < 2 or not os.path.isdir(a[0]):
+        print(__doc__)
+        return 2
+    root = a[0]
+    if schema:
+        sj, err = load_json_strict(schema)
+        tables = (sj or {}).get("tables") if isinstance(sj, dict) else None
+        if err or not isinstance(tables, dict):
+            print(json.dumps({"result": "USAGE", "error": f"schema: {err or 'tables missing'}"}))
+            return 2
+    else:
+        tables = schema_from_feasibility(root)
+    out, ok = [], True
+    for rel in a[1:]:
+        full = safe_rel(root, rel) or (rel if os.path.isabs(rel) else None)
+        try:
+            with open(full, encoding="utf-8") as fh:
+                sql = fh.read()
+        except (OSError, TypeError) as e:
+            out.append({"file": rel, "result": FAIL, "problems": [f"unreadable: {type(e).__name__}"]})
+            ok = False
+            continue
+        p = check(sql, tables)
+        ok = ok and not p
+        out.append({"file": rel, "result": PASS if not p else FAIL, "problems": p})
+    print(json.dumps({"result": PASS if ok else FAIL, "files": out}, indent=1))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

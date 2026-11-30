@@ -34,7 +34,8 @@ import re
 from gates.common import Gate, PLACEHOLDER_RE, TIMESTAMP_RE, ref_current, safe_rel, text
 
 INDEX = "artifacts/derivability.json"
-MISSING_RE = re.compile(r"^\s*MISSING INPUT:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
+# FIX_PLAN_v01 item 7: bullet form ("- MISSING INPUT: ...", "* ...", "\u2022 ...") counts too (more lines are read, never fewer).
+MISSING_RE = re.compile(r"^\s*(?:[-*\u2022]\s+)?MISSING INPUT:\s*(.+?)\s*$", re.IGNORECASE | re.MULTILINE)
 STAGES = {"1", "2", "2F", "3", "4", "5"}
 ANSWER_KEY_NAME = re.compile(r"answer[_ -]?key", re.IGNORECASE)
 

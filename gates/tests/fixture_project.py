@@ -279,7 +279,12 @@ def add_check_contract(root, gates, extra=None):
                    "columns": ["violations"], "consumer": "Stage 4 implementation", "stage": "4", "scope": "snapshot",
                    "failing_example": "an order with amount -1 stops the run", "kind": "stop"})
     checks += list(extra or [])
-    return wj(root, "artifacts/stage3/check_contract.json", {"checks": checks})
+    negatives = [{"category": "null_empty_spaces_names", "not_applicable": "the synthetic schema has no name column"},
+                 {"category": "case_edge_space_near_miss", "not_applicable": "customer ids are generated codes, no free text"},
+                 {"category": "lost_or_duplicated_rows", "fixture": "F1"},
+                 {"category": "class_counts", "fixture": "F1"},
+                 {"category": "stop_rule_scope", "fixture": "F1"}]
+    return wj(root, "artifacts/stage3/check_contract.json", {"checks": checks, "negatives": negatives})
 
 
 def before_gate(root, gate_id):
