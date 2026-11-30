@@ -291,6 +291,8 @@ from its text, and SQL text use is decided by declarations instead of by values.
 
 ## Known limits (rc11)
 
+Superseded by the rc12 list below.
+
 These are logged, not fixed. Each entry says its class and what happens:
 
 - declared fail-closed refusals (each with a fix message, not a wrong result): file tracing unavailable at gate time
@@ -307,3 +309,35 @@ These are logged, not fixed. Each entry says its class and what happens:
   reads the query's tokens: it follows parentheses, `COALESCE`-like wrappers, `CASE` results and select-list aliases,
   but not a CTE column list (`WITH w(a) AS ...`) or an implicit truth test (`WHERE code`); `=` and `IN` on a declared
   text column compare exact text by declaration, so a quantity declared text matches only identical spellings there.
+
+## Review fixes (release candidate rc12)
+
+rc12 answers the v11 review with the owner's decisions: declarations are checked against the column's own values, the
+SQL check reads the query as a tree instead of token patterns, and tracing covers dot folders and literal paths.
+
+| Fix | Module | What changed | Tests |
+|---|---|---|---|
+| SQL declaration value check | `sql_preflight` | A `text_columns` declaration is accepted only when that column's own fixture values (per column, never pooled) include a value that is not a plain number, or one number spelled two ways (`1` and `1.0`); otherwise the run is refused with "values look numeric; declare it numeric". A quantity can no longer be declared text, so `=` / `IN` on it (R1) and the CTE case (N2) are closed at the root. | `test_fix_v01_rc12_sql_tree.py` |
+| SQL expression tree | `sql_tree`, `sql_preflight` | The query is parsed into a tree (SQLite SELECT grammar: `WITH`/`RECURSIVE`, compound selects, `VALUES`, joins, subqueries, `CASE`, `CAST`, `COLLATE`, window functions, row values). Every column resolves to its fixture-table origin through brackets, unary `+`, `COLLATE`, CTE column lists, subquery and select-list aliases and outer scopes; value-passing wrappers (`CASE` results, `COALESCE`-like functions, `MIN`/`MAX`, `CAST` as text, scalar subqueries) keep the origin. A column whose origin cannot be resolved, or a query the tree cannot read, is refused (fail closed). The text-use rule and the probe's literal rewriting (a quoted number is read as a number only where it is compared or combined with an undeclared column) run on the tree, so `(amount) < '9'` (N1) and `WITH w(a) AS (SELECT amount ...) SELECT a > 10` (N2) are caught. A declared text column used as a truth value (`WHERE code`) is a numeric use. | `test_fix_v01_rc12_sql_tree.py` |
+| SQL text functions and message | `sql_tree`, `sql_preflight` | Each `printf`/`format` argument is judged by its own conversion (`%d %i %u %f %e %g %x %o` and `*` width or precision are numeric; `%s %q %Q %w %z %c` are text). `MIN`/`MAX` on a declared text column are allowed (lexical order is correct for text). The refusal reads "declared as text but used as a number; declare it numeric if it is a quantity; if it is a code, use it only as text (e.g. ...)" (N3). | `test_fix_v01_rc12_sql_tree.py` |
+| M6 dot folders and exact outputs | `producer_trace`, `check_contract` | Dot folders and dot files inside the project are traced and hashed (static folder hash too); only `.git`, interpreter bytecode caches (`__pycache__`, `.pyc`) and package libraries are skipped. Every `producer.reads` entry is hashed, data tables included. The gate's run must reproduce the recorded output exactly as text. A check may declare `text_output_columns`; those output columns are compared exactly as text with the expected result (code and SQL producers) (N4). | `test_fix_v01_rc12_m6_dot_exact_literal.py` |
+| M6 literal paths | `check_contract` | A project file named by a literal path (or literal `source()`/import) in the producer, its helpers or the code the traced runs loaded, that no traced run opened and that is not hashed, is refused until it is declared in `producer.reads` (hashed) or `producer.helpers` (R2). `trace-run` prints such files as UNSEEN. | `test_fix_v01_rc12_m6_dot_exact_literal.py` |
+| Docs | `docs/gates.md`, role docs | The rc12 rules and known limits below; the Lead Designer role names dot folders, exact outputs, `text_output_columns` and literal paths; the SQL Analyst role the value check, the tree and the two repairs; the Gate Runner role the exact output comparison. | `test_fix_v01_rc12_docs.py` |
+
+## Known limits (rc12)
+
+These are logged, not fixed. Each entry says its class and what happens:
+
+- declared fail-closed refusals (each with a fix message, not a wrong result): everything in the rc11 list; a text
+  declaration on a column whose values look numeric (declare it numeric, or add a fixture value that shows it is a
+  code); a column whose origin cannot be resolved or a query the type check cannot read (rewrite it as a plain SELECT);
+  a literal project path no traced run opened (declare it in `producer.reads` or `producer.helpers`); a dot file read
+  outside the allowed places (for example an R `.Rprofile` at the project root) until it is declared; a gate run whose
+  output differs from the recorded output in any character;
+- residual gaps (stated plainly): a path computed at run time on a branch the fixtures never take is neither hashed nor
+  checked (mitigated by the fixture-coverage requirement: rows and no-rows runs, every stop and negative); files
+  outside the project root (a home-directory config, a network or database connection) are ignored; inside the
+  project, `.git`, bytecode caches and package libraries are ignored. A code column whose fixture values all look
+  numeric must be declared numeric, so text functions see the number form (`1.50` is stored as 1.5) until a fixture
+  value shows it is a code. An ordering comparison on a new text value built from a declared text column (`upper(code)
+  > 'M'`, `code || '' > '10'`) compares text with text, as the database does in both readings; it is not refused.
