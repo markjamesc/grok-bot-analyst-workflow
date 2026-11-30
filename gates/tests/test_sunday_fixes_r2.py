@@ -198,7 +198,10 @@ class RepairRound2(unittest.TestCase):
 
         def write_during_run(g, root, stage):
             real(g, root, stage)
-            F.wt(r, "stage5-evidence.md", "Replaced after the content checks, before the hashes were recorded.\n")
+            # rc2 (review B3): the Stage 4 technical-lock validator now recomputes the Stage 3 readiness checks inside G5P,
+            # which also call this function (stage "design"); write only on G5P's own finish-stage call, as before.
+            if stage == "finish":
+                F.wt(r, "stage5-evidence.md", "Replaced after the content checks, before the hashes were recorded.\n")
 
         with mock.patch.object(SG, "stale_nested_ref_checks", write_during_run):
             rec = run_gate("G5P", r, ledger=SG.CLAIMS)

@@ -315,11 +315,36 @@ def _technical_lock(root, stage):
         if all(ok for _, ok, _ in TL.validate(root, stage)):
             return rj(root, TL.RECEIPT[stage])
         TL.supersede(root, stage, "re-lock after a change (test fixture)")
+    ensure_g0(root)      # rc2 review B2: the lock needs each gate's close, and a close needs a current G0 PASS
     led = H.ledger_path(root)
     try:
         return TL.lock(root, stage, expect=H.ledger_prefix(led))
     except TL.Refused:
         return None
+
+
+STAGE3_PACKET = "CASE-3-01"
+
+
+def bound_packet(root, pid, stage="3", inputs=("artifacts/stage2_framing.json",),
+                 expected="work/risk_reviewer/CASE-3-01_review.json", sid=None, nonce=None):
+    """(packet text, reply text) bound by SEND_ID and END_REPLY (FIX_PLAN_v01 item 3), synthetic."""
+    from gates import reply_binding as RB
+    sid = sid or f"{pid}-S000001"
+    nonce = nonce or "0123456789abcdef0123456789abcdef"
+    body = packet_text(root, pid, stage=stage, inputs=list(inputs), expected=expected, extra=f"SEND_ID: {sid}\n")
+    body = body.replace(f"REPLY ENDS WITH: ANSWERED {pid} + list of produced files\n", RB.contract_line(pid, sid, nonce) + "\n")
+    return body, reply_text(pid, (expected,)) + f"END_REPLY {sid} {nonce}\n"
+
+
+def ensure_g0(root):
+    """The Gate Runner's G0 run before a close: a project with no packets gets one answered, bound Stage 3 review packet."""
+    from gates.run import run_gate
+    if not os.path.exists(os.path.join(root, "artifacts/packets/index.json")):
+        wj(root, "work/risk_reviewer/CASE-3-01_review.json", {"role": "risk_reviewer", "findings": []})
+        body, rep = bound_packet(root, STAGE3_PACKET)
+        add_packets(root, [(STAGE3_PACKET, body, "answered", rep)])
+    return run_gate("G0", root)
 
 
 def lock_design(root):

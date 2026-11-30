@@ -24,7 +24,8 @@ retry after a crash earlier starts afresh (the orphan files are never named by a
 changed: the receipt is a separate file that binds them by hash.
 
 Receipt: {tool, stage, run, pin {path, sha256, commit}, actor "gate_runner", locked_at_utc, subjects [{path, sha256}]
-(every file the readiness checks read), reviews [...], attempts [gate records], lockprecheck, close [close records],
+(every file the readiness checks read), reviews [...], attempts [gate records], attempt_records [{path, sha256, gate,
+attempt_id}], lockprecheck, close [close records, one per gate, recorded by the lock],
 stage3_lock (Stage 4), readiness {path, sha256, result, counts, phase}, history {path}}.
 """
 from __future__ import annotations
@@ -47,7 +48,8 @@ REVIEWS = {"3": ("artifacts/stage3/reviews/second_designer_compare.json", "artif
                  "artifacts/stage3/reviews/risk_reviewer_source_gates.json"),
            "4": ("artifacts/stage4/reviews/risk_reviewer_g4c.json",)}
 PIN = "artifacts/workflow_pin.json"
-FIELDS = ("tool", "stage", "run", "pin", "actor", "locked_at_utc", "subjects", "reviews", "attempts", "close", "readiness", "history")
+FIELDS = ("tool", "stage", "run", "pin", "actor", "locked_at_utc", "subjects", "reviews", "attempts", "attempt_records", "close",
+          "readiness", "history")
 _CRASH_AT = None   # tests: "after_readiness" | "after_history" | "after_receipt"
 
 
@@ -88,14 +90,36 @@ def _dumps(obj):
 
 
 def _close_refs(root, stage):
+    """The latest recorded close per gate of the stage (rc2 review B2: required, and read for its verdict by the validator)."""
     d = os.path.join(root, "artifacts/gates/close")
     out = []
-    if os.path.isdir(d):
-        for gid in ATTEMPT_GATES[stage]:
-            names = sorted(n for n in os.listdir(d) if n.startswith(gid + "-"))
-            if names:
-                out.append(ref_of(root, f"artifacts/gates/close/{names[-1]}"))
+    for gid in ATTEMPT_GATES[stage]:
+        names = sorted(n for n in os.listdir(d) if n.startswith(gid + "-")) if os.path.isdir(d) else []
+        if names:
+            out.append(ref_of(root, f"artifacts/gates/close/{names[-1]}"))
     return out
+
+
+def _attempt_of(root, gid):
+    rec, err = load_json_strict(os.path.join(root, f"artifacts/gates/{gid}.json"))
+    return rec.get("attempt_id") if isinstance(rec, dict) and not err else None
+
+
+def _close_ok(root, ref, gid, before=None):
+    """(ok, detail) for a recorded close: current, for this gate, result PASS with every check PASS, not after `before`."""
+    if not (isinstance(ref, dict) and ref_current(root, ref)):
+        return False, f"close record for {gid} missing or changed"
+    c, err = load_json_strict(os.path.join(root, ref["path"]))
+    if err or not isinstance(c, dict) or c.get("close") != gid:
+        return False, f"close record {ref.get('path')} is not a close of {gid}"
+    chk = c.get("checks") if isinstance(c.get("checks"), list) else []
+    bad = [x.get("check") for x in chk if not (isinstance(x, dict) and x.get("result") == PASS)]
+    if c.get("result") != PASS or not chk or bad:
+        return False, f"close of {gid} is {c.get('result')!r}" + (f"; failing: {bad[:4]}" if bad else "")
+    t = _ts(c.get("checked_at_utc"))
+    if before is not None and (t is None or t > before):
+        return False, f"close of {gid} was recorded after the lock"
+    return True, f"close of {gid} PASS"
 
 
 def _run_id(root, run):
@@ -118,7 +142,12 @@ def _ledger_line_for(ledger, receipt_sha):
 
 
 def preconditions(root, stage):
-    """[(name, ok, detail)] that must all hold before a lock (also re-checked by the validator)."""
+    """[(name, ok, detail)] that must all hold before a lock (also re-checked by the validator). rc2 review B2: every
+    applicable, non-circular predicate: readiness, each gate's recorded attempt (gates.attempt.attempt_check), each gate's
+    close (gates.close.close_check), the lock precheck (Stage 3), a present owner approval in full (Stage 3), the pin, and the
+    Stage 3 technical lock (Stage 4)."""
+    from gates import attempt as A
+    from gates import close as C
     from gates import readiness as RD
     out = []
     rd = RD.design_readiness_checks(root, "prelock", stage)
@@ -128,10 +157,25 @@ def preconditions(root, stage):
     for gid in ATTEMPT_GATES[stage]:
         ok, det, _ = gate_record_current(root, gid)
         out.append((f"{gid} PASS and current", ok, det))
+        aid = _attempt_of(root, gid)
+        oka, deta = A.attempt_check(root, gid, aid) if aid else (False, f"current {gid} record names no attempt")
+        out.append((f"{gid} attempt check", oka, deta))
+        cc = C.close_check(root, gid)
+        badc = [c["check"] for c in cc["checks"] if c["result"] != PASS]
+        out.append((f"{gid} close check", cc["result"] == PASS, f"failing: {badc[:5]}" if badc else "close PASS"))
+    pin = ref_of(root, PIN)
+    out.append(("workflow pin present", pin.get("sha256") is not None, PIN))
     if stage == "3":
         from gates import lockprecheck as LP
         ok, det = LP.current_ok(root)
         out.append(("lock precheck PASS on the current files", ok, det))
+        if os.path.exists(os.path.join(root, "artifacts/stage3_owner_approval.json")):
+            from gates.common import Gate
+            from gates import stage_gates as SG
+            g = Gate("G3-approval", root)
+            SG.stage3_approval_checks(g)
+            bada = [c["check"] for c in g.checks if c["result"] != PASS]
+            out.append(("present Stage 3 owner approval valid", not bada, f"failing: {bada[:5]}" if bada else "valid"))
     else:
         v = validate(root, "3")
         bad3 = [n for n, ok, _ in v if not ok]
@@ -168,6 +212,14 @@ def lock(root, stage, expect=None, ledger=None, run=None):
     bad = [f"{n}: {d}" for n, ok, d in pre if not ok]
     if bad:
         raise Refused(f"Stage {stage} technical lock refused; not every check passed: {bad}")
+    from gates import attempt as A
+    from gates import close as C
+    closes = []
+    for gid in ATTEMPT_GATES[stage]:       # the Gate Runner records each close it relied on (rc2 review B2)
+        cc = C.close_check(root, gid)
+        if cc["result"] != PASS:
+            raise Refused(f"Stage {stage} technical lock refused; close of {gid} not PASS")
+        closes.append(ref_of(root, C.record_close(root, cc)))
     t = now_utc()
     stamp = t.replace(":", "").replace("-", "") + "_" + secrets.token_hex(3)
     rrec = {k: rd[k] for k in ("tool", "stage", "phase", "result", "counts", "checked_at_utc")}
@@ -183,7 +235,9 @@ def lock(root, stage, expect=None, ledger=None, run=None):
            "subjects": [i for i in rd["inputs"] if isinstance(i, dict)],
            "reviews": [ref_of(root, r) for r in REVIEWS[stage]],
            "attempts": [ref_of(root, f"artifacts/gates/{g}.json") for g in ATTEMPT_GATES[stage]],
-           "close": _close_refs(root, stage),
+           "attempt_records": [dict(ref_of(root, f"{A.ATTEMPT_DIR}/{_attempt_of(root, g)}.json"), gate=g,
+                                    attempt_id=_attempt_of(root, g)) for g in ATTEMPT_GATES[stage]],
+           "close": closes,
            "readiness": dict(rref, result=rd["result"], counts=rd["counts"], phase="prelock"),
            "history": {"path": f"{DIR}/history/stage{stage}_{stamp}.json"}}
     if stage == "3":
@@ -285,6 +339,7 @@ def validate(root, stage, need_ledger=True, ledger=None):
             gt = _ts((g or {}).get("checked_at_utc"))
             if t is None or gt is None or gt > t:
                 problems.append(f"{gid} ran after the lock")
+    problems += _recomputed(root, stage, rec, t)
     if stage == "3":
         from gates import lockprecheck as LP
         ok, det = LP.current_ok(root, ref=rec.get("lockprecheck"), before=rec.get("locked_at_utc")) \
@@ -311,6 +366,81 @@ def validate(root, stage, need_ledger=True, ledger=None):
         out.append((f"{L}: runner ledger line names the receipt", n is not None,
                     f"ledger line {n}" if n else (err2 or "no gate_runner line from gates.techlock names this receipt's hash")))
     return out
+
+
+def _recomputed(root, stage, rec, t):
+    """rc2 review B3: nothing in the receipt is taken on trust. The tool/actor strings, the history copy and the ledger line
+    only show the bundle is complete; validity comes from recomputing every predicate it records:
+      * readiness is re-run now (phase prelock) and must PASS with nothing pending; the recorded readiness record must list
+        the same checks, each PASS, with counts that match; every input the recomputed readiness reads is bound in
+        `subjects` at its current hash (complete dependency coverage);
+      * each bound attempt record passes gates.attempt.attempt_check now and was recorded before the lock;
+      * each gate of the stage has a bound close record whose verdict and every check are PASS, recorded before the lock;
+      * run and pin identity: the run is the project's declared run (artifacts/handoff/state.json) when one is declared;
+        the pin commit is the commit the pin file names."""
+    from gates import attempt as A
+    from gates import handoff as H
+    from gates import readiness as RD
+    probs = []
+    rd = RD.design_readiness_checks(root, "prelock", stage)
+    if rd["result"] != PASS or rd["counts"].get("PENDING", 0):
+        probs.append(f"readiness recomputed now is {rd['result']} {rd['counts']}: "
+                     f"{[c['check'] for c in rd['checks'] if c['result'] != PASS][:5]}")
+    rr = rec.get("readiness") if isinstance(rec.get("readiness"), dict) else {}
+    rdoc, err = load_json_strict(os.path.join(root, rr.get("path", ""))) if safe_rel(root, rr.get("path", "") or "") else (None, "missing")
+    chk = rdoc.get("checks") if isinstance(rdoc, dict) and isinstance(rdoc.get("checks"), list) else []
+    names = [c.get("check") for c in chk if isinstance(c, dict)]
+    notpass = [c.get("check") for c in chk if not (isinstance(c, dict) and c.get("result") == PASS)]
+    cnt = (rdoc or {}).get("counts") if isinstance(rdoc, dict) else None
+    if not chk or notpass or not isinstance(cnt, dict) or cnt.get(PASS) != len(chk) or any(cnt.get(k) for k in (FAIL, "PENDING")):
+        probs.append(f"recorded readiness checks are not all PASS or the counts do not match them ({notpass[:4]})")
+    if sorted(names) != sorted(c["check"] for c in rd["checks"]):
+        probs.append("recorded readiness lists other checks than readiness lists now (a check was dropped or added)")
+    subj = {r.get("path"): str(r.get("sha256", "")).lower() for r in rec.get("subjects") or [] if isinstance(r, dict)}
+    unbound = [i.get("path") for i in rd["inputs"] if isinstance(i, dict) and i.get("sha256") is not None
+               and subj.get(i.get("path")) != str(i.get("sha256")).lower()]
+    if unbound:
+        probs.append(f"readiness reads files the lock does not bind at their current hash: {unbound[:5]}")
+    ars = rec.get("attempt_records") if isinstance(rec.get("attempt_records"), list) else []
+    by = {a.get("gate"): a for a in ars if isinstance(a, dict)}
+    for gid in ATTEMPT_GATES[stage]:
+        a = by.get(gid)
+        if not (isinstance(a, dict) and ref_current(root, {"path": a.get("path"), "sha256": a.get("sha256")})
+                and a.get("path") == f"{A.ATTEMPT_DIR}/{a.get('attempt_id')}.json"):
+            probs.append(f"{gid}: no current attempt record bound")
+            continue
+        ok, det = A.attempt_check(root, gid, a.get("attempt_id"))
+        at, _ = load_json_strict(os.path.join(root, a["path"]))
+        ta = _ts((at or {}).get("checked_at_utc")) if isinstance(at, dict) else None
+        if not ok:
+            probs.append(f"{gid}: {det}")
+        elif t is None or ta is None or ta > t:
+            probs.append(f"{gid}: attempt recorded after the lock")
+    cl = rec.get("close") if isinstance(rec.get("close"), list) else []
+    for gid in ATTEMPT_GATES[stage]:
+        refs = [c for c in cl if isinstance(c, dict) and os.path.basename(str(c.get("path", ""))).startswith(gid + "-")]
+        if not refs:
+            probs.append(f"no close record of {gid} bound")
+            continue
+        ok, det = _close_ok(root, refs[-1], gid, before=t)
+        if not ok:
+            probs.append(det)
+    if stage == "3":
+        lpr = rec.get("lockprecheck") if isinstance(rec.get("lockprecheck"), dict) else {}
+        lrec, _ = load_json_strict(os.path.join(root, lpr.get("path", ""))) if safe_rel(root, lpr.get("path", "") or "") else (None, "")
+        lchk = lrec.get("checks") if isinstance(lrec, dict) and isinstance(lrec.get("checks"), list) else []
+        lbad = [c.get("check") for c in lchk if isinstance(c, dict) and c.get("counted", True) and c.get("result") != PASS]
+        if not isinstance(lrec, dict) or not lchk or lbad or lrec.get("failing") or (lrec.get("readiness") or {}).get("result") != PASS:
+            probs.append(f"recorded lock precheck has failing counted checks or no checks ({lbad[:4]})")
+    st, _ = load_json_strict(os.path.join(root, H.STATE))
+    declared = st.get("run") if isinstance(st, dict) and text(st.get("run")) else None
+    if declared is not None and rec.get("run") != declared:
+        probs.append(f"run {rec.get('run')!r} is not this project's run {declared!r}")
+    pobj, _ = load_json_strict(os.path.join(root, PIN))
+    pin = rec.get("pin") if isinstance(rec.get("pin"), dict) else {}
+    if not (isinstance(pobj, dict) and pin.get("path") == PIN and pin.get("commit") == pobj.get("commit") and text(pin.get("commit"))):
+        probs.append("pin identity: the receipt's pin is not artifacts/workflow_pin.json at the commit it names")
+    return probs
 
 
 def gate_checks(g, stage):

@@ -49,11 +49,29 @@ def r_stage_checks(g, step_id):
     try:
         g.extend(P.validate_stage_receipt(step_id, receipt, g.root), "R: ")
         g.extend(M.m_operations(g.root, None, step_id, receipt=rel), "R: ")
+        _use_operations(g, step_id)     # rc2 review B3: the operations evidence the R checks read is an input
         closure = P.step_closure(g.root, step_id, receipt)
         g.add("R: Stage evidence closure", closure is not None, "All receipt and packet references must remain valid before completion")
     except (RError, P.Stop) as e:
         g.add("R: stage checks ran", False, f"the R gate stops on this input: {e}")
     return receipt
+
+
+def _use_operations(g, step_id):
+    from gates.common import load_json_strict
+    rel = f"artifacts/operations/{step_id}.json"
+    full = safe_rel(g.root, rel)
+    if full is None or not os.path.isfile(full):
+        return
+    g.use(rel)
+    o, err = load_json_strict(full)
+    for s in (o.get("sends") if isinstance(o, dict) and isinstance(o.get("sends"), list) else []):
+        if not isinstance(s, dict):
+            continue
+        refs = [s.get("packet"), s.get("reply"), s.get("capture")] + (s.get("attachments") if isinstance(s.get("attachments"), list) else [])
+        for r in refs:
+            if isinstance(r, dict) and text(r.get("path")) and safe_rel(g.root, r["path"]) and os.path.isfile(os.path.join(g.root, r["path"])):
+                g.use(r["path"])
 
 
 def _plain(rel, g):
@@ -502,8 +520,13 @@ def g3_lock_checks(g):
     FIX_PLAN_v01 item 5 (lock split): Stage 3 is locked technically by the Gate Runner (gates.techlock) after every check
     passes; no owner approval is needed. An owner approval file that is present is still validated in full (a fabricated
     or stale "owner approved" record FAILs; it never substitutes for the technical lock)."""
-    root = g.root
     TL.gate_checks(g, "3")
+    stage3_approval_checks(g)
+
+
+def stage3_approval_checks(g):
+    """A present Stage 3 owner approval is validated in full (G3, and the technical lock's preconditions; rc2 review B2)."""
+    root = g.root
     if not os.path.exists(os.path.join(root, "artifacts/stage3_owner_approval.json")):
         return
     ap = g.load("artifacts/stage3_owner_approval.json", "Owner design approval") or {}
