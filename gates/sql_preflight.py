@@ -133,14 +133,15 @@ def column_typing(tables, num_decl=(), text_columns=()):
     for d in num_decl or ():
         if not (isinstance(d, str) and d.count(".") == 1 and all(NAME_RE.match(x) for x in d.split("."))):
             return None, f"numeric_columns entry {d!r} must be \"table.column\""
-        t, c = d.split(".")
-        if t not in tables or c not in tables[t][0]:
+        hit = _resolve(tables, *d.split("."))
+        if not hit:
             return None, f"declared numeric column {d} is not a column of the run's fixture tables"
+        t, c = hit
         header, rows = tables[t]
         if c not in numeric_columns(header, rows):
             return None, f"declared numeric column {d} holds a cell that is not a plain number"
         out[t].add(c)
-        seen.add(d)
+        seen.add(f"{t}.{c}")
     for d in text_columns or ():
         if not (isinstance(d, str) and _text_targets(tables, d)):
             return None, f"text_columns entry {d!r} is not a column of the run's fixture tables (\"table.column\")"
@@ -149,22 +150,32 @@ def column_typing(tables, num_decl=(), text_columns=()):
     return out, None
 
 
+def _resolve(tables, t, c):
+    """rc10 (review recheck v09, SQL): (table, column) as written in the fixture for a declared name, matched without
+    regard to case as SQLite matches table and column names; None when the run has no such column."""
+    tt = next((x for x in tables if x.lower() == t.lower()), None)
+    cc = next((x for x in tables[tt][0] if x.lower() == c.lower()), None) if tt is not None else None
+    return (tt, cc) if cc is not None else None
+
+
 def _text_targets(tables, d):
     if d.count(".") == 1:
-        t, c = d.split(".")
-        return [(t, c)] if t in tables and c in tables[t][0] else []
-    return [(t, d) for t, (header, _rows) in tables.items() if d in header]
+        hit = _resolve(tables, *d.split("."))
+        return [hit] if hit else []
+    return [(t, c) for t, (header, _rows) in tables.items() for c in header if c.lower() == d.lower()]
 
 
-def spelling_collisions(tables, typing):
+def spelling_collisions(tables, typing, only=None):
     """rc9: {table: column set} of the columns holding a plain number that another cell of the run (in any column that is
     not declared numeric) spells differently with the same value, e.g. "1" and "1.0". As text those cells differ; read as
-    numbers they are equal, so the numeric probe cannot tell an exact text join from a numeric read on them."""
+    numbers they are equal, so the numeric probe cannot tell an exact text join from a numeric read on them.
+    rc10 (review recheck v09, SQL): only={table: column set} limits the cells looked at to those columns (text_exempt
+    passes the declared text columns, so an undeclared column's spelling never exempts a declared one)."""
     from decimal import Decimal
     spell = {}
     for t, (header, rows) in tables.items():
         for c in header:
-            if c in typing[t]:
+            if c in typing[t] or (only is not None and c not in only.get(t, ())):
                 continue
             for r in rows:
                 v = r.get(c)
@@ -184,13 +195,21 @@ def text_exempt(tables, typing, text_columns=()):
     (column affinity TEXT, never read as numbers by the probe). A declaration takes effect only on a column with a spelling
     collision (see spelling_collisions): there the probe would equate "1" with "1.0", so the declaration says the cells are
     identifiers compared exactly. On any other column the declaration has no effect: text and number readings agree on
-    equality there, so the probe still checks it and a quantity declared as text cannot silence a numeric comparison."""
-    coll = spelling_collisions(tables, typing)
+    equality there, so the probe still checks it and a quantity declared as text cannot silence a numeric comparison.
+    rc10 (review recheck v09, SQL): strictly among declared columns. The collision must be between cells of declared text
+    columns (the column itself, or another declared text column, e.g. both sides of an exact join); spellings in an
+    undeclared column never exempt a declared one."""
+    decl = declared_text(tables, text_columns)
+    coll = spelling_collisions(tables, typing, decl)
+    return {t: decl[t] & coll[t] for t in tables}
+
+
+def declared_text(tables, text_columns=()):
+    """rc10: {table: column set} named in text_columns (case-insensitive), whether or not the declaration takes effect."""
     out = {t: set() for t in tables}
     for d in text_columns or ():
         for t, c in _text_targets(tables, d) if isinstance(d, str) else []:
-            if c in coll[t]:
-                out[t].add(c)
+            out[t].add(c)
     return out
 
 
@@ -286,9 +305,81 @@ def _result_key(res):
 
 
 def _named_number_columns(sql, tables, skip):
-    words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sql))
+    """rc10 (review recheck v09, SQL): names are matched without regard to case, as SQLite matches them (AMOUNT names
+    amount)."""
+    words = {w.lower() for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", sql)}
     return sorted(f"{t}.{c}" for t, (header, rows) in tables.items() for c in header
-                  if c not in skip[t] and c in words and any(_is_num_text(str(r.get(c))) for r in rows if r.get(c)))
+                  if c not in skip[t] and c.lower() in words and any(_is_num_text(str(r.get(c))) for r in rows if r.get(c)))
+
+
+# rc10 (review recheck v09, SQL): a text function on a column that looks numeric but is declared neither numeric nor text
+# is refused: its result depends on how the database stores the column ("1.50" or 1.5), which the fixture cannot tell, so
+# the role must declare the column. Fixed list of SQLite text functions; names matched without regard to case.
+TEXT_FUNCS = ("length", "substr", "substring", "instr", "replace", "upper", "lower", "trim", "ltrim", "rtrim", "printf",
+              "format", "hex", "quote", "unicode", "like", "glob", "char_length", "octet_length", "unhex")
+
+
+def _code_only(sql):
+    """The query with string literals and comments blanked (quoted identifiers kept), for name matching."""
+    out, i, n = [], 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "-" and sql.startswith("--", i):
+            j = sql.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i)); i = j
+        elif ch == "/" and sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            j = n if j < 0 else j + 2
+            out.append(" " * (j - i)); i = j
+        elif ch == "'":
+            j = i + 1
+            while j < n:
+                if sql[j] == "'" and j + 1 < n and sql[j + 1] == "'":
+                    j += 2
+                elif sql[j] == "'":
+                    break
+                else:
+                    j += 1
+            j = min(j + 1, n)
+            out.append(("''" + " " * (j - i))[:j - i]); i = j
+        else:
+            out.append(ch); i += 1
+    return "".join(out)
+
+
+def _text_function_spans(sql):
+    """rc10: (start, end) offsets of the arguments of every text function call in the query (string literals and
+    comments do not count as calls)."""
+    code, spans = _code_only(sql), []
+    for m in re.finditer(r"(?<![A-Za-z0-9_])(" + "|".join(TEXT_FUNCS) + r")\s*\(", code, re.I):
+        depth, j = 1, m.end()
+        while j < len(code) and depth:
+            depth += {"(": 1, ")": -1}.get(code[j], 0)
+            j += 1
+        spans.append((m.end(), j - 1))
+    return spans
+
+
+def text_function_only(sql, tables, cols):
+    """rc10: {table: column set} of the given columns whose every mention in the query is an argument of a text function
+    (names matched without regard to case). Such a declared text column is used only as text, so it is exact text in both
+    runs; a mention anywhere else (a comparison, join, ordering, output) keeps it probed."""
+    code = list(_code_only(sql))
+    inside = set()
+    for a, b in _text_function_spans(sql):
+        inside |= {w.lower() for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", "".join(code[a:b]))}
+        code[a:b] = " " * (b - a)
+    outside = {w.lower() for w in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", "".join(code))}
+    return {t: {c for c in cols.get(t, ()) if c.lower() in inside and c.lower() not in outside} for t in tables}
+
+
+def text_function_columns(sql, tables, skip):
+    """rc10: the undeclared plain-number columns named inside a text function call (LENGTH(x), SUBSTR(x, ...), ...)."""
+    code, hits = _code_only(sql), set()
+    for a, b in _text_function_spans(sql):
+        hits |= set(_named_number_columns(code[a:b], tables, skip))
+    return sorted(hits)
 
 
 def reads_digits_as_numbers(sql, tables, typing, base=None, text=None, declared_text=None):
@@ -309,12 +400,20 @@ def reads_digits_as_numbers(sql, tables, typing, base=None, text=None, declared_
     if base[0] is None:
         return [], base[1], ""
     skip = {t: typing[t] | text[t] for t in tables}
+    # rc10 (review recheck v09, SQL): a column the role declared text (even where the declaration does not change the
+    # probe) does not block the round-trip forgiveness below; an undeclared plain-number column still does.
+    skip_decl = {t: skip[t] | declared_text.get(t, set()) for t in tables}
     probe = _execute(_numeric_literals(sql, round_trip_only=False), tables, typing, probe=True, text=text)
     if _result_key(probe) == _result_key(base):
         return [], None, ""
-    cols = _named_number_columns(sql, tables, skip)
-    odd = [lit for _a, _b, lit in _quoted_numbers(sql) if not _round_trips(lit)]
-    if odd and not cols:
+    cols = _named_number_columns(sql, tables, skip_decl)
+    oddpos = [(a, b, lit) for a, b, lit in _quoted_numbers(sql) if not _round_trips(lit)]
+    odd = [lit for _a, _b, lit in oddpos]
+    # rc10 (review recheck v09, SQL): forgiven only when every such literal is an argument of a text function
+    # (LENGTH('1.50')); a comparison with '1.50' is never forgiven, whatever the columns are declared.
+    spans = _text_function_spans(sql)
+    in_text_fn = all(any(sa <= a and b <= sb for sa, sb in spans) for a, b, _l in oddpos)
+    if odd and not cols and in_text_fn:
         rt = _execute(_numeric_literals(sql), tables, typing, probe=True, text=text)
         if _result_key(rt) == _result_key(base):
             return [], None, ""
@@ -325,7 +424,10 @@ def reads_digits_as_numbers(sql, tables, typing, base=None, text=None, declared_
     if odd:
         hint += (f"; the quoted number(s) {odd} change their text when read as numbers: write them as SQLite writes the "
                  f"number (e.g. '1.5') or unquoted")
-    return cols or ["(columns not named directly)"], None, hint
+    if cols:
+        hint += (f"; if {cols} are identifiers or codes compared as text, declare them in text_columns; if they are "
+                 f"quantities, declare them in numeric_columns")
+    return _named_number_columns(sql, tables, skip) or ["(columns not named directly)"], None, hint
 
 
 def canon_value(v):
@@ -366,11 +468,17 @@ def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
     if tprob:
         return None, tprob
     text = text_exempt(tables, typing, text_columns)
-    declared = {t: {c for d in text_columns or () if isinstance(d, str) for tt, c in _text_targets(tables, d) if tt == t}
-                for t in tables}
+    declared = declared_text(tables, text_columns)
+    only = text_function_only(sql, tables, declared)
+    text = {t: text[t] | only[t] for t in tables}
     base = _execute(sql, tables, typing, text=text)
     if base[0] is None:
         return base
+    tf = text_function_columns(sql, tables, {t: typing[t] | declared[t] for t in tables})
+    if tf:
+        return None, (f"the query applies a text function to {tf}, which hold plain numbers but are declared neither "
+                      f"numeric nor text; the result depends on how the database stores them (\"1.50\" or 1.5): declare "
+                      f"them in text_columns (exact text) or numeric_columns [\"table.column\"]")
     hits, prob, hint = reads_digits_as_numbers(sql, tables, typing, base, text, declared)
     if prob:
         return None, prob
