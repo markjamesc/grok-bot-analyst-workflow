@@ -258,9 +258,17 @@ def g2f(root):
     # checked against the stated conditions, an explicit owner stop is honoured in every branch, and the escalated decision
     # must be the owner's captured words.
     present, valid, conds, rdet = FR.load(g)
-    if present:
-        g.add("Owner's conditional 2F ruling captured at the Stage 2 lock", valid, rdet)
     od = fz.get("owner_decision")
+    if present:
+        # rc5 (review recheck v04): an invalid ruling (wording outside the phrase list, a measure that does not match the
+        # owner's words) never lets a limit proceed; everything escalates. Once the owner's escalated decision is captured
+        # in his own words, the invalid ruling no longer blocks G2F (the decision, not the ruling, governs).
+        decided = (not valid and isinstance(od, dict) and od.get("decision") in ("proceed", "stop")
+                   and FR.owner_decision_checks(root, od)[0])
+        g.add("Owner's conditional 2F ruling captured at the Stage 2 lock", valid or decided or not needs_owner,
+              rdet if valid else (rdet + ("; not used: every partly/no limit escalated and the owner's captured decision governs"
+                                          if decided else "; not used: no partly/no answer" if not needs_owner else
+                                          "; the ruling is not used: escalate every partly/no limit to the owner")))
     if od is not None:
         okd, detd = FR.owner_decision_checks(root, od)
         g.add("Owner decision captured in the owner's words", okd, detd)

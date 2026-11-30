@@ -116,13 +116,62 @@ def bound_direction(limit, value):
     return out
 
 
+def _word_re(t):
+    """rc5: one measure word, with its ordinary plural or singular (row/rows, category/categories)."""
+    forms = {t, t + "s", t + "es"}
+    if t.endswith("ies"):
+        forms.add(t[:-3] + "y")
+    elif t.endswith("y"):
+        forms.add(t[:-1] + "ies")
+    if t.endswith("es"):
+        forms.add(t[:-2])
+    if t.endswith("s"):
+        forms.add(t[:-1])
+    return r"(?<![a-z0-9])(?:" + "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True)) + r")(?![a-z0-9])"
+
+
 def measure_named(measure, words):
-    """(ok, missing): every distinctive word of the measure name appears in the owner's words."""
+    """(ok, missing): every distinctive word of the measure name appears in the owner's words (rc5: plural or singular)."""
     toks = [t for t in re.split(r"[_\-\s]+", str(measure or "").lower()) if t]
     need = [t for t in toks if t not in MEASURE_GENERIC and len(t) > 1]
     w = _n(words or "")
-    missing = [t for t in need if not re.search(r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])", w)]
+    missing = [t for t in need if not re.search(_word_re(t), w)]
     return bool(need) and not missing, (missing if need else ["(no distinctive word in the measure name)"])
+
+
+# rc5 (review recheck v04, B1): the measure's kind must match how the owner states the number. A share/rate measure needs a
+# number stated as a percentage (or the owner's own share/rate word); a count measure needs a number not stated as one. So
+# "no more than 10 missing customers" can never be checked against missing_share (a count limit read as a share).
+PCT_WORDS = {"share", "rate", "ratio", "pct", "percent", "percentage", "proportion", "fraction"}
+
+
+def number_is_percent(limit, value):
+    """True when the owner's words state this number as a percentage (10%, 10 percent, 10 per cent, 10 pct)."""
+    s = SH.norm(limit or "").lower()
+    for m in SH.NUM_RE.finditer(s):
+        raw = m.group(0)
+        tok = raw.replace(",", "").rstrip("%").lstrip("+")
+        try:
+            if abs(float(tok) - float(value)) > 1e-12:
+                continue
+        except ValueError:
+            continue
+        if raw.endswith("%") or re.match(r"\s*(?:%|percent\b|per cent\b|pct\b)", s[m.end():]):
+            return True
+    return False
+
+
+def measure_kind_problem(measure, value, limit, words):
+    """None, or why the measure's kind (share/rate vs count) does not match how the owner states the number."""
+    toks = set(t for t in re.split(r"[_\-\s]+", str(measure or "").lower()) if t)
+    pct_measure = bool(toks & PCT_WORDS)
+    pct_number = number_is_percent(limit, value)
+    w = _n(words or "")
+    if pct_measure and not pct_number and not any(re.search(_word_re(t), w) for t in toks & PCT_WORDS):
+        return f"measure {measure!r} is a share/rate but the owner states {value} as a count (no % and no share/rate word)"
+    if not pct_measure and pct_number:
+        return f"measure {measure!r} is a count but the owner states {value} as a percentage"
+    return None
 
 
 def load(g):
@@ -194,6 +243,9 @@ def load(g):
                     if not okm:
                         probs.append(f"condition {x['term']!r} bound measure {b.get('measure')!r} is not named in the "
                                      f"owner's words (missing {miss})")
+                    kp = measure_kind_problem(b.get("measure"), v, x["limit"], " ".join([x["limit"]] + cl))
+                    if kp:
+                        probs.append(f"condition {x['term']!r} bound: {kp}")
     return True, not probs, (conds if not probs else []), ("valid: " + ", ".join(f"{x['term']} {x['accept']}" for x in conds)
                                                         if not probs else "; ".join(probs))
 
