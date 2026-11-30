@@ -87,18 +87,44 @@ def output_columns(sql, tables):
         con.close()
 
 
+# rc4 (Codex recheck v03r2): fixture values are exact text. Only an empty cell is NULL; only a canonical number (no
+# leading zeros, no edge spaces, no trailing zeros after a decimal point, no exponent) becomes a number. "001", " 5",
+# "1.50" and " Alice " stay the exact text, so identifiers and edge spaces are never changed before the query runs.
+CANON_INT = re.compile(r"-?(?:0|[1-9][0-9]*)\Z")
+CANON_DEC = re.compile(r"-?(?:0|[1-9][0-9]*)\.[0-9]*[1-9]\Z")
+
+
 def _typed(v):
     if v is None:
         return None
-    t = str(v).strip()
+    t = str(v)
     if t == "":
         return None
-    for conv in (int, float):
-        try:
-            return conv(t)
-        except ValueError:
-            pass
+    if CANON_INT.match(t):
+        return int(t)
+    if CANON_DEC.match(t):
+        return float(t)
     return t
+
+
+def canon_value(v):
+    """Comparison key for one fixture or result value (rc4): ('z', '') NULL/empty, ('n', Decimal) a number (Python int or
+    float, or text in canonical number form), ('t', text) anything else, exactly as written (no strip, no case change)."""
+    from decimal import Decimal
+    if v is None:
+        return ("z", "")
+    if isinstance(v, bool):
+        return ("n", Decimal(int(v)))
+    if isinstance(v, int):
+        return ("n", Decimal(v))
+    if isinstance(v, float):
+        return ("n", Decimal(repr(v)))
+    t = v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+    if t == "":
+        return ("z", "")
+    if CANON_INT.match(t) or CANON_DEC.match(t):
+        return ("n", Decimal(t))
+    return ("t", t)
 
 
 def run_on_fixture(sql, tables):

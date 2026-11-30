@@ -20,6 +20,11 @@ rc2 review M6: what is checked is what is done, not what is declared.
     fixtures/*.csv ref}] are executed in memory under the SELECT-only rules (no snapshot, no database file); the result
     must equal the expected rows, with one run that returns rows and one that returns none; a stop's `when` must agree
     with whether its query returns rows.
+  * rc4: values are compared exactly (sql_preflight.canon_value): an empty cell is NULL, a canonical number is a number,
+    anything else is the exact text, so "001" never equals 1 and edge spaces are never trimmed (inputs or results).
+    An aggregate or count producer declares "aggregate": true and gives, instead of an empty-result run, a zero-count
+    run (every input table has no data rows) and a run on non-empty tables with a different result; a stop is never
+    an aggregate.
   * Fixture negatives are verified by content (the named fixture really holds that case), and "not applicable" needs a
     valid reason: {reason, absent_columns} where the columns are absent from every fixture input and the Stage 2F
     structure, and (for the name categories) no name-like column exists at all. lost_or_duplicated_rows is never
@@ -62,8 +67,14 @@ def _csv(root, ref):
 
 
 def _num(v):
+    # rc4: only a canonical number is a number ("001" and " 5" are text, compared exactly)
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return float(v)
+    k = SP.canon_value(v) if v is not None else ("z", "")
+    if k[0] != "n":
+        return None
     try:
-        return float(str(v).strip())
+        return float(k[1])
     except (TypeError, ValueError):
         return None
 
@@ -75,7 +86,7 @@ def _match(cell, op, value):
     if a is not None and b is not None:
         x, y = a, b
     else:
-        x, y = (cell or "").strip(), str(value).strip()
+        x, y = (cell or ""), str(value)
         if op not in ("==", "!="):
             return False
     return {"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y, "==": x == y, "!=": x != y}[op]
@@ -127,10 +138,8 @@ FIXTURE_DIR = "fixtures/"
 
 
 def _typed_str(v):
-    x = SP._typed(v)
-    if isinstance(x, (int, float)) and not isinstance(x, bool):
-        return repr(float(x))
-    return "" if x is None else str(x)
+    """rc4: exact comparison key (sql_preflight.canon_value): numbers by exact decimal value, text exactly as written."""
+    return SP.canon_value(v)
 
 
 def _fixture_table(root, ref):
@@ -153,7 +162,10 @@ def sql_result_problem(root, x, body, sql_path):
     runs = x.get("fixture_runs")
     if not (isinstance(runs, list) and runs):
         return f"{sql_path}: no fixture_runs (a SQL producer is verified by its result on synthetic fixtures)"
-    fired = []
+    agg = x.get("aggregate") is True
+    if agg and x.get("kind") == "stop":
+        return f"{sql_path}: a stop cannot be an aggregate producer (a stop fires when its query returns rows)"
+    fired, empty_in, results = [], [], []
     for i, run in enumerate(runs):
         run = run if isinstance(run, dict) else {}
         tabs = run.get("tables") if isinstance(run.get("tables"), dict) else {}
@@ -177,6 +189,8 @@ def sql_result_problem(root, x, body, sql_path):
         if got != want:
             return f"{sql_path} run {i + 1}: result ({len(got)} row(s)) differs from the expected result ({len(want)} row(s))"
         fired.append(bool(rows))
+        empty_in.append(all(not t[1] for t in loaded.values()))
+        results.append(got)
         if x.get("kind") == "stop":
             w = x.get("when") if isinstance(x.get("when"), dict) else {}
             col = w.get("column")
@@ -187,8 +201,20 @@ def sql_result_problem(root, x, body, sql_path):
             if by_when != bool(rows):
                 return (f"{sql_path} run {i + 1}: the stop's condition `when` {'holds' if by_when else 'does not hold'} but the "
                         f"query {'returns rows' if rows else 'returns none'} (when is not the producer's behaviour)")
+    if agg:
+        # rc4: an aggregate/count producer returns a row even on empty input, so instead of an empty-result run it needs
+        # a zero-count run (every input table has no data rows) and a run on non-empty tables, with different results
+        zero = [results[i] for i, e in enumerate(empty_in) if e]
+        full = [results[i] for i, e in enumerate(empty_in) if not e]
+        if not zero or not full:
+            return (f"{sql_path}: an aggregate producer needs a zero-count fixture run (every table with no data rows) and a "
+                    f"run on non-empty tables")
+        if all(f == z for f in full for z in zero):
+            return f"{sql_path}: an aggregate producer gives the same result on empty and non-empty fixtures (it reacts to nothing)"
+        return None
     if not (any(fired) and not all(fired)):
-        return f"{sql_path}: fixture_runs must include a run where the query returns rows and one where it returns none"
+        return (f"{sql_path}: fixture_runs must include a run where the query returns rows and one where it returns none "
+                f"(an aggregate or count producer declares aggregate: true and gives a zero-count run instead)")
     return None
 
 
