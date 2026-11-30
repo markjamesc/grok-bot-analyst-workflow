@@ -25,8 +25,9 @@ Commands (exit 0 done, 1 refused or stopped, 2 usage):
       rc3: writes the write-once END_REPLY fix pin and its ledger line; only packets named in the ledger before that
       line may be marked pre_fix_history (G0 checks the proof).
   python3 -m gates.handoff child-stopped <root> --packet-id OLD --reason TEXT --expect-ledger LINES:SHA256
-      rc6: records that the child of a superseded, sent packet is stopped; until then (or until its reply is captured)
-      its output directory stays reserved and a replacement packet must use a fresh directory.
+      rc6/rc7: records that the child of a superseded packet (sent, or a draft that may have been delivered) is stopped
+      or never started; until then (or until its reply is captured) its output directory stays reserved and a
+      replacement packet must use a fresh directory.
 
 Every write op first checks the ledger prefix the request was made on: the same line count and the same sha256 of those
 lines. A line added after the request (for example a new Parent decision) stops the runner before any write; the
@@ -524,9 +525,10 @@ def _protected(root, rel, prefixes=NEVER_NAMED):
 
 
 def packet_closed(row):
-    """rc6 (M9): a superseded packet no longer reserves its output directory once it is closed: never sent (draft), its
-    reply captured or answered, or its child recorded as stopped by the runner."""
-    return (row.get("status") in ("draft", "captured", "answered") or bool(row.get("child_stopped_at")))
+    """rc6/rc7 (M9): a superseded packet no longer reserves its output directory once it is closed: its reply captured
+    or answered, or its child recorded as stopped (or never started) by the runner's `child-stopped`. rc7 (review recheck
+    v06): a draft is NOT closed, since the packet may already be delivered before its send is recorded."""
+    return row.get("status") in ("captured", "answered") or bool(row.get("child_stopped_at"))
 
 
 def preflight(root, pid, data, fields, supersedes=None):
@@ -583,8 +585,8 @@ def preflight(root, pid, data, fields, supersedes=None):
     # writes, the other packet would accept its files. Every live (not superseded) packet in the index reserves the
     # directories of its EXPECTED OUTPUT.
     # rc6 (review recheck v05, M9): a superseded packet keeps its directories reserved until it is closed (its reply is
-    # captured, or the runner recorded that its child is stopped: `child-stopped`); a superseded draft was never sent and
-    # is closed. The packet this one supersedes always reserves against it: a replacement uses a fresh directory, never
+    # captured, or the runner recorded that its child is stopped: `child-stopped`); rc7: a superseded draft too (it may
+    # have been delivered before its send was recorded). The packet this one supersedes always reserves against it: a replacement uses a fresh directory, never
     # the old one's (its child may still be writing there).
     mine = {os.path.normpath(os.path.dirname(p)) for p in outs if p not in bad_rel and os.path.dirname(p)}
     taken = {}
@@ -959,8 +961,10 @@ def pin_fix(root, commit, expect, ledger=None):
 
 @serialized
 def child_stopped(root, pid, expect, reason=None, ledger=None):
-    """rc6 (review recheck v05, M9): record that the child of a superseded, sent packet is stopped (it writes no more), so
-    its output directory is released. Refused for a packet that is not superseded or not sent; one ledger line."""
+    """rc6 (review recheck v05, M9): record that the child of a superseded packet is stopped (it writes no more), so its
+    output directory is released. rc7: also for a superseded draft (it may have been delivered before its send was
+    recorded; the reason says whether it was delivered and how its child was stopped). Refused for a packet that is not
+    superseded or whose reply is captured; one ledger line."""
     ledger = ledger_path(root, ledger)
     check_prefix(ledger, expect)
     if not text(reason):
@@ -973,8 +977,8 @@ def child_stopped(root, pid, expect, reason=None, ledger=None):
         raise Stop(f"{pid} is not superseded (a live packet is closed by capturing its reply)")
     if row.get("child_stopped_at"):
         return {"packet": pid, "child_stopped_at": row["child_stopped_at"], "already": True}
-    if row.get("status") != "sent":
-        raise Stop(f"{pid} is {row.get('status')}: only a sent packet has a child to stop")
+    if row.get("status") not in ("draft", "sent"):
+        raise Stop(f"{pid} is {row.get('status')}: its reply is captured, so it is already closed")
     row.update(child_stopped_at=now_local(), child_stopped_reason=reason)
     _write_index(root, idx)
     append_ledger(ledger, {"at": now_local(), "event": "child_stopped", "actor": RUNNER_ACTOR, "tool": "gates.handoff child-stopped",

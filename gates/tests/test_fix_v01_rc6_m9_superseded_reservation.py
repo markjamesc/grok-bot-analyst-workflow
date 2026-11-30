@@ -3,8 +3,8 @@
 rc5 released a packet's directory as soon as it was superseded, so a replacement (or any later packet) could name the
 old directory while the old child, already sent its packet, was still writing there; the old child's file was then
 accepted as the new packet's output. rc6: a superseded packet reserves its directories until its reply is captured or
-the runner records that its child is stopped (`gates.handoff child-stopped`); a superseded draft was never sent and is
-closed. The packet being superseded always reserves against its replacement (a fresh directory is required).
+the runner records that its child is stopped (`gates.handoff child-stopped`); rc7: a superseded draft too (it may have
+been delivered before its send was recorded). The packet being superseded always reserves against its replacement (a fresh directory is required).
 Synthetic projects only. Tests marked rc5-fail fail on rc5 (5ad97c3) and pass on rc6."""
 from __future__ import annotations
 
@@ -88,16 +88,17 @@ class SupersededReservation(unittest.TestCase):
         self.assertTrue(H.packet_closed(self.row("RS-1")))
         self.prep("RS-9", "work/risk_reviewer/RS-1/review.json")
 
-    def test_superseded_draft_is_closed(self):
+    def test_superseded_draft_reserves_until_child_stopped(self):
+        # rc7 (review recheck v06, M9): a draft may already be delivered, so it is not closed by being a draft
         self.prep("RS-2", "work/risk_reviewer/RS-2/review.json")
         self.prep("RS-2B", "work/risk_reviewer/RS-2B/review.json", supersedes="RS-2", reason="typo")
-        self.prep("RS-10", "work/risk_reviewer/RS-2/review.json")
-
-    def test_child_stopped_is_refused_for_a_live_or_unsent_packet(self):                 # rc5-fail
-        self.prep("RS-3", "work/risk_reviewer/RS-3/review.json")
         with self.assertRaises(H.Stop):
-            H.child_stopped(self.root, "RS-3", self.exp(), reason="x", ledger=self.ledger)
-        self.prep("RS-3B", "work/risk_reviewer/RS-3B/review.json", supersedes="RS-3", reason="typo")
+            self.prep("RS-10", "work/risk_reviewer/RS-2/review.json")
+        H.child_stopped(self.root, "RS-2", self.exp(), reason="never delivered", ledger=self.ledger)
+        self.prep("RS-10B", "work/risk_reviewer/RS-2/review.json")
+
+    def test_child_stopped_is_refused_for_a_live_packet(self):                           # rc5-fail
+        self.prep("RS-3", "work/risk_reviewer/RS-3/review.json")
         with self.assertRaises(H.Stop):
             H.child_stopped(self.root, "RS-3", self.exp(), reason="x", ledger=self.ledger)
 
