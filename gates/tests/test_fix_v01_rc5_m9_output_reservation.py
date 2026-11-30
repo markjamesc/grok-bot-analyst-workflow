@@ -4,7 +4,8 @@ rc4 checked freshness on disk at prepare only, so two packets prepared one after
 output directory (a copied output path) were both accepted; once one child wrote, the other packet's send-record accepted
 that file as its own. rc5: every live packet in the index reserves the directories of its EXPECTED OUTPUT, and prepare
 (and send-record) refuse a packet naming a directory another live packet named. The packet being superseded releases its
-directory. Synthetic projects only. Tests marked rc4-fail fail on rc4 (6e0f647) and pass on rc5."""
+directory (rc5; rc6 reverses this: a replacement uses a fresh directory, see
+test_fix_v01_rc6_m9_superseded_reservation). Synthetic projects only. Tests marked rc4-fail fail on rc4 (6e0f647) and pass on rc5."""
 from __future__ import annotations
 
 import os
@@ -58,12 +59,15 @@ class OutputReservation(unittest.TestCase):
         self.assertIn("RS-5", ids)
         self.assertIn("RS-6", ids)
 
-    def test_superseding_packet_may_reuse_the_empty_directory_of_the_one_it_replaces(self):
+    def test_superseding_packet_must_use_a_fresh_directory(self):
+        # rc6 (review recheck v05, M9) reverses the rc5 rule: the packet being replaced keeps its directory reserved
         self.prep("RS-7", "work/risk_reviewer/RS-7/review.json")
-        self.prep("RS-7B", "work/risk_reviewer/RS-7/review.json", supersedes="RS-7", reason="input corrected")
+        with self.assertRaises(H.Stop) as cm:
+            self.prep("RS-7B", "work/risk_reviewer/RS-7/review.json", supersedes="RS-7", reason="input corrected")
+        self.assertIn(CHECK, str(cm.exception))
+        self.prep("RS-7C", "work/risk_reviewer/RS-7C/review.json", supersedes="RS-7", reason="input corrected")
         row = [p for p in F.rj(self.root, H.INDEX)["packets"] if p["id"] == "RS-7"][0]
-        self.assertEqual(row.get("superseded_by"), "RS-7B")
-
+        self.assertEqual(row.get("superseded_by"), "RS-7C")
 
 if __name__ == "__main__":
     unittest.main()

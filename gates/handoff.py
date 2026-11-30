@@ -24,6 +24,9 @@ Commands (exit 0 done, 1 refused or stopped, 2 usage):
   python3 -m gates.handoff pin-fix <root> --commit SHA --expect-ledger LINES:SHA256
       rc3: writes the write-once END_REPLY fix pin and its ledger line; only packets named in the ledger before that
       line may be marked pre_fix_history (G0 checks the proof).
+  python3 -m gates.handoff child-stopped <root> --packet-id OLD --reason TEXT --expect-ledger LINES:SHA256
+      rc6: records that the child of a superseded, sent packet is stopped; until then (or until its reply is captured)
+      its output directory stays reserved and a replacement packet must use a fresh directory.
 
 Every write op first checks the ledger prefix the request was made on: the same line count and the same sha256 of those
 lines. A line added after the request (for example a new Parent decision) stops the runner before any write; the
@@ -520,6 +523,12 @@ def _protected(root, rel, prefixes=NEVER_NAMED):
     return res is None or hit(res)
 
 
+def packet_closed(row):
+    """rc6 (M9): a superseded packet no longer reserves its output directory once it is closed: never sent (draft), its
+    reply captured or answered, or its child recorded as stopped by the runner."""
+    return (row.get("status") in ("draft", "captured", "answered") or bool(row.get("child_stopped_at")))
+
+
 def preflight(root, pid, data, fields, supersedes=None):
     """Packet preflight before send. Returns {result, checks[], failing[]} (no file under a protected folder is listed)."""
     from gates import package as PKG
@@ -572,7 +581,11 @@ def preflight(root, pid, data, fields, supersedes=None):
     # rc5 (review recheck v04, M9): an output directory belongs to one packet. Freshness on disk cannot see another packet
     # prepared earlier against the same, still empty directory (for example a copied output path); once either child
     # writes, the other packet would accept its files. Every live (not superseded) packet in the index reserves the
-    # directories of its EXPECTED OUTPUT; the packet this one supersedes releases them.
+    # directories of its EXPECTED OUTPUT.
+    # rc6 (review recheck v05, M9): a superseded packet keeps its directories reserved until it is closed (its reply is
+    # captured, or the runner recorded that its child is stopped: `child-stopped`); a superseded draft was never sent and
+    # is closed. The packet this one supersedes always reserves against it: a replacement uses a fresh directory, never
+    # the old one's (its child may still be writing there).
     mine = {os.path.normpath(os.path.dirname(p)) for p in outs if p not in bad_rel and os.path.dirname(p)}
     taken = {}
     try:
@@ -581,7 +594,9 @@ def preflight(root, pid, data, fields, supersedes=None):
         idx_rows = []
     from gates.packet import parse_packet
     for row in idx_rows:
-        if not isinstance(row, dict) or row.get("id") in (pid, supersedes) or row.get("superseded_by"):
+        if not isinstance(row, dict) or row.get("id") == pid:
+            continue
+        if row.get("superseded_by") and row.get("id") != supersedes and packet_closed(row):
             continue
         rp = safe_rel(root, row.get("path")) if text(row.get("path")) else None
         if rp is None or not os.path.isfile(rp):
@@ -942,6 +957,31 @@ def pin_fix(root, commit, expect, ledger=None):
     return {"pin": RB.FIX_PIN, "ledger": ledger}
 
 
+@serialized
+def child_stopped(root, pid, expect, reason=None, ledger=None):
+    """rc6 (review recheck v05, M9): record that the child of a superseded, sent packet is stopped (it writes no more), so
+    its output directory is released. Refused for a packet that is not superseded or not sent; one ledger line."""
+    ledger = ledger_path(root, ledger)
+    check_prefix(ledger, expect)
+    if not text(reason):
+        raise Stop("--reason <how the child was stopped> is required")
+    idx = _index(root)
+    row = _row(idx, pid)
+    if row is None:
+        raise Stop(f"{pid} is not in the index")
+    if not row.get("superseded_by"):
+        raise Stop(f"{pid} is not superseded (a live packet is closed by capturing its reply)")
+    if row.get("child_stopped_at"):
+        return {"packet": pid, "child_stopped_at": row["child_stopped_at"], "already": True}
+    if row.get("status") != "sent":
+        raise Stop(f"{pid} is {row.get('status')}: only a sent packet has a child to stop")
+    row.update(child_stopped_at=now_local(), child_stopped_reason=reason)
+    _write_index(root, idx)
+    append_ledger(ledger, {"at": now_local(), "event": "child_stopped", "actor": RUNNER_ACTOR, "tool": "gates.handoff child-stopped",
+                           "packet": pid, "reason": reason})
+    return {"packet": pid, "child_stopped_at": row["child_stopped_at"]}
+
+
 def request(root, op, pid=None, ledger=None):
     ledger = ledger_path(root, ledger)
     return {"op": op, "packet": pid, "ledger": ledger, "ledger_prefix": ledger_prefix(ledger), "parent_lines": parent_lines(ledger),
@@ -958,7 +998,7 @@ def _parse_expect(v):
 
 def main(argv=None):
     a = list(sys.argv[1:] if argv is None else argv)
-    if len(a) < 2 or a[0] not in ("request", "prepare", "send-record", "intake", "close", "resume", "pin-fix") or not os.path.isdir(a[1]):
+    if len(a) < 2 or a[0] not in ("request", "prepare", "send-record", "intake", "close", "resume", "pin-fix", "child-stopped") or not os.path.isdir(a[1]):
         print(__doc__)
         return 2
     op, root = a[0], a[1]
@@ -984,6 +1024,8 @@ def main(argv=None):
             res = close(root, opt("--gate"), exp, led)
         elif op == "pin-fix":
             res = pin_fix(root, opt("--commit"), exp, led)
+        elif op == "child-stopped":
+            res = child_stopped(root, opt("--packet-id"), exp, opt("--reason"), led)
         else:
             res = {"resumed": resume(root, led)}
     except Stop as e:
