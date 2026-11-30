@@ -320,7 +320,8 @@ def _recheck_ledger(ledger, tx):
 
 # Steps that judge the current state (gates, preflight, readiness). On a resume they are always run again: a cached PASS
 # from before the interruption never advances (rc2 review M4).
-PREDICATE_STEPS = {"preflight", "g0_presend", "preflight_send", "g0", "readiness"}
+PREDICATE_STEPS = {"preflight", "g0_presend", "preflight_send", "g0", "readiness",
+                   "promote", "close"}     # rc3 review M4: promotion and the stage close are judged again on resume too
 
 
 def _step(root, tx, name, fn):
@@ -778,8 +779,18 @@ def intake(root, pid, reply_bytes, expect, ledger=None, phase=None):
     g = _step(root, tx, "g0", g0)
 
     def promote():
+        idx3 = _index(root)
+        r3 = _row(idx3, pid) or {}
+        mine = r3.get("status") == "answered" and (r3.get("reply") or {}).get("sha256") == rsha
         if not (g["result"] == PASS and g["attempt_check"]):
+            if mine:
+                # rc3 review M4: a promotion made before the interruption on a G0 PASS that no longer holds is withdrawn
+                r3["status"] = "captured"
+                _write_index(root, idx3)
+                return {"promoted": False, "why": "G0 FAIL on resume; the earlier promotion is withdrawn, the packet stays captured"}
             return {"promoted": False, "why": "G0 FAIL; the packet stays captured"}
+        if mine:
+            return {"promoted": True, "message": f"{pid} already answered by this intake; G0 PASS again"}
         code, msg = PK.promote(root, pid)
         return {"promoted": code == 0, "message": msg}
     pr = _step(root, tx, "promote", promote)
