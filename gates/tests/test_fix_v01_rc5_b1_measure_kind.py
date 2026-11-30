@@ -26,7 +26,7 @@ class CountLimit(_Bounds):
     LIMIT = "active customer status is missing for no more than 10 customers"
 
     def test_count_limit_recorded_against_a_share_measure_is_invalid(self):               # rc4-fail
-        rec = self.g2f(bound={"measure": "missing_share", "max": 10}, measured={"missing_share": 5})
+        rec = self.g2f(bound={"measure": "missing_share", "max": 10}, measured={"missing_share": {"count": 5, "of": 100}})
         self.assertIn(RULING_CHECK, failed(rec))
         det = [c["detail"] for c in rec["checks"] if c["check"] == RULING_CHECK][0]
         self.assertIn("is a share/rate but the owner states 10 as a count", det)
@@ -47,14 +47,14 @@ class CountLimit(_Bounds):
               "capture": capture_2f(r, "D2F-RC5", "2026-11-09T10:30:00-06:00", w)}
         rec = run_gate("G2F", self.h.project(base=r, quote=self.QUOTE, limit=self.LIMIT, rec_limit=self.LIMIT,
                                              confirmed="no", feas="no", accept=("no",), owner_decision=od,
-                                             bound={"measure": "missing_share", "max": 10}, measured={"missing_share": 5}),
+                                             bound={"measure": "missing_share", "max": 10}, measured={"missing_share": {"count": 5, "of": 100}}),
                        record=False)
         self.assertEqual(rec["result"], "PASS", failed(rec))
         det = [c["detail"] for c in rec["checks"] if c["check"] == RULING_CHECK][0]
         self.assertIn("the owner's captured decision governs", det)
 
     def test_invalid_ruling_without_a_decision_still_fails_and_escalates(self):
-        rec = self.g2f(bound={"measure": "missing_share", "max": 10}, measured={"missing_share": 5})
+        rec = self.g2f(bound={"measure": "missing_share", "max": 10}, measured={"missing_share": {"count": 5, "of": 100}})
         self.assertIn(RULING_CHECK, failed(rec))
         self.assertIn(ESC, failed(rec))
 
@@ -70,7 +70,7 @@ class PercentLimit(_Bounds):
         self.assertIn(RULING_CHECK, failed(rec))
 
     def test_percent_limit_against_a_share_measure_proceeds(self):
-        rec = self.g2f(bound={"measure": "share_missing", "max": 10}, measured={"share_missing": 10})
+        rec = self.g2f(bound={"measure": "share_missing", "max": 10}, measured={"share_missing": {"count": 10, "of": 100}})
         self.assertEqual(rec["result"], "PASS", failed(rec))
 
 

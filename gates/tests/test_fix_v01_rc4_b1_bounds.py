@@ -72,11 +72,11 @@ class NoMoreThan(_Bounds):
     LIMIT = "active customer status is missing for no more than 10% of customers"
 
     def test_no_more_than_recorded_as_max_is_valid_and_within(self):                       # rc3-fail
-        rec = self.g2f(bound={"measure": "share_missing", "max": 10}, measured={"share_missing": 10})
+        rec = self.g2f(bound={"measure": "share_missing", "max": 10}, measured={"share_missing": {"count": 10, "of": 100}})
         self.assertEqual(rec["result"], "PASS", failed(rec))
 
     def test_no_more_than_measured_above_escalates(self):
-        rec = self.g2f(bound={"measure": "share_missing", "max": 10}, measured={"share_missing": 11})
+        rec = self.g2f(bound={"measure": "share_missing", "max": 10}, measured={"share_missing": {"count": 11, "of": 100}})
         self.assertNotIn(RULING_CHECK, failed(rec))
         self.assertIn(ESC, failed(rec))
 
@@ -95,16 +95,16 @@ class LessThan(_Bounds):
 
     def test_less_than_recorded_as_inclusive_max_is_invalid(self):                         # rc3-fail
         # rc3 accepted max 10 here, so a measured 10 (not less than 10) proceeded without the owner
-        rec = self.g2f(bound={"measure": "share_missing", "max": 10}, measured={"share_missing": 10})
+        rec = self.g2f(bound={"measure": "share_missing", "max": 10}, measured={"share_missing": {"count": 10, "of": 100}})
         self.assertIn(RULING_CHECK, failed(rec))
 
     def test_less_than_as_max_exclusive_measured_at_the_limit_escalates(self):
-        rec = self.g2f(bound={"measure": "share_missing", "max_exclusive": 10}, measured={"share_missing": 10})
+        rec = self.g2f(bound={"measure": "share_missing", "max_exclusive": 10}, measured={"share_missing": {"count": 10, "of": 100}})
         self.assertNotIn(RULING_CHECK, failed(rec))
         self.assertIn(ESC, failed(rec))
 
     def test_less_than_as_max_exclusive_measured_below_proceeds(self):                    # rc3-fail
-        rec = self.g2f(bound={"measure": "share_missing", "max_exclusive": 10}, measured={"share_missing": 9.5})
+        rec = self.g2f(bound={"measure": "share_missing", "max_exclusive": 10}, measured={"share_missing": {"count": 19, "of": 200}})
         self.assertEqual(rec["result"], "PASS", failed(rec))
 
 

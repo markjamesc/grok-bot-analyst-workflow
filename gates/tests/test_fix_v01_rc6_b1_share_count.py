@@ -34,11 +34,11 @@ class WordedShare(_Bounds):
         self.assertIn("is a count but the owner states 0.9 as a share/rate", det)
 
     def test_share_measure_within_proceeds(self):
-        rec = self.g2f(bound={"measure": "confirmed_customer_share", "min": 0.9}, measured={"confirmed_customer_share": 0.95})
+        rec = self.g2f(bound={"measure": "confirmed_customer_share", "min": 0.9}, measured={"confirmed_customer_share": {"count": 95, "of": 100}})
         self.assertEqual(rec["result"], "PASS", failed(rec))
 
     def test_share_measure_below_escalates(self):
-        rec = self.g2f(bound={"measure": "confirmed_customer_share", "min": 0.9}, measured={"confirmed_customer_share": 0.5})
+        rec = self.g2f(bound={"measure": "confirmed_customer_share", "min": 0.9}, measured={"confirmed_customer_share": {"count": 50, "of": 100}})
         self.assertNotIn(RULING_CHECK, failed(rec))
         self.assertIn(ESC, failed(rec))
 

@@ -59,17 +59,17 @@ class ClauseAndDirection(unittest.TestCase):
 
     def test_positive_control_at_most_recorded_as_max_within(self):
         rec = self.g2f(confirmed="no", feas="no", accept=("no",), bound={"measure": "share_missing", "max": 10},
-                       measured={"share_missing": 8})
+                       measured={"share_missing": {"count": 8, "of": 100}})
         self.assertEqual(rec["result"], "PASS", failed(rec))
 
     def test_at_most_measured_above_escalates(self):
         rec = self.g2f(confirmed="no", feas="no", accept=("no",), bound={"measure": "share_missing", "max": 10},
-                       measured={"share_missing": 15})
+                       measured={"share_missing": {"count": 15, "of": 100}})
         self.assertIn(ESC, failed(rec))
 
     def test_at_most_misrecorded_as_min_is_invalid(self):                                # rc2-fail
         rec = self.g2f(confirmed="no", feas="no", accept=("no",), bound={"measure": "share_missing", "min": 10},
-                       measured={"share_missing": 50})
+                       measured={"share_missing": {"count": 50, "of": 100}})
         self.assertNotEqual(rec["result"], "PASS")
         self.assertIn(RULING_CHECK, failed(rec))
 

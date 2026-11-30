@@ -189,6 +189,45 @@ def owner_states(limit, value, words):
     return "ambiguous" if share_word else "count"
 
 
+_SCALE_WORDS = {"hundred": 100, "a hundred": 100, "one hundred": 100, "thousand": 1000, "a thousand": 1000,
+                "one thousand": 1000}
+
+
+def owner_fraction(limit, value, words):
+    """rc7 (review recheck v06, B1 scale): the owner's share as a fraction of 1, or None when he does not state a share.
+    10% -> 0.10; '3 out of 100' (of every / in every / per) -> 0.03; a decimal under 1 with a share word -> itself."""
+    if owner_states(limit, value, words) != "share":
+        return None
+    if number_is_percent(limit, value):
+        return float(value) / 100.0
+    s = SH.norm(limit or "").lower()
+    for m in SH.NUM_RE.finditer(s):
+        tok = m.group(0).replace(",", "").rstrip("%").lstrip("+")
+        try:
+            if abs(float(tok) - float(value)) > 1e-12:
+                continue
+        except ValueError:
+            continue
+        r = re.match(r"\s*(?:out of|of every|in every|per)\s+(?:([0-9][0-9,]*(?:\.[0-9]+)?)|(a hundred|one hundred|hundred|"
+                     r"a thousand|one thousand|thousand))\b", s[m.end():])
+        if r:
+            d = float(r.group(1).replace(",", "")) if r.group(1) else float(_SCALE_WORDS[r.group(2)])
+            return float(value) / d if d > 0 else None
+    return float(value)
+
+
+def measured_share(v):
+    """rc7: a share measurement is recorded as {"count": n, "of": d} (the counted rows and the rows they are out of), so
+    its scale is never guessed. Returns (fraction, None) or (None, why)."""
+    if not isinstance(v, dict):
+        return None, ("a share/rate is recorded as {\"count\": n, \"of\": d} (counted rows and the rows they are out of), "
+                      "not a bare number, so its scale (fraction or percent) cannot be misread")
+    n, d = v.get("count"), v.get("of")
+    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (n, d)) or d <= 0 or n < 0 or n > d:
+        return None, "a share/rate measurement needs numbers count >= 0 and of > 0 with count <= of"
+    return n / d, None
+
+
 def measure_kind_problem(measure, value, limit, words):
     """None, or why the measure's kind (share/rate vs count) does not match how the owner states the number (rc6: checked
     both ways; a share stated in words refuses a count measure, a count refuses a share measure)."""
@@ -277,6 +316,11 @@ def load(g):
                     kp = measure_kind_problem(b.get("measure"), v, x["limit"], " ".join([x["limit"]] + cl))
                     if kp:
                         probs.append(f"condition {x['term']!r} bound: {kp}")
+                    else:
+                        fr = owner_fraction(x["limit"], v, " ".join([x["limit"]] + cl))
+                        x.pop("_fraction", None)
+                        if fr is not None:
+                            x["_fraction"] = fr      # rc7: the owner's share on the scale of 1 (in memory only)
     return True, not probs, (conds if not probs else []), ("valid: " + ", ".join(f"{x['term']} {x['accept']}" for x in conds)
                                                         if not probs else "; ".join(probs))
 
@@ -291,6 +335,20 @@ def _term_within(t, cond):
     if isinstance(b, dict):
         m = t.get("measured") if isinstance(t.get("measured"), dict) else {}
         v = m.get(b.get("measure"))
+        fr = cond.get("_fraction")
+        if fr is not None:
+            # rc7 (review recheck v06, B1 scale): a share is compared as a fraction of 1 on both sides: the owner's stated
+            # share (10% -> 0.10, 3 out of 100 -> 0.03) and the measured {count, of}
+            got, why = measured_share(v)
+            if why:
+                return False, f"measured {b.get('measure')!r}: {why}"
+            key = [k for k in BOUND_KEYS if k in b][0]
+            bad = {"max": got > fr + 1e-12, "max_exclusive": got >= fr - 1e-12, "min": got < fr - 1e-12,
+                   "min_exclusive": got <= fr + 1e-12}[key]
+            if bad:
+                return False, (f"measured {b.get('measure')} {v.get('count')} of {v.get('of')} ({got:.6g}) is outside the "
+                               f"owner's share {b[key]} as stated ({fr:.6g} of 1, {key})")
+            return True, "within the bound"
         if not isinstance(v, (int, float)) or isinstance(v, bool):
             return False, f"no measured {b.get('measure')!r} recorded to check against the owner's bound"
         if "max" in b and v > b["max"]:
