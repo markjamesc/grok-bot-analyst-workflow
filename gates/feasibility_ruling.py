@@ -15,6 +15,9 @@ lock capture; the quote is in it; every condition names a term that appears in t
     "no" needs not-available/missing/absent/unavailable words in the quote), so accept ["no"] cannot ride on words that
     only allow a partial limit;
   * the limit is the owner's own words (found in the capture), and a bound's number is one the limit states.
+  rc3: the level word must be in the clause of the quote that names the term (term_clauses), and the bound's direction
+  must be the one the owner's words state next to the number ("at most 10" -> max, "at least 10" -> min; none or both
+  -> invalid).
 Within (checked against the stated limit): a term confirmed partly/no is within only when a condition for that term
 accepts that level AND the term records the limit: with a bound, `measured: {<measure>: number}` inside the bound; without
 one, `limit` equal to the owner's stated limit. A question answered partly/no is within only when its answer equals its
@@ -43,6 +46,40 @@ STOP_RE = re.compile(r"\b(stop|halt|do not proceed|don'?t proceed|hold off)\b", 
 
 def _n(s):
     return SH.norm(s).lower()
+
+
+# rc3 review B1: a level word counts only in the clause that names the term (never anywhere in the whole quote), and a
+# bound's direction (max vs min) must be the one the owner's words state next to the number.
+CLAUSE_SPLIT = re.compile(r"[.;:!?,\n]|\b(?:but|whereas|while|however)\b", re.IGNORECASE)
+MAX_PRE = re.compile(r"(at most|no more than|not more than|up to|maximum(?: of)?|max\.?|under|below|less than|fewer than|<=|\u2264|<)\s*$")
+MAX_POST = re.compile(r"^\s*%?\s*(?:of [a-z ]+? )?(or less|or fewer|or below|at most|at the most|maximum)\b")
+MIN_PRE = re.compile(r"(at least|no less than|not less than|no fewer than|minimum(?: of)?|min\.?|more than|over|above|greater than|>=|\u2265|>)\s*$")
+MIN_POST = re.compile(r"^\s*%?\s*(?:of [a-z ]+? )?(or more|or above|or greater|at least|minimum)\b")
+
+
+def term_clauses(quote, term):
+    """The clauses of the quote that name the term."""
+    t = _n(term)
+    return [c for c in CLAUSE_SPLIT.split(_n(quote)) if c and t in c]
+
+
+def bound_direction(limit, value):
+    """{'max'} / {'min'} / set() / both: the direction(s) the owner's words state next to this number."""
+    s = SH.norm(limit or "").lower()
+    out = set()
+    for m in SH.NUM_RE.finditer(s):
+        tok = m.group(0).replace(",", "").rstrip("%").lstrip("+")
+        try:
+            if abs(float(tok) - float(value)) > 1e-12:
+                continue
+        except ValueError:
+            continue
+        pre, post = s[max(0, m.start() - 30):m.start()], s[m.end():m.end() + 40]
+        if MAX_PRE.search(pre) or MAX_POST.search(post):
+            out.add("max")
+        if MIN_PRE.search(pre) or MIN_POST.search(post):
+            out.add("min")
+    return out
 
 
 def load(g):
@@ -85,9 +122,10 @@ def load(g):
         elif not (text(q) and _n(x["term"]) in _n(q)):
             probs.append(f"condition term {x.get('term')!r} is not in the owner's words")
         else:
-            lv = [a for a in acc if not LEVEL_WORDS[a].search(q)]
+            cl = term_clauses(q, x["term"])
+            lv = [a for a in acc if not any(LEVEL_WORDS[a].search(c) for c in cl)]
             if lv:
-                probs.append(f"condition {x['term']!r} accepts {lv} but the owner's words do not allow that level")
+                probs.append(f"condition {x['term']!r} accepts {lv} but the owner's clause for that term does not allow that level")
             if not (body is not None and SH._in(x["limit"], body)):
                 probs.append(f"condition {x['term']!r} limit is not the owner's words (not found in the capture)")
             b = x.get("bound")
@@ -100,6 +138,12 @@ def load(g):
                     probs.append(f"condition {x['term']!r} bound malformed ({{measure, max | min: number}})")
                 elif not any(abs(float(n) - float(v)) < 1e-12 for n in nums):
                     probs.append(f"condition {x['term']!r} bound {v} is not a number the owner's limit states")
+                else:
+                    key = "max" if "max" in b else "min"
+                    dirs = bound_direction(x["limit"], v)
+                    if dirs != {key}:
+                        probs.append(f"condition {x['term']!r} bound {key} {v}: the owner's words state "
+                                     f"{sorted(dirs) or 'no direction'} for that number (at most -> max, at least -> min)")
     return True, not probs, (conds if not probs else []), ("valid: " + ", ".join(f"{x['term']} {x['accept']}" for x in conds)
                                                         if not probs else "; ".join(probs))
 
