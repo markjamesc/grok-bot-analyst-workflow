@@ -403,7 +403,7 @@ def prepare(root, pid, body, expect, supersedes=None, reason=None, ledger=None):
     rendered = _step(root, tx, "render", lambda: render_binding(pid, data, fields))
     data = base64.b64decode(rendered["body_b64"])
     fields = parse_packet(data.decode("utf-8"))
-    pre = _step(root, tx, "preflight", lambda: preflight(root, pid, data, fields))
+    pre = _step(root, tx, "preflight", lambda: preflight(root, pid, data, fields, supersedes=supersedes))
     if pre.get("result") != PASS:
         tx["steps"].pop("preflight", None)
         _tx_save(root, tx)
@@ -520,7 +520,7 @@ def _protected(root, rel, prefixes=NEVER_NAMED):
     return res is None or hit(res)
 
 
-def preflight(root, pid, data, fields):
+def preflight(root, pid, data, fields, supersedes=None):
     """Packet preflight before send. Returns {result, checks[], failing[]} (no file under a protected folder is listed)."""
     from gates import package as PKG
     checks = []
@@ -569,6 +569,35 @@ def preflight(root, pid, data, fields):
             used.append(os.path.relpath(d, root) + "/")
     add("Packet preflight: fresh output directory", not used,
         f"output directory already holds files (use a new directory for this packet): {sorted(set(used))}" if used else "ok")
+    # rc5 (review recheck v04, M9): an output directory belongs to one packet. Freshness on disk cannot see another packet
+    # prepared earlier against the same, still empty directory (for example a copied output path); once either child
+    # writes, the other packet would accept its files. Every live (not superseded) packet in the index reserves the
+    # directories of its EXPECTED OUTPUT; the packet this one supersedes releases them.
+    mine = {os.path.normpath(os.path.dirname(p)) for p in outs if p not in bad_rel and os.path.dirname(p)}
+    taken = {}
+    try:
+        idx_rows = _index(root)["packets"]
+    except Stop:
+        idx_rows = []
+    from gates.packet import parse_packet
+    for row in idx_rows:
+        if not isinstance(row, dict) or row.get("id") in (pid, supersedes) or row.get("superseded_by"):
+            continue
+        rp = safe_rel(root, row.get("path")) if text(row.get("path")) else None
+        if rp is None or not os.path.isfile(rp):
+            continue
+        try:
+            with open(rp, "rb") as fh:
+                other = parse_packet(fh.read().decode("utf-8", "replace"))
+        except Exception:
+            continue
+        for q in _listed_paths(other, "EXPECTED OUTPUT"):
+            d = os.path.normpath(os.path.dirname(q)) if os.path.dirname(q) else None
+            if d in mine:
+                taken.setdefault(d + "/", set()).add(row.get("id"))
+    add("Packet preflight: output directory not reserved by another packet", not taken,
+        "output directory already named by another live packet (use a directory of this packet's own): "
+        + "; ".join(f"{d} ({', '.join(sorted(map(str, ids)))})" for d, ids in sorted(taken.items())) if taken else "ok")
     need = list(REQUIRED_ATTACH.get((stage, role), ()))
     cfg, err = load_json_strict(os.path.join(root, REQUIRED_ATTACH_FILE)) if os.path.exists(os.path.join(root, REQUIRED_ATTACH_FILE)) else ({}, None)
     if err:
