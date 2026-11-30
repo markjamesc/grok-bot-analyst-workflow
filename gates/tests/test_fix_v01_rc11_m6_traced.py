@@ -142,7 +142,9 @@ class RComputedPaths(_Base):
     def test_v10_a2_reproduction_keyword_file_argument(self):                           # rc10-fail
         F.wt(self.r, RP, "p <- file.path('shared', 'limits.csv')\nT <- read.csv(sep = ',', file = p)$t[1]\n" + R_IO)
         self.refused_outside(RP, "shared/limits.csv")
-        self.stale_after_edit(RP, "shared/limits.csv", "t\n1\n", reads=["shared/limits.csv"])
+        # rc14 (review recheck v13, M6): a data table is read through the run's tables, so declaring it in
+        # producer.reads no longer binds it: refused until it is one of the run's tables (columns declared)
+        self.assertIn("not among this run's tables", self.check(RP, reads=["shared/limits.csv"]) or "")
 
     def test_do_call_read(self):                                                        # rc10-fail
         F.wt(self.r, RP, "T <- do.call(read.csv, list(file = file.path('shared', 'limits.csv')))$t[1]\n" + R_IO)
@@ -159,10 +161,12 @@ class RComputedPaths(_Base):
 
 
 class InputFolders(_Base):
-    def test_v10_a3_reproduction_fixture_lookup_is_hashed(self):                        # rc10-fail
+    def test_v10_a3_reproduction_fixture_lookup_is_refused_unless_a_run_table(self):     # rc10-fail
+        # rc14 (review recheck v13, M6): supersedes "fixture lookup is hashed": a table read directly under fixtures/
+        # is refused until it is one of the run's tables (read through GATE_TABLE_<name>, columns declared)
         F.wt(self.r, "fixtures/limits.csv", "t\n0\n")
         F.wt(self.r, PY, "import csv\nT = float(next(csv.DictReader(open('fixtures/limits.csv')))['t'])\n" + PY_IO)
-        self.stale_after_edit(PY, "fixtures/limits.csv", "t\n1\n")
+        self.assertIn("not among this run's tables", self.check(PY) or "")
 
     def test_data_folder_lookup_is_hashed_without_declaration(self):  # rc10-fail                    # rc10-fail
         F.wt(self.r, "data/limits.json", '{"t": 0}')

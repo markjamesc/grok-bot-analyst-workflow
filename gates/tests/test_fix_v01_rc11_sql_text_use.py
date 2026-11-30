@@ -126,13 +126,8 @@ class Literals(unittest.TestCase):
         self.assertIsNone(header)
         self.assertIn("o.amount", prob)
 
-    def test_associated_literal_rewriting(self):                                         # rc10-fail
-        t = {"o": T(["id", "amount", "code"], [["a", "5", "x"]])}
-        q = ("SELECT 'USD ' || '1.50' FROM o WHERE amount = '5' AND id IN ('1', '2') AND '7' < o.amount "
-             "AND amount BETWEEN '1' AND '9' AND code = '3' AND LENGTH('1.50') = 4")
-        got = SP._associated_literals(q, t, {"o": set()}, {"o": {"code"}})
-        self.assertEqual(got, "SELECT 'USD ' || '1.50' FROM o WHERE amount = 5 AND id IN (1, 2) AND 7 < o.amount "
-                              "AND amount BETWEEN 1 AND 9 AND code = '3' AND LENGTH('1.50') = 4")
+    # rc14 (review recheck v13, cosmetic): test_associated_literal_rewriting removed with the probe helper
+    # _associated_literals (the numeric probe was removed in rc13; explicit types, no inference)
 
 
 if __name__ == "__main__":

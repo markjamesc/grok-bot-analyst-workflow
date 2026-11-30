@@ -75,10 +75,8 @@ class StillFailClosed(unittest.TestCase):
         t = {"c": T(["code"], [["1.50"], ["2.00"]])}
         self.assertEqual(F.run_typed("SELECT code FROM c WHERE code = '1.50'", t), (["code"], [["1.50"]]))
 
-    def test_second_probe_reads_odd_quoted_numbers_as_numbers(self):                   # rc8-fail (no round-trip rule)
-        self.assertEqual(SP._numeric_literals("SELECT '5', '1.50', '1.0' FROM t"), "SELECT 5, '1.50', 1.0 FROM t")
-        self.assertEqual(SP._numeric_literals("SELECT 'a''5', '7' FROM t -- '9'"), "SELECT 'a''5', 7 FROM t -- '9'")
-        self.assertEqual(SP._numeric_literals("SELECT '5', '1.50' FROM t", round_trip_only=False), "SELECT 5, 1.50 FROM t")
+    # rc14 (review recheck v13, cosmetic): test_second_probe_reads_odd_quoted_numbers_as_numbers removed with the probe
+    # helper _numeric_literals (the numeric probe was removed in rc13; explicit types, no inference)
 
     def test_declared_numeric_column_compares_quoted_numbers_as_numbers(self):           # rc8-fail
         for q, want in (("SELECT id FROM o WHERE amount = '5'", [["1"]]),
