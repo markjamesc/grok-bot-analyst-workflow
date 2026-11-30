@@ -82,7 +82,7 @@ class Helpers(unittest.TestCase):
 
     def test_number_is_percent(self):
         self.assertTrue(FR.number_is_percent("no more than 10% of customers", 10))
-        self.assertTrue(FR.number_is_percent("no more than 10 percent of customers", 10))
+        self.assertFalse(FR.number_is_percent("no more than 10 percent of customers", 10))   # rc8: only the % sign
         self.assertFalse(FR.number_is_percent("no more than 10 customers", 10))
 
 

@@ -94,26 +94,78 @@ def term_clauses(quote, term):
     return [c for c in CLAUSE_SPLIT.split(_n(quote)) if c and t in c]
 
 
-def bound_direction(limit, value):
-    """The bound key(s) the owner's words state next to this number: {'max'}, {'max_exclusive'}, {'min'},
-    {'min_exclusive'}, set() (no direction) or several (contradictory). The longest matching phrase wins on each side."""
+# rc8 (review recheck v07, B1): the owner's bound is read with one small fixed grammar, no number-word parsing.
+#   number   := digits, optionally with thousands commas and a decimal part (3, 10.5, 1,000)
+#   bound    := <comparator phrase> number [%]        | number [%] <post phrase>
+#             | <comparator phrase> number out of number | number out of number <post phrase>
+# The comparator phrases are the supported PRE_PHRASES / POST_PHRASES. The limit holds exactly that one numeric expression:
+# a number word anywhere in his limit (NUMBER_WORDS: one, hundred, thousand, million, half, dozen, percent, ...), any
+# other number, a number glued to letters (10k, 3rd), or any other ratio form (per, of every, in every) makes the ruling
+# invalid, so the limit escalates to the owner and his captured decision governs. 10% is the share 0.10, 3 out of 100 is
+# the share 0.03, a plain number is a count/amount. A plain number next to a share word (share, rate, percent, ...) is
+# not read as a share: the ruling is invalid (it escalates).
+NUMBER_WORDS = frozenset("""zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen
+sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred hundreds thousand
+thousands million millions billion billions trillion trillions dozen dozens half halves quarter quarters third thirds
+fifth fifths tenth tenths percent pct cent bn mn mio""".split())
+_DIGITS = re.compile(r"\d[\d,]*(?:\.\d+)?")
+_WELL_FORMED = re.compile(r"^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+
+
+def parse_owner_bound(limit):
+    """rc8: the owner's bound in his limit words, by the fixed grammar above. Returns a dict
+    {value, form: 'count' | 'percent' | 'ratio', of (ratio only), fraction (share forms), keys: set of bound keys stated
+    next to the expression} or {problem: why the wording is outside the grammar}."""
     s = SH.norm(limit or "").lower()
-    out = set()
-    for m in SH.NUM_RE.finditer(s):
-        tok = m.group(0).replace(",", "").rstrip("%").lstrip("+")
-        try:
-            if abs(float(tok) - float(value)) > 1e-12:
-                continue
-        except ValueError:
-            continue
-        pre, post = s[max(0, m.start() - 30):m.start()], s[m.end():m.end() + 40]
-        hit = next((k for k, _, rx in _PRE if rx.search(pre)), None)
-        if hit:
-            out.add(hit)
-        hit = next((k for k, _, rx in _POST if rx.search(post)), None)
-        if hit:
-            out.add(hit)
+    words = [w for w in re.findall(r"[a-z]+", s) if w in NUMBER_WORDS]
+    if words:
+        return {"problem": f"number words are not read ({sorted(set(words))}); the owner's bound must be digits with an "
+                           f"optional %, or 'N out of M' in digits"}
+    nums = list(_DIGITS.finditer(s))
+    if not nums:
+        return {"problem": "no number in digits in the owner's limit"}
+    for m in nums:
+        a, b = s[m.start() - 1:m.start()] if m.start() else "", s[m.end():m.end() + 1]
+        if not _WELL_FORMED.match(m.group(0)) or (a and (a.isalnum() or a in "._-+")) or (b and (b.isalnum() or b in "_")):
+            return {"problem": f"{m.group(0)!r} is not a plain number in digits (written alone, e.g. 10, 10%, 1,000)"}
+    val = lambda m: float(m.group(0).replace(",", ""))
+    first = nums[0]
+    rest = s[first.end():]
+    pct = re.match(r"\s?%", rest)
+    if len(nums) == 1:
+        end = first.end() + (pct.end() if pct else 0)
+        out = {"value": val(first), "form": "percent" if pct else "count"}
+        if pct:
+            out["fraction"] = out["value"] / 100.0
+    elif len(nums) == 2 and not pct and re.fullmatch(r"\s+out of\s+", s[first.end():nums[1].start()]) \
+            and not re.match(r"\s?%", s[nums[1].end():]):
+        d = val(nums[1])
+        if d <= 0:
+            return {"problem": "'N out of M' needs M above 0"}
+        end = nums[1].end()
+        out = {"value": val(first), "form": "ratio", "of": d, "fraction": val(first) / d}
+    else:
+        return {"problem": "the owner's limit must hold exactly one bound: digits with an optional %, or 'N out of M' in "
+                           "digits (found " + ", ".join(repr(m.group(0)) for m in nums) + ")"}
+    pre, post = s[max(0, first.start() - 30):first.start()], s[end:end + 40]
+    keys = set()
+    hit = next((k for k, _, rx in _PRE if rx.search(pre)), None)
+    if hit:
+        keys.add(hit)
+    hit = next((k for k, _, rx in _POST if rx.search(post)), None)
+    if hit:
+        keys.add(hit)
+    out["keys"] = keys
     return out
+
+
+def bound_direction(limit, value):
+    """The bound key(s) the owner's words state next to his number (rc8: only within the fixed grammar; set() when his
+    limit is outside it or the number is not his)."""
+    p = parse_owner_bound(limit)
+    if "problem" in p or abs(p["value"] - float(value)) > 1e-12:
+        return set()
+    return set(p["keys"])
 
 
 def _word_re(t):
@@ -146,74 +198,34 @@ PCT_WORDS = {"share", "rate", "ratio", "pct", "percent", "percentage", "proporti
 
 
 def number_is_percent(limit, value):
-    """True when the owner's words state this number as a percentage (10%, 10 percent, 10 per cent, 10 pct)."""
-    s = SH.norm(limit or "").lower()
-    for m in SH.NUM_RE.finditer(s):
-        raw = m.group(0)
-        tok = raw.replace(",", "").rstrip("%").lstrip("+")
-        try:
-            if abs(float(tok) - float(value)) > 1e-12:
-                continue
-        except ValueError:
-            continue
-        if raw.endswith("%") or re.match(r"\s*(?:%|percent\b|per cent\b|pct\b)", s[m.end():]):
-            return True
-    return False
+    """True when the owner's limit states this number as a percentage. rc8: only the % sign, within the fixed grammar
+    ("10 percent" is outside it and escalates)."""
+    p = parse_owner_bound(limit)
+    return "problem" not in p and p["form"] == "percent" and abs(p["value"] - float(value)) < 1e-12
 
 
 def owner_states(limit, value, words):
-    """rc6 (review recheck v05): how the owner's words state this number: 'share', 'count' or 'ambiguous'.
-    share: a percentage (10%, 10 percent), 'X out of Y' / 'X of every Y' / 'X in every Y' / 'X per Y', or a decimal
-    under 1 with a share word (share, rate, percent, proportion, fraction, ratio) in his words. count: a plain number and
-    no share word. ambiguous: a share word but a number that is neither a percentage, a ratio nor a fraction."""
-    if number_is_percent(limit, value):
-        return "share"
-    s = SH.norm(limit or "").lower()
-    for m in SH.NUM_RE.finditer(s):
-        tok = m.group(0).replace(",", "").rstrip("%").lstrip("+")
-        try:
-            if abs(float(tok) - float(value)) > 1e-12:
-                continue
-        except ValueError:
-            continue
-        if re.match(r"\s*(?:out of|of every|in every|per)\s+(?:\d|a |one |hundred|thousand)", s[m.end():]):
-            return "share"
-    w = _n(words or "")
-    share_word = any(re.search(_word_re(t), w) for t in PCT_WORDS)
+    """How the owner's limit states this number: 'share' (10%, or 3 out of 100), 'count' (a plain number and no share
+    word), 'ambiguous' (a plain number next to a share word: never read as a share), or 'invalid' (outside the fixed
+    grammar, or not his number). rc8: no number words and no decimal-plus-share-word reading."""
+    p = parse_owner_bound(limit)
     try:
-        frac = 0 < abs(float(value)) < 1
+        if "problem" in p or abs(p["value"] - float(value)) > 1e-12:
+            return "invalid"
     except (TypeError, ValueError):
-        frac = False
-    if share_word and frac:
+        return "invalid"
+    if p["form"] in ("percent", "ratio"):
         return "share"
-    return "ambiguous" if share_word else "count"
-
-
-_SCALE_WORDS = {"hundred": 100, "a hundred": 100, "one hundred": 100, "thousand": 1000, "a thousand": 1000,
-                "one thousand": 1000}
+    w = _n(words or "")
+    return "ambiguous" if any(re.search(_word_re(t), w) for t in PCT_WORDS) else "count"
 
 
 def owner_fraction(limit, value, words):
-    """rc7 (review recheck v06, B1 scale): the owner's share as a fraction of 1, or None when he does not state a share.
-    10% -> 0.10; '3 out of 100' (of every / in every / per) -> 0.03; a decimal under 1 with a share word -> itself."""
+    """The owner's share as a fraction of 1 (10% -> 0.10, 3 out of 100 -> 0.03), or None when he does not state a share
+    by the fixed grammar (rc8)."""
     if owner_states(limit, value, words) != "share":
         return None
-    if number_is_percent(limit, value):
-        return float(value) / 100.0
-    s = SH.norm(limit or "").lower()
-    for m in SH.NUM_RE.finditer(s):
-        tok = m.group(0).replace(",", "").rstrip("%").lstrip("+")
-        try:
-            if abs(float(tok) - float(value)) > 1e-12:
-                continue
-        except ValueError:
-            continue
-        r = re.match(r"\s*(?:out of|of every|in every|per)\s+(?:([0-9][0-9,]*(?:\.[0-9]+)?)|(a hundred|one hundred|hundred|"
-                     r"a thousand|one thousand|thousand))\b", s[m.end():])
-        if r:
-            d = float(r.group(1).replace(",", "")) if r.group(1) else float(_SCALE_WORDS[r.group(2)])
-            return float(value) / d if d > 0 else None
-    return float(value)
+    return parse_owner_bound(limit)["fraction"]
 
 
 def measured_share(v):
@@ -229,18 +241,21 @@ def measured_share(v):
 
 
 def measure_kind_problem(measure, value, limit, words):
-    """None, or why the measure's kind (share/rate vs count) does not match how the owner states the number (rc6: checked
-    both ways; a share stated in words refuses a count measure, a count refuses a share measure)."""
+    """None, or why the measure's kind (share/rate vs count) does not match how the owner states the number (checked both
+    ways; rc8: within the fixed grammar only)."""
     toks = set(t for t in re.split(r"[_\-\s]+", str(measure or "").lower()) if t)
     pct_measure = bool(toks & PCT_WORDS)
     how = owner_states(limit, value, words)
+    if how == "invalid":
+        p = parse_owner_bound(limit)
+        return p.get("problem") or f"{value} is not the number the owner's limit states"
     if how == "ambiguous":
-        return (f"the owner's words name a share/rate but state {value} neither as a percentage, a ratio ('X out of Y') nor "
-                f"a fraction under 1; the measure kind cannot be checked")
+        return (f"the owner's words name a share/rate but state {value} as a plain number (a share is stated as N% or "
+                f"'N out of M' in digits); the measure kind cannot be checked")
     if how == "share" and not pct_measure:
         return f"measure {measure!r} is a count but the owner states {value} as a share/rate"
     if how == "count" and pct_measure:
-        return f"measure {measure!r} is a share/rate but the owner states {value} as a count (no % and no share/rate word)"
+        return f"measure {measure!r} is a share/rate but the owner states {value} as a count (no % and no 'out of')"
     return None
 
 
@@ -296,14 +311,18 @@ def load(g):
                 v = b.get(keys[0]) if len(keys) == 1 else None
                 ok_b = (isinstance(b, dict) and text(b.get("measure")) and len(keys) == 1
                         and isinstance(v, (int, float)) and not isinstance(v, bool))
-                nums = SH.numbers(x["limit"]) if ok_b else []
+                pb = parse_owner_bound(x["limit"]) if ok_b else {}
                 if not ok_b:
                     probs.append(f"condition {x['term']!r} bound malformed ({{measure, exactly one of {list(BOUND_KEYS)}: number}})")
-                elif not any(abs(float(n) - float(v)) < 1e-12 for n in nums):
+                elif "problem" in pb:
+                    # rc8 (review recheck v07, B1): wording outside the fixed grammar is never guessed; the ruling is
+                    # invalid, so the limit escalates and the owner's captured decision governs
+                    probs.append(f"condition {x['term']!r} limit is outside the fixed bound grammar: {pb['problem']}")
+                elif abs(pb["value"] - float(v)) > 1e-12:
                     probs.append(f"condition {x['term']!r} bound {v} is not a number the owner's limit states")
                 else:
                     key = keys[0]
-                    dirs = bound_direction(x["limit"], v)
+                    dirs = pb["keys"]
                     if dirs != {key}:
                         probs.append(f"condition {x['term']!r} bound {key} {v}: the owner's words state "
                                      f"{sorted(dirs) or 'no direction'} for that number (at most / no more than -> max, "
@@ -314,13 +333,11 @@ def load(g):
                         probs.append(f"condition {x['term']!r} bound measure {b.get('measure')!r} is not named in the "
                                      f"owner's words (missing {miss})")
                     kp = measure_kind_problem(b.get("measure"), v, x["limit"], " ".join([x["limit"]] + cl))
+                    x.pop("_fraction", None)
                     if kp:
                         probs.append(f"condition {x['term']!r} bound: {kp}")
-                    else:
-                        fr = owner_fraction(x["limit"], v, " ".join([x["limit"]] + cl))
-                        x.pop("_fraction", None)
-                        if fr is not None:
-                            x["_fraction"] = fr      # rc7: the owner's share on the scale of 1 (in memory only)
+                    elif pb["form"] in ("percent", "ratio"):
+                        x["_fraction"] = pb["fraction"]      # the owner's share on the scale of 1 (in memory only)
     return True, not probs, (conds if not probs else []), ("valid: " + ", ".join(f"{x['term']} {x['accept']}" for x in conds)
                                                         if not probs else "; ".join(probs))
 

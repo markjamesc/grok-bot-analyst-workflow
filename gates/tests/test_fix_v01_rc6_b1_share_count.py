@@ -31,16 +31,19 @@ class WordedShare(_Bounds):
         rec = self.g2f(bound={"measure": "confirmed_customer_count", "min": 0.9}, measured={"confirmed_customer_count": 1})
         self.assertIn(RULING_CHECK, failed(rec))
         det = [c["detail"] for c in rec["checks"] if c["check"] == RULING_CHECK][0]
-        self.assertIn("is a count but the owner states 0.9 as a share/rate", det)
+        # rc8: a decimal next to a share word is no longer read as a share (fixed grammar); it is ambiguous, still invalid
+        self.assertIn("state 0.9 as a plain number", det)
 
-    def test_share_measure_within_proceeds(self):
+    def test_share_measure_within_escalates_under_the_fixed_grammar(self):
+        # rc8 (review recheck v07, B1): "a customer share of at least 0.9" is outside the fixed grammar (a share is N% or
+        # 'N out of M'), so the ruling is invalid and the limit escalates to the owner (was: proceeds on rc6/rc7)
         rec = self.g2f(bound={"measure": "confirmed_customer_share", "min": 0.9}, measured={"confirmed_customer_share": {"count": 95, "of": 100}})
-        self.assertEqual(rec["result"], "PASS", failed(rec))
+        self.assertIn(RULING_CHECK, failed(rec))
+        self.assertIn(ESC, failed(rec))
 
     def test_share_measure_below_escalates(self):
         rec = self.g2f(bound={"measure": "confirmed_customer_share", "min": 0.9}, measured={"confirmed_customer_share": {"count": 50, "of": 100}})
-        self.assertNotIn(RULING_CHECK, failed(rec))
-        self.assertIn(ESC, failed(rec))
+        self.assertIn(ESC, failed(rec))           # rc8: escalates because the ruling is invalid (fixed grammar)
 
 
 class OutOf(_Bounds):
@@ -56,7 +59,8 @@ class OutOf(_Bounds):
 
 class Helpers(unittest.TestCase):
     def test_owner_states(self):                                                           # rc5-fail
-        self.assertEqual(FR.owner_states("customer share of at least 0.9", 0.9, "customer share of at least 0.9"), "share")
+        # rc8: a decimal next to a share word is ambiguous (fixed grammar), never read as a share
+        self.assertEqual(FR.owner_states("customer share of at least 0.9", 0.9, "customer share of at least 0.9"), "ambiguous")
         self.assertEqual(FR.owner_states("no more than 3 out of 100", 3, ""), "share")
         self.assertEqual(FR.owner_states("no more than 10%", 10, ""), "share")
         self.assertEqual(FR.owner_states("no more than 10 customers", 10, "no more than 10 customers"), "count")
@@ -65,7 +69,7 @@ class Helpers(unittest.TestCase):
     def test_kind_check_both_ways(self):
         w = "covered customer share is at least 0.9"
         self.assertIsNotNone(FR.measure_kind_problem("covered_customer_count", 0.9, w, w))
-        self.assertIsNone(FR.measure_kind_problem("covered_customer_share", 0.9, w, w))
+        self.assertIsNotNone(FR.measure_kind_problem("covered_customer_share", 0.9, w, w))   # rc8: ambiguous both ways
         c = "no more than 10 missing customers"
         self.assertIsNotNone(FR.measure_kind_problem("missing_share", 10, c, c))
         self.assertIsNone(FR.measure_kind_problem("missing_customers", 10, c, c))

@@ -63,8 +63,9 @@ class Helpers(unittest.TestCase):
     def test_owner_fraction(self):                                                       # rc6-fail
         self.assertAlmostEqual(FR.owner_fraction("no more than 10% of customers", 10, ""), 0.10)
         self.assertAlmostEqual(FR.owner_fraction("no more than 3 out of 100 customers", 3, ""), 0.03)
-        self.assertAlmostEqual(FR.owner_fraction("no more than 3 per thousand customers", 3, ""), 0.003)
-        self.assertAlmostEqual(FR.owner_fraction("a share of at least 0.9", 0.9, "a share of at least 0.9"), 0.9)
+        # rc8 (fixed grammar): 'per thousand' and a decimal with a share word are outside it, so there is no share
+        self.assertIsNone(FR.owner_fraction("no more than 3 per thousand customers", 3, ""))
+        self.assertIsNone(FR.owner_fraction("a share of at least 0.9", 0.9, "a share of at least 0.9"))
         self.assertIsNone(FR.owner_fraction("no more than 10 customers", 10, "no more than 10 customers"))
 
     def test_measured_share(self):                                                       # rc6-fail
