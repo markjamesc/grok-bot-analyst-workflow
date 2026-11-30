@@ -27,6 +27,8 @@ rc2 review M6: what is checked is what is done, not what is declared.
     column as text).
     rc6: typed by column NAME across every fixture table of the run (one "001" under a name keeps that name text in every
     table, so joins on "1" match); a run may declare `text_columns`.
+  * rc6: producer_sha256 covers the producer and every local file it runs as code (R source(), Python local imports,
+    producer.helpers), recursively; an unresolvable dependency fails the check (`python3 -m gates.check_contract closure`).
   * rc5: a code producer (R or Python script) is verified by its recorded result on synthetic fixtures (fixture_outputs:
     output equals the expected result, produced by the current producer hash; rows and no-rows runs; a stop's `when`
     agrees with its output). Data-file producers keep the column check.
@@ -264,6 +266,180 @@ def _producer_problem(root, x, tables):
 CODE_EXT = (".r", ".py", ".rmd")
 
 
+# rc6 (review recheck v05, M6): producer_sha256 covers the producer AND every local file it runs as code: R source() /
+# sys.source() / parse(file=), Python imports that resolve to a project file (absolute, relative, importlib with a literal
+# name), and any `producer.helpers` list, recursively. A dependency that cannot be resolved (a non-literal source(), a
+# relative import with no file, exec / runpy / dynamic import of a computed name, a helper path that does not exist) makes
+# the check fail; it is never a silent pass. With no local dependency the hash is the producer file's own sha256.
+_R_CALL = re.compile(r"(?<![A-Za-z0-9_.])(sys\.source|source|parse)\s*\(")
+_R_LIT = re.compile(r"""\s*(?:file\s*=\s*)?(['"])([^'"]+)\1""")
+
+
+def _strip_r_comments(text):
+    out = []
+    for ln in text.splitlines():
+        q, buf = None, []
+        for ch in ln:
+            if q:
+                buf.append(ch)
+                if ch == q:
+                    q = None
+            elif ch in "'\"":
+                q = ch
+                buf.append(ch)
+            elif ch == "#":
+                break
+            else:
+                buf.append(ch)
+        out.append("".join(buf))
+    return "\n".join(out)
+
+
+def _resolve_local(root, base_dir, rel):
+    for cand in (rel, os.path.normpath(os.path.join(base_dir, rel))):
+        if cand.startswith("..") or os.path.isabs(cand):
+            continue
+        full = safe_rel(root, cand)
+        if full and os.path.isfile(full):
+            return cand
+    return None
+
+
+def _r_deps(root, rel, text):
+    deps, probs = [], []
+    body = _strip_r_comments(text)
+    for m in _R_CALL.finditer(body):
+        fn = m.group(1)
+        rest = body[m.end():]
+        if fn == "parse" and not re.match(r"\s*file\s*=", rest):
+            if re.match(r"\s*text\s*=\s*(?!['\"])", rest):
+                probs.append(f"{rel}: parse(text = ...) of computed code")   # e.g. eval(parse(text = readLines(f)))
+            continue                              # parse(text = "literal") is not a file
+        lit = _R_LIT.match(rest)
+        if not lit:
+            probs.append(f"{rel}: {fn}() with a computed path")
+            continue
+        hit = _resolve_local(root, os.path.dirname(rel), lit.group(2))
+        if hit is None:
+            probs.append(f"{rel}: {fn}({lit.group(2)!r}) not found in the project")
+        else:
+            deps.append(hit)
+    return deps, probs
+
+
+def _py_module_file(root, base_dir, dotted, level):
+    parts = [q for q in dotted.split(".") if q] if dotted else []
+    if level:
+        d = base_dir
+        for _ in range(level - 1):
+            d = os.path.dirname(d)
+        bases = [d]
+    else:
+        bases = ["", base_dir]
+    for b in bases:
+        stem = os.path.join(b, *parts) if parts else b
+        for cand in (stem + ".py", os.path.join(stem, "__init__.py")):
+            cand = os.path.normpath(cand)
+            if cand.startswith("..") or cand in (".py",):
+                continue
+            full = safe_rel(root, cand)
+            if full and os.path.isfile(full):
+                return cand
+    return None
+
+
+def _py_deps(root, rel, text):
+    import ast
+    deps, probs = [], []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as e:
+        return [], [f"{rel}: not valid Python ({e.msg})"]
+    base = os.path.dirname(rel)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                hit = _py_module_file(root, base, a.name, 0)
+                if hit:
+                    deps.append(hit)
+        elif isinstance(node, ast.ImportFrom):
+            hit = _py_module_file(root, base, node.module or "", node.level)
+            if node.level and hit is None:
+                probs.append(f"{rel}: relative import {'.' * node.level}{node.module or ''} not found")
+            if hit:
+                deps.append(hit)
+            for a in node.names:                  # from pkg import module
+                sub = _py_module_file(root, base, ((node.module or "") + "." + a.name).strip("."), node.level)
+                if sub:
+                    deps.append(sub)
+        elif isinstance(node, ast.Call):
+            f = node.func
+            name = f.id if isinstance(f, ast.Name) else (f"{getattr(f.value, 'id', '')}.{f.attr}" if isinstance(f, ast.Attribute) else "")
+            if name in ("exec", "runpy.run_path", "runpy.run_module", "execfile"):
+                probs.append(f"{rel}: {name}() runs code that cannot be resolved")
+            elif name in ("__import__", "importlib.import_module"):
+                arg = node.args[0] if node.args else None
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    hit = _py_module_file(root, base, arg.value, 0)
+                    if hit:
+                        deps.append(hit)
+                else:
+                    probs.append(f"{rel}: {name}() of a computed module name")
+    return deps, probs
+
+
+def producer_closure(root, rel, helpers=None):
+    """(sha256, files, problem) for a code producer and every local file it runs as code (rc6)."""
+    files, probs, todo = [], [], [rel]
+    for h in helpers or []:
+        if not (isinstance(h, str) and safe_rel(root, h) and os.path.isfile(safe_rel(root, h))):
+            probs.append(f"declared helper {h!r} not found")
+        else:
+            todo.append(h)
+    while todo:
+        f = todo.pop(0)
+        if f in files:
+            continue
+        files.append(f)
+        full = safe_rel(root, f)
+        with open(full, encoding="utf-8", errors="replace") as fh:
+            text_ = fh.read()
+        ext = os.path.splitext(f)[1].lower()
+        if ext in (".r", ".rmd"):
+            d, pr = _r_deps(root, f, text_)
+        elif ext == ".py":
+            d, pr = _py_deps(root, f, text_)
+        else:
+            d, pr = [], []
+        probs += pr
+        todo += [x for x in d if x not in files]
+    if probs:
+        return None, files, "; ".join(dict.fromkeys(probs))
+    if files == [rel]:
+        return sha256_file(safe_rel(root, rel)), files, None
+    import hashlib
+    lines = "\n".join(f"{f}  {sha256_file(safe_rel(root, f))}" for f in sorted(files))
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest(), sorted(files), None
+
+
+def main(argv=None):
+    """python3 -m gates.check_contract closure <root> <producer> [helper ...]: the producer_sha256 to record."""
+    import sys
+    a = list(sys.argv[1:] if argv is None else argv)
+    if len(a) < 3 or a[0] != "closure":
+        print("usage: python3 -m gates.check_contract closure <root> <producer> [helper ...]")
+        return 2
+    sha, files, prob = producer_closure(a[1], a[2], a[3:])
+    if prob:
+        print(f"UNRESOLVED: {prob}")
+        return 1
+    print(sha)
+    for f in files:
+        print(f"  {f}")
+    return 0
+
+
+
 def code_result_problem(root, x, full, p):
     runs = x.get("fixture_outputs")
     if not (isinstance(runs, list) and runs):
@@ -272,14 +448,18 @@ def code_result_problem(root, x, full, p):
     agg = x.get("aggregate") is True
     if agg and x.get("kind") == "stop":
         return f"{p}: a stop cannot be an aggregate producer"
-    cur = sha256_file(full)
+    prod = x.get("producer") if isinstance(x.get("producer"), dict) else {}
+    cur, files, dprob = producer_closure(root, p, prod.get("helpers"))
+    if dprob:
+        return f"{p}: a code dependency cannot be resolved ({dprob}); the recorded fixture outputs cannot be trusted"
     cols = [c for c in x.get("columns") or [] if isinstance(c, str)]
     fired, empty_in, results = [], [], []
     for i, run in enumerate(runs):
         run = run if isinstance(run, dict) else {}
         lab = f"{p} fixture output {i + 1}"
         if run.get("producer_sha256") != cur:
-            return f"{lab}: stale (producer_sha256 is not the current producer {cur[:12]}; rerun it on the fixture)"
+            return (f"{lab}: stale (producer_sha256 is not the current producer and its code dependencies {cur[:12]} over "
+                    f"{len(files)} file(s): {files[:6]}; rerun it on the fixture)")
         out, prob = _fixture_table(root, run.get("output"))
         if prob or out is None:
             return f"{lab}: output {prob or 'not readable'}"
@@ -474,3 +654,7 @@ def contract_checks(g, d):
     g.add("Check contract: fixture-only negatives cover every required category", not miss,
           (f"missing (a fixture holding the case, or a valid not_applicable): {miss}" + (f"; {why[:5]}" if why else ""))
           if miss else f"categories {list(NEGATIVES)} verified")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
