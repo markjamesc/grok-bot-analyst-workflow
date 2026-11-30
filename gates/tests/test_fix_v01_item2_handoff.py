@@ -21,7 +21,7 @@ REQUIRED_S3_RISK = ["artifacts/stage2_framing.json", "artifacts/stage3/check_con
 
 def packet_body(root, pid, extra=""):
     return F.packet_text(root, pid, role="Risk Reviewer", stage="3", inputs=["docs/design_note.md"] + REQUIRED_S3_RISK,
-                         extra=extra, expected=f"work/risk_reviewer/{pid}_review.json")
+                         extra=extra, expected=f"work/risk_reviewer/{pid}/review.json")
 
 
 ROOTS = {}
@@ -35,7 +35,7 @@ def reply_body(pid, note="Findings recorded.", tail=None, root=None):
     row = [p for p in F.rj(root, H.INDEX)["packets"] if p["id"] == pid][0]
     with open(os.path.join(root, row["path"]), encoding="utf-8") as fh:
         sid, nonce = RB.packet_binding(parse_packet(fh.read()))
-    out = f"work/risk_reviewer/{pid}_review.json"
+    out = f"work/risk_reviewer/{pid}/review.json"
     end = f"END_REPLY {sid} {nonce}\n" if tail is None else tail
     return (f"{note}\n\nPRODUCED FILES:\n- {out}\n\nANSWERED {pid}\n" + end).encode("utf-8")
 
@@ -69,7 +69,7 @@ class Handoff(unittest.TestCase):
         return H.request(self.root, "x", ledger=self.ledger)["ledger_prefix"]
 
     def write_output(self, pid):
-        F.wj(self.root, f"work/risk_reviewer/{pid}_review.json", {"role": "risk_reviewer", "findings": []})
+        F.wj(self.root, f"work/risk_reviewer/{pid}/review.json", {"role": "risk_reviewer", "findings": []})
 
     def full_cycle(self, pid=PID):
         H.prepare(self.root, pid, packet_body(self.root, pid), self.exp(), ledger=self.ledger)

@@ -30,7 +30,7 @@ def body(root, pid, role="Risk Reviewer", stage="3", inputs=("docs/design_note.m
         slug = role.strip().lower().replace(" ", "-")
         inputs += [p for p in H.REQUIRED_ATTACH.get((stage, slug), ()) if p not in inputs and os.path.isfile(os.path.join(root, p))]
     return F.packet_text(root, pid, role=role, stage=stage, inputs=inputs, extra=extra,
-                         expected=expected or f"work/risk_reviewer/{pid}_review.json")
+                         expected=expected or f"work/risk_reviewer/{pid}/review.json")
 
 
 class PacketPreflight(unittest.TestCase):
@@ -78,7 +78,7 @@ class PacketPreflight(unittest.TestCase):
             self.assertIn("root-relative", msg)
 
     def test_existing_output_refused(self):
-        F.wt(self.root, "work/risk_reviewer/PF-4_review.json", "{}\n")
+        F.wt(self.root, "work/risk_reviewer/PF-4/review.json", "{}\n")
         self.assertIn("already exist", self.refused("PF-4", body(self.root, "PF-4")))
 
     def test_missing_definition_or_contract_refused(self):

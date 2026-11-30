@@ -558,6 +558,17 @@ def preflight(root, pid, data, fields):
     add("Packet preflight: fresh, writable output paths", not stale_out and not unwritable,
         (f"already exist (a new version needs a new name): {stale_out}; " if stale_out else "")
         + (f"not writable: {unwritable}" if unwritable else "") or "ok")
+    # rc3 review M9: a fresh output DIRECTORY, not only fresh file names: every output directory is absent or holds no
+    # file yet, so earlier outputs cannot be mistaken for (or mixed into) this packet's reply
+    used = []
+    for p in outs:
+        if p in bad_rel or _protected(root, p, NOT_WRITABLE):
+            continue
+        d = os.path.dirname(os.path.join(root, p))
+        if os.path.isdir(d) and any(fs for _, _, fs in os.walk(d)):
+            used.append(os.path.relpath(d, root) + "/")
+    add("Packet preflight: fresh output directory", not used,
+        f"output directory already holds files (use a new directory for this packet): {sorted(set(used))}" if used else "ok")
     need = list(REQUIRED_ATTACH.get((stage, role), ()))
     cfg, err = load_json_strict(os.path.join(root, REQUIRED_ATTACH_FILE)) if os.path.exists(os.path.join(root, REQUIRED_ATTACH_FILE)) else ({}, None)
     if err:
@@ -638,8 +649,7 @@ def send_record(root, pid, ack, expect, ai=None, ops_role=None, ledger=None):
         with open(os.path.join(root, row["path"]), "rb") as fh:
             data = fh.read()
         pre = preflight(root, pid, data, fields)
-        bad = [c for c in pre["failing"] if not c.startswith("Packet preflight: fresh, writable output paths")
-               or "not writable" in c]
+        bad = pre["failing"]           # rc3 review M9: an existing output or used output directory is not dropped at send
         if bad:
             raise Stop(f"preflight FAIL before send for {pid}: {bad[:4]}")
         return {"result": PASS}

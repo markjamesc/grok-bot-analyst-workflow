@@ -31,7 +31,7 @@ class EndReply(unittest.TestCase):
     def sent(self, pid):
         H.prepare(self.root, pid, packet_body(self.root, pid), self.exp(), ledger=self.ledger)
         H.send_record(self.root, pid, "delivered", self.exp(), ai="provider-a", ledger=self.ledger)
-        F.wj(self.root, f"work/risk_reviewer/{pid}_review.json", {"role": "risk_reviewer", "findings": []})
+        F.wj(self.root, f"work/risk_reviewer/{pid}/review.json", {"role": "risk_reviewer", "findings": []})
         return self.binding(pid)
 
     def binding(self, pid):
@@ -41,7 +41,7 @@ class EndReply(unittest.TestCase):
         return RB.packet_binding(parse_packet(body)) + (body,)
 
     def reply(self, pid, end, after=""):
-        return (f"Done.\n\nPRODUCED FILES:\n- work/risk_reviewer/{pid}_review.json\n\nANSWERED {pid}\n{end}\n{after}").encode("utf-8")
+        return (f"Done.\n\nPRODUCED FILES:\n- work/risk_reviewer/{pid}/review.json\n\nANSWERED {pid}\n{end}\n{after}").encode("utf-8")
 
     def refused(self, pid, data, words):
         with self.assertRaises(H.Stop) as cm:
@@ -84,7 +84,7 @@ class EndReply(unittest.TestCase):
 
     def test_answered_must_precede_end_reply(self):
         sid, nonce, _ = self.sent(PID)
-        data = f"Done.\n\nPRODUCED FILES:\n- work/risk_reviewer/{PID}_review.json\n\nEND_REPLY {sid} {nonce}\n".encode()
+        data = f"Done.\n\nPRODUCED FILES:\n- work/risk_reviewer/{PID}/review.json\n\nEND_REPLY {sid} {nonce}\n".encode()
         self.refused(PID, data, f"ANSWERED {PID}")
 
     # ------------------------------------------------------------------ both validators accept the same good reply
