@@ -1,4 +1,4 @@
-"""rc4 (Codex recheck v03r2): SQL fixture verification compares exact values, and aggregate producers can pass.
+"""rc4 (review recheck v03r2): SQL fixture verification compares exact values, and aggregate producers can pass.
 
 Item 1: fixture inputs are loaded as the exact text (only an empty cell is NULL, only a canonical number is a number) and
 results are compared exactly, so "001" never equals 1 and edge spaces are never trimmed (rc3 trimmed and converted both).

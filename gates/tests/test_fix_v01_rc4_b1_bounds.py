@@ -1,4 +1,4 @@
-"""rc4 (Codex recheck v03r2, B1 residual): Stage 2F bounds read the owner's words exactly.
+"""rc4 (review recheck v03r2, B1 residual): Stage 2F bounds read the owner's words exactly.
 
 - "no more than" / "not more than" are max and "no less than" / "not less than" are min (rc3 read both directions and
   refused the ruling);

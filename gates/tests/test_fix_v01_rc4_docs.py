@@ -1,4 +1,4 @@
-"""rc4 (Codex recheck v03r2, M10 residual): the operative docs agree with the lock split and the runner.
+"""rc4 (review recheck v03r2, M10 residual): the operative docs agree with the lock split and the runner.
 
 - no operative doc lists an "owner hash approval" (or owner design approval) as a G3 requirement;
 - the Stage 3 lock precheck is timed against the Stage 3 technical lock, not only against an owner approval;

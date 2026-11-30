@@ -649,7 +649,7 @@ def send_record(root, pid, ack, expect, ai=None, ops_role=None, ledger=None):
         with open(os.path.join(root, row["path"]), "rb") as fh:
             data = fh.read()
         pre = preflight(root, pid, data, fields)
-        # rc4 (Codex recheck v03r2, M9): freshness (output paths absent, output directory empty) is enforced at prepare
+        # rc4 (review recheck v03r2, M9): freshness (output paths absent, output directory empty) is enforced at prepare
         # only. send-record runs after the delivery acknowledgement, when the child may already be writing its outputs,
         # so at send an existing output or a non-empty output directory is expected and never refused. Every other
         # preflight check (protected folders, required attachments, current versions, SQL, writability) is re-run here.

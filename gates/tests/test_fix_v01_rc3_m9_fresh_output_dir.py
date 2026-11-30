@@ -2,7 +2,7 @@
 
 - prepare refuses a packet whose output directory already holds files (fresh file names alone do not isolate earlier
   outputs);
-- rc4 (Codex recheck v03r2): freshness is checked at prepare only. send_record runs after the delivery acknowledgement,
+- rc4 (review recheck v03r2): freshness is checked at prepare only. send_record runs after the delivery acknowledgement,
   when the child may already be writing, so an output (or another file in the output directory) written between prepare
   and send is accepted at send. The two send-time tests below were rc3's opposite rule; they now assert the rc4 rule
   (see test_fix_v01_rc4_m9_send_after_child_writes.py for the rc3-fail proof).

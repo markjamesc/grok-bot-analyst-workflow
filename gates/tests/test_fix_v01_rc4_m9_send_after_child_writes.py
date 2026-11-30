@@ -1,4 +1,4 @@
-"""rc4 (Codex recheck v03r2, M9): the fresh-output rule is checked at prepare only.
+"""rc4 (review recheck v03r2, M9): the fresh-output rule is checked at prepare only.
 
 send-record runs after the Parent's delivery acknowledgement, so an honest child may already have written an output or a
 working note; rc3 refused the send then (a normal run broke). rc4 keeps the prepare-time refusal of a used output

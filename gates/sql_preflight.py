@@ -87,7 +87,7 @@ def output_columns(sql, tables):
         con.close()
 
 
-# rc4 (Codex recheck v03r2): fixture values are exact text. Only an empty cell is NULL; only a canonical number (no
+# rc4 (review recheck v03r2): fixture values are exact text. Only an empty cell is NULL; only a canonical number (no
 # leading zeros, no edge spaces, no trailing zeros after a decimal point, no exponent) becomes a number. "001", " 5",
 # "1.50" and " Alice " stay the exact text, so identifiers and edge spaces are never changed before the query runs.
 CANON_INT = re.compile(r"-?(?:0|[1-9][0-9]*)\Z")
