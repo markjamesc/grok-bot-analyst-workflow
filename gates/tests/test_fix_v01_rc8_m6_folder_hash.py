@@ -56,7 +56,8 @@ class FolderHash(unittest.TestCase):
 
     def test_v07_reproduction_unrelated_draft_does_not_block(self):                      # rc7-fail
         prod = "analysis/prod.R"
-        F.wt(self.r, prod, "f <- paste0('h', '.R')\nsource(f)\nflags <- neg(orders)  # order_id amount\n")
+        # rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared; this test is about the unrelated draft, so the load is written literally
+        F.wt(self.r, prod, "source('h.R')\nflags <- neg(orders)  # order_id amount\n")
         F.wt(self.r, "analysis/h.R", "neg <- function(d) subset(d, amount < 0)\n")
         F.wt(self.r, "analysis/old_draft.R", "source('retired.R')\n")
         sha, files, prob = CC.producer_closure(self.r, prod, ["analysis/h.R"])
@@ -101,13 +102,14 @@ class FolderHash(unittest.TestCase):
         prod = "analysis/checks/flag.R"
         F.wt(self.r, prod, "source('../../shared.R')\nsource(file.path(d, 'x.R'))\nsource('gone.R')\n")
         F.wt(self.r, "shared.R", "s <- 1\n")
-        # rc9 (review recheck v08, M6): a literal load outside the hashed files is refused unless declared; missing and
-        # computed loads still only warn
+        # rc9 (review recheck v08, M6): a literal load outside the hashed files is refused unless declared; missing loads
+        # only warn. rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared.
         self.assertIn("shared.R", CC.producer_closure(self.r, prod)[2] or "")
-        sha, files, prob = CC.producer_closure(self.r, prod, ["shared.R"])
+        self.assertIn("computed path", CC.producer_closure(self.r, prod, ["shared.R"])[2] or "")
+        sha, files, prob = CC.producer_closure(self.r, prod, ["shared.R"], None, ["analysis/checks"])
         self.assertIsNone(prob)
         w = " ".join(CC.closure_warnings(self.r, prod, ["shared.R"], files))
-        self.assertIn("computed path", w)
+        self.assertNotIn("computed path", w)
         self.assertIn("not found", w)
 
 

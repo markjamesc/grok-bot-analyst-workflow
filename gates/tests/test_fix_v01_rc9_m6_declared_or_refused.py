@@ -97,9 +97,10 @@ class DeclaredOrRefused(unittest.TestCase):
         F.wt(self.r, "shared_util.py", "import importlib\nm = importlib.import_module(name)\nT = open('more/t.json')\n")
         F.wt(self.r, "more/t.json", "{}")
         self.assertIn("more/t.json", CC.producer_closure(self.r, PROD, ["shared_util.py"])[2] or "")
-        sha, files, prob = CC.producer_closure(self.r, PROD, ["shared_util.py", "more/t.json"])
+        # rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared
+        self.assertIn("computed", CC.producer_closure(self.r, PROD, ["shared_util.py", "more/t.json"])[2] or "")
+        sha, files, prob = CC.producer_closure(self.r, PROD, ["shared_util.py", "more/t.json"], None, ["more"])
         self.assertIsNone(prob)
-        self.assertIn("computed", " ".join(CC.closure_warnings(self.r, PROD, ["shared_util.py"], files)))
 
 
 if __name__ == "__main__":

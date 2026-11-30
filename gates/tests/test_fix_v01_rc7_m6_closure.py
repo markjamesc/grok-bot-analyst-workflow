@@ -65,19 +65,23 @@ class Closure(unittest.TestCase):
         F.wt(self.r, rp, "source(file.path(here, 'rules.R'))\nflags <- neg(orders)\n")
         F.wt(self.r, "analysis/checks/rules.R", "neg <- function(d) d\n")
         F.wt(self.r, "analysis/checks/other.R", "x <- 1\n")
-        sha, files, prob = self.closure(rp, ["analysis/checks/rules.R"])
+        # rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared
+        self.assertIn("computed path", self.closure(rp, ["analysis/checks/rules.R"])[2] or "")
+        rd = lambda: CC.producer_closure(self.r, rp, ["analysis/checks/rules.R"], None, ["analysis/checks/rules.R"])
+        sha, files, prob = rd()
         self.assertIsNone(prob)
         self.assertIn("analysis/checks/other.R", files)
         F.wt(self.r, "analysis/checks/other.R", "x <- 2\n")
-        self.assertNotEqual(self.closure(rp, ["analysis/checks/rules.R"])[0], sha)
+        self.assertNotEqual(rd()[0], sha)
 
     # rc8 (review recheck v07, M6): parsing only warns; the hash always forms over the folder tree
-    def test_computed_source_without_helpers_warns(self):
+    def test_computed_source_without_reads_is_refused(self):                             # rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared
         rp = "analysis/checks/flag.R"
         F.wt(self.r, rp, "source(file.path(here, 'rules.R'))\n")
         sha, files, prob = self.closure(rp)
-        self.assertIsNone(prob)
-        self.assertIn("computed path", " ".join(CC.closure_warnings(self.r, rp, None, files)))
+        self.assertIsNone(sha)
+        self.assertIn("computed path", prob)
+        self.assertIn("producer.reads", prob)
 
     def test_missing_literal_dependency_warns(self):
         rp = "analysis/checks/flag.R"

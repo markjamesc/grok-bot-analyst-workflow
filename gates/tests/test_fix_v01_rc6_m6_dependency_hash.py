@@ -89,14 +89,16 @@ class RSource(_Base):
         self.assertIn("not found", self.warnings())
         self.assertIsNone(self.check(self.closure()))
 
-    def test_computed_source_path_warns(self):
+    # rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared
+    def test_computed_source_path_is_refused_unless_reads_declared(self):
         F.wt(self.r, self.PROD, PBODY_R.replace("source('analysis/checks/helpers.R')", "source(file.path(d, 'helpers.R'))"))
-        self.assertIn("computed path", self.warnings())
-        self.assertIsNone(self.check(self.closure()))
+        self.assertIn("computed path", CC.producer_closure(self.r, self.PROD)[2] or "")
+        self.assertIsNone(CC.producer_closure(self.r, self.PROD, None, None, ["analysis/checks"])[2])
 
-    def test_parse_text_of_read_code_warns(self):
+    def test_parse_text_of_read_code_is_refused_unless_reads_declared(self):
         F.wt(self.r, self.PROD, "eval(parse(text = readLines('analysis/checks/helpers.R')))\nflags <- neg(orders)  # order_id amount\n")
-        self.assertIn("computed code", self.warnings())
+        self.assertIn("computed code", CC.producer_closure(self.r, self.PROD)[2] or "")
+        self.assertIsNone(CC.producer_closure(self.r, self.PROD, None, None, ["analysis/checks/helpers.R"])[2])
 
     def test_source_relative_to_the_producer_folder_resolves(self):
         F.wt(self.r, self.PROD, PBODY_R.replace("analysis/checks/helpers.R", "helpers.R"))
@@ -129,10 +131,10 @@ class PythonImport(_Base):
         F.wt(self.r, self.PROD, "from .missing import neg\nrows = neg(orders)  # order_id amount\n")
         self.assertIn("relative import", self.warnings())
 
-    def test_dynamic_import_warns(self):                                                 # rc8: warning only
+    def test_dynamic_import_is_refused_unless_reads_declared(self):                      # rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared
         F.wt(self.r, self.PROD, "import importlib\nm = importlib.import_module(name)\nrows = m.neg(orders)  # order_id amount\n")
-        self.assertIn("computed module name", self.warnings())
-        self.assertIsNone(self.check(self.closure()))
+        self.assertIn("computed module name", CC.producer_closure(self.r, self.PROD)[2] or "")
+        self.assertIsNone(CC.producer_closure(self.r, self.PROD, None, None, ["analysis/checks"])[2])
 
 
 class DeclaredHelpers(_Base):
