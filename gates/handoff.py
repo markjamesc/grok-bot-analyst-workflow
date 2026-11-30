@@ -31,7 +31,10 @@ stops and keeps the original bytes. Each op appends one ledger line (atomic appe
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime
+import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -224,7 +227,47 @@ def _tx_load(root, op, pid, key):
 
 
 def _tx_save(root, tx):
-    write_json_atomic(tx, _tx_path(root, tx["op"], tx["packet"], tx["key"]))
+    write_json_atomic({k: v for k, v in tx.items() if k != "_resumed"}, _tx_path(root, tx["op"], tx["packet"], tx["key"]))
+
+
+_LOCK_DEPTH = {}
+
+
+@contextlib.contextmanager
+def _serialized(root):
+    """rc2 review M4: one runner transition at a time per project (exclusive, non-blocking lock; re-entrant in-process)."""
+    key = os.path.realpath(root)
+    if _LOCK_DEPTH.get(key):
+        _LOCK_DEPTH[key] += 1
+        try:
+            yield
+        finally:
+            _LOCK_DEPTH[key] -= 1
+        return
+    path = os.path.join(root, "artifacts/handoff/.runner.lock")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Stop("another runner transition is in progress on this project; try again when it ends") from None
+        _LOCK_DEPTH[key] = 1
+        try:
+            yield
+        finally:
+            _LOCK_DEPTH[key] = 0
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def serialized(fn):
+    @functools.wraps(fn)
+    def wrap(root, *a, **k):
+        with _serialized(root):
+            return fn(root, *a, **k)
+    return wrap
 
 
 def _run_id(root):
@@ -238,6 +281,12 @@ def _begin(root, ledger, op, pid, inputs, expect, resume_args=None):
     key = tx_key(_run_id(root), pid, op, inputs)
     tx = _tx_load(root, op, pid, key)
     if tx is not None:
+        if tx.get("failed"):
+            # rc2 review M4: a failed transaction stays failed; an identical retry stops again (never reported as done)
+            raise Stop(f"{op} {pid} failed earlier and stays failed: {tx['failed']}")
+        if not tx.get("done"):
+            _recheck_ledger(ledger, tx)
+            tx["_resumed"] = True
         return tx, False
     check_prefix(ledger, expect)
     tx = {"op": op, "packet": pid, "key": key, "inputs": inputs, "run": _run_id(root), "started_at": now_local(),
@@ -247,8 +296,32 @@ def _begin(root, ledger, op, pid, inputs, expect, resume_args=None):
     return tx, True
 
 
+def _recheck_ledger(ledger, tx):
+    """rc2 review M4: before an unfinished transaction is resumed, the ledger must still be the prefix it began on, plus
+    only this transaction's own runner line (a crash after the append). A Parent line added since stops the resume."""
+    lines = _ledger_lines(ledger)
+    n = (tx.get("expect_ledger") or {}).get("lines")
+    if not isinstance(n, int) or len(lines) < n:
+        raise Stop(f"ledger shorter than when {tx['op']} {tx['packet']} began; resume refused")
+    if sha256_bytes(b"".join(lines[:n])) != str(tx["expect_ledger"].get("sha256", "")).lower():
+        raise Stop(f"earlier ledger lines changed since {tx['op']} {tx['packet']} began; resume refused")
+    for raw in lines[n:]:
+        try:
+            d = json.loads(raw)
+        except ValueError:
+            d = None
+        if not (isinstance(d, dict) and d.get("actor") == RUNNER_ACTOR and d.get("tx_key") == tx["key"]):
+            raise Stop(f"the ledger changed since {tx['op']} {tx['packet']} began (a line was added); resume refused: "
+                       "make a new request so the new line is read")
+
+
+# Steps that judge the current state (gates, preflight, readiness). On a resume they are always run again: a cached PASS
+# from before the interruption never advances (rc2 review M4).
+PREDICATE_STEPS = {"preflight", "g0_presend", "g0", "readiness"}
+
+
 def _step(root, tx, name, fn):
-    if name in tx["steps"]:
+    if name in tx["steps"] and not (name in PREDICATE_STEPS and tx.get("_resumed") and not tx.get("done")):
         return tx["steps"][name]
     _crash(name)
     out = fn()
@@ -274,6 +347,22 @@ def _finish(root, ledger, tx, event, extra):
     return tx
 
 
+def _fail(root, ledger, tx, event, extra, why):
+    """Log a failed transaction (one runner line) and keep it failed, not done (rc2 review M4)."""
+    def log():
+        if _ledger_has_tx(ledger, tx["key"]):
+            return "already logged"
+        line = {"at": now_local(), "actor": RUNNER_ACTOR, "tool": "gates.handoff", "event": event, "op": tx["op"],
+                "packet": tx["packet"], "tx_key": tx["key"], "parent_lines_named": tx["parent_lines"],
+                "steps": sorted(tx["steps"]), "failed": why, **extra}
+        return append_ledger(ledger, line)
+    _step(root, tx, "ledger", log)
+    tx["failed"] = why
+    tx["failed_at"] = now_local()
+    _tx_save(root, tx)
+    return tx
+
+
 def _pending_conflict(root, op, pid, key):
     d = os.path.join(root, TX_DIR)
     if not os.path.isdir(d):
@@ -285,6 +374,7 @@ def _pending_conflict(root, op, pid, key):
 
 
 # ------------------------------------------------------------------------------------------------ operations
+@serialized
 def prepare(root, pid, body, expect, supersedes=None, reason=None, ledger=None):
     """Render (write-once) and index the packet as draft; only then mark the packet it replaces superseded."""
     from gates.packet import parse_packet
@@ -472,6 +562,7 @@ def preflight(root, pid, data, fields):
     return {"result": PASS if not failing else FAIL, "checks": checks, "failing": failing}
 
 
+@serialized
 def send_record(root, pid, ack, expect, ai=None, ops_role=None, ledger=None):
     """Record a send after the Parent's delivery acknowledgement: G0 PASS, seal, operations entry. `ai` is the provider
     label the operations ledger records for the send (required; the R send-identity check needs it)."""
@@ -486,7 +577,8 @@ def send_record(root, pid, ack, expect, ai=None, ops_role=None, ledger=None):
     if not text(ack):
         raise Stop("--ack (the delivery acknowledgement) is required before a send is recorded")
     psha = sha256_file(os.path.join(root, row["path"]))
-    tx, fresh = _begin(root, ledger, "send-record", pid, {"packet": psha, "ack": sha256_bytes(ack.encode())}, expect,
+    tx, fresh = _begin(root, ledger, "send-record", pid, {"packet": psha, "ack": sha256_bytes(ack.encode()),
+                                                         "attachments": _attachments_key(root, row["path"])}, expect,
                        {"ack": ack, "ai": ai, "ops_role": ops_role})
     if tx["done"]:
         return dict(tx, idempotent=True)
@@ -534,6 +626,20 @@ def send_record(root, pid, ack, expect, ai=None, ops_role=None, ledger=None):
     return _finish(root, ledger, tx, f"packet send recorded (runner): {pid}", {"packet_sha256": psha})
 
 
+def _attachments_key(root, packet_rel):
+    """rc2 review M4: the current bytes of every attachment the packet lists are part of the send-record key, so a changed
+    attachment is a new transaction and G0 runs again before any seal."""
+    from gates.packet import INPUT_RE
+    fields = _packet_fields(root, packet_rel)
+    cur = []
+    for line in fields.get("INPUTS") or []:
+        m = INPUT_RE.match(line)
+        if m:
+            full = safe_rel(root, m.group("path"))
+            cur.append([m.group("path"), sha256_file(full) if full and os.path.isfile(full) else "missing"])
+    return sha256_bytes(json.dumps(sorted(cur)).encode("utf-8"))
+
+
 def send_id_of(fields, pid):
     """Send id named in the packet (item 3); the packet id when the packet names none."""
     v = (fields.get("SEND_ID") or [""])[0].strip() if "SEND_ID" in fields else ""
@@ -545,6 +651,7 @@ def nonce_of(fields):
     return RB.packet_binding(fields)[1]
 
 
+@serialized
 def intake(root, pid, reply_bytes, expect, ledger=None, phase=None):
     """Save the reply verbatim, capture, G0 (+attempt), promote on PASS, readiness precheck, ledger line."""
     from gates import attempt as A
@@ -636,12 +743,15 @@ def intake(root, pid, reply_bytes, expect, ledger=None, phase=None):
         return {"phase": rd["phase"], "result": rd["result"], "counts": rd["counts"],
                 "not_pass": [{"check": c["check"], "result": c["result"], "due": c["due"]} for c in rd["checks"] if c["result"] != PASS][:40]}
     rd = _step(root, tx, "readiness", ready)
-    tx = _finish(root, ledger, tx, f"reply captured (runner): {pid}",
-                 {"reply": {"path": rel, "sha256": rsha}, "g0": {k: g[k] for k in ("attempt_id", "result", "attempt_check")},
-                  "promoted": pr.get("promoted"), "readiness": {k: rd.get(k) for k in ("phase", "result", "counts")}})
+    extra = {"reply": {"path": rel, "sha256": rsha}, "g0": {k: g[k] for k in ("attempt_id", "result", "attempt_check")},
+             "promoted": pr.get("promoted"), "readiness": {k: rd.get(k) for k in ("phase", "result", "counts")}}
     if not pr.get("promoted"):
-        raise Stop(f"{pid} captured but not answered: G0 {g['result']} {g['failing'][:6]}")
-    return tx
+        # rc2 review M4: a failed intake is logged but never marked done; the journal keeps the failure, so an identical
+        # retry stops again instead of returning the transaction as completed.
+        why = f"{pid} captured but not answered: G0 {g['result']} {g['failing'][:6]}"
+        _fail(root, ledger, tx, f"reply captured, NOT answered (runner): {pid}", extra, why)
+        raise Stop(why)
+    return _finish(root, ledger, tx, f"reply captured (runner): {pid}", extra)
 
 
 def reply_binding(root, pid, fields, reply_bytes):
@@ -659,6 +769,7 @@ def reply_binding(root, pid, fields, reply_bytes):
     return {"bound": True, "send_id": sid}
 
 
+@serialized
 def close(root, gate_id, expect, ledger=None, key_inputs=None):
     from gates import close as CL
     from gates.common import gate_record_read
@@ -680,6 +791,7 @@ def close(root, gate_id, expect, ledger=None, key_inputs=None):
     return _finish(root, ledger, tx, f"stage close recorded (runner): {gate_id}", {"close": c})
 
 
+@serialized
 def resume(root, ledger=None):
     """Complete every unfinished transaction from its journal (each step is idempotent). Returns [(op, id, outcome)]."""
     d = os.path.join(root, TX_DIR)
