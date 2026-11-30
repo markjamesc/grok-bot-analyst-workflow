@@ -46,6 +46,14 @@ class Typing(unittest.TestCase):
             "SELECT a.cust FROM a JOIN b ON a.cust = b.customer_id",
             {"a": (["cust"], [{"cust": "7"}, {"cust": "1"}]), "b": (["customer_id"], [{"customer_id": "001"}, {"customer_id": "1"}])},
             text_columns=["a.cust"])
+        # rc11 (review recheck v10, SQL): a declared text column joins with other text; the undeclared side holds plain
+        # numbers, so it is refused until both sides are declared text
+        self.assertIsNone(header)
+        self.assertIn("b.customer_id", rows)
+        header, rows = SP.run_on_fixture(
+            "SELECT a.cust FROM a JOIN b ON a.cust = b.customer_id",
+            {"a": (["cust"], [{"cust": "7"}, {"cust": "1"}]), "b": (["customer_id"], [{"customer_id": "001"}, {"customer_id": "1"}])},
+            text_columns=["a.cust", "b.customer_id"])
         self.assertEqual(rows, [["1"]])
 
     def test_identifier_join_still_matches_and_001_stays_distinct(self):

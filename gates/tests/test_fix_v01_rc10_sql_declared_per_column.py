@@ -61,9 +61,9 @@ class TextFunctions(unittest.TestCase):
     def test_v09_reproduction_projected_text_id_is_fixed_by_declaring_it(self):         # rc9-fail
         t = {"c": T(["id", "code"], [["1", "ABCD"], ["001", "XY"]])}
         q = "SELECT id FROM c WHERE LENGTH(code)=LENGTH('1.50')"
-        header, prob = SP.run_on_fixture(q, t)
-        self.assertIsNone(header)
-        self.assertIn("declare them in text_columns", prob)
+        # rc11 (review recheck v10, SQL): supersedes rc10: a literal inside a text function meets no undeclared column, so
+        # the probe leaves it as written and the query passes without a declaration (and with one)
+        self.assertEqual(SP.run_on_fixture(q, t), (["id"], [["1"]]))
         self.assertEqual(SP.run_on_fixture(q, t, (), ["c.id"]), (["id"], [["1"]]))
 
     def test_text_function_on_undeclared_number_column_is_refused(self):                # rc9-fail
@@ -86,7 +86,8 @@ class TextFunctions(unittest.TestCase):
         t = {"o": T(["id", "amount"], [["x", "1.5"]])}
         header, prob = SP.run_on_fixture("SELECT COUNT(*) AS n FROM o WHERE amount >= '1.50'", t, (), ["o.amount"])
         self.assertIsNone(header)
-        self.assertIn("'1.50'", prob)
+        # rc11 (review recheck v10, SQL): refused by the text-use rule (an ordering comparison on a declared text column)
+        self.assertIn("declared as text but used as a number; declare it numeric", prob)
 
     def test_text_functions_in_strings_comments_or_on_text_columns_do_not_refuse(self):
         t = {"o": T(["id", "name"], [["a", "Ann"], ["b", "Bo"]])}

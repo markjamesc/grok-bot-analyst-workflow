@@ -200,8 +200,9 @@ def text_exempt(tables, typing, text_columns=()):
     columns (the column itself, or another declared text column, e.g. both sides of an exact join); spellings in an
     undeclared column never exempt a declared one."""
     decl = declared_text(tables, text_columns)
-    coll = spelling_collisions(tables, typing, decl)
-    return {t: decl[t] & coll[t] for t in tables}
+    # rc11 (review recheck v10, SQL): superseded: the declaration takes effect on its own column whatever the values of
+    # any other column (never pooled); a numeric use of the column is refused instead (text_use_problems)
+    return decl
 
 
 def declared_text(tables, text_columns=()):
@@ -382,6 +383,367 @@ def text_function_columns(sql, tables, skip):
     return sorted(hits)
 
 
+
+# rc11 (review recheck v10, SQL): declarations, not value guessing. A column declared in text_columns is exact text
+# (TEXT affinity, never probed) by its own declaration, per column; nothing is pooled across columns. It may be used only
+# as text: output, = / IN / IS / joins with other text, LIKE/GLOB, || and text functions. Any ordering comparison
+# (< > <= >= BETWEEN), arithmetic, numeric aggregate or function (SUM AVG MIN MAX TOTAL ...), CAST to a number, or numeric
+# printf/format on it is refused (text_use_problems). In the numeric probe a quoted number is rewritten only where it is
+# compared or combined with an undeclared column (_associated_literals); pure literal expressions and literals next to
+# declared columns are left as written.
+_TOK = re.compile(r"""\s+|(?P<s>'(?:[^']|'')*'?)|(?P<q>"(?:[^"]|"")*"?|`[^`]*`?|\[[^\]]*\]?)|(?P<n>(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)"""
+                  r"""|(?P<i>[A-Za-z_][A-Za-z0-9_$]*)|(?P<o><=|>=|<>|!=|==|\|\||<<|>>|[-+*/%<>=(),.;&|~])|(?P<x>.)""", re.S)
+NUM_OPS = {"<", ">", "<=", ">=", "+", "-", "*", "/", "%", "<<", ">>", "&", "|", "~"}
+CMP_ARITH = NUM_OPS | {"=", "==", "!=", "<>"}
+NUMERIC_FUNCS = {"sum", "avg", "min", "max", "total", "abs", "round", "ceil", "ceiling", "floor", "trunc", "sqrt", "pow",
+                 "power", "exp", "ln", "log", "log2", "log10", "mod", "sign", "pi", "sin", "cos", "tan", "asin", "acos",
+                 "atan", "atan2", "degrees", "radians", "random", "zeroblob", "randomblob", "median", "stdev", "variance"}
+TRANSPARENT_FUNCS = {"coalesce", "ifnull", "nullif", "iif", "likely", "unlikely", "likelihood"}
+FORMAT_FUNCS = {"printf", "format"}
+NUMERIC_TYPES = ("INT", "REAL", "FLOA", "DOUB", "NUM", "DEC", "BOOL")
+_KW = {"select", "from", "where", "join", "on", "as", "and", "or", "not", "in", "is", "like", "glob", "between", "case",
+       "when", "then", "else", "end", "group", "by", "order", "having", "limit", "offset", "union", "all", "distinct",
+       "left", "right", "inner", "outer", "cross", "natural", "using", "with", "exists", "null", "asc", "desc", "escape",
+       "except", "intersect", "cast", "collate", "values", "full", "filter", "over", "partition", "window", "recursive"}
+
+
+def _tokens(sql):
+    """rc11: [(kind, text, start, end)] of the query: s string literal, q quoted identifier, n number, i identifier, o
+    operator or punctuation; comments dropped."""
+    out, i, n = [], 0, len(sql)
+    while i < n:
+        if sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        m = _TOK.match(sql, i)
+        kind = m.lastgroup
+        if kind:
+            t = m.group(0)
+            if kind == "q":
+                kind, t = "i", t[1:-1].replace('""', '"')
+            out.append((kind, t, m.start(), m.end()))
+        i = m.end()
+    return out
+
+
+def _ident(tok):
+    return tok[0] == "i" and tok[1].lower() not in _KW
+
+
+def _query_tables(toks, tables):
+    """rc11: ({alias or table name lower: table}, set of fixture tables named in the query)."""
+    names = {t.lower(): t for t in tables}
+    alias, used = {}, set()
+    for k, tok in enumerate(toks):
+        if tok[0] == "i" and tok[1].lower() in names and not (k > 0 and toks[k - 1][1] == "."):
+            t = names[tok[1].lower()]
+            used.add(t)
+            alias[tok[1].lower()] = t
+            j = k + 1
+            if j < len(toks) and toks[j][1].lower() == "as":
+                j += 1
+            if j < len(toks) and _ident(toks[j]) and not (j + 1 < len(toks) and toks[j + 1][1] in ("(", ".")):
+                alias[toks[j][1].lower()] = t
+    return alias, used
+
+
+def _mentions(toks, tables, cols, extra=()):
+    """rc11: [(start, end) token index span] of each mention of a column in cols ({table: column set}) or of a derived
+    name in extra. A qualifier naming a known table or alias must match the column's table; an unknown qualifier (a
+    subquery) or a bare name matches the column name in any table the query names (fail closed)."""
+    alias, used = _query_tables(toks, tables)
+    by_name = {}
+    for t in used:
+        for c in cols.get(t, ()):
+            by_name.setdefault(c.lower(), set()).add(t)
+    extra = {e.lower() for e in extra}
+    out = []
+    for k, tok in enumerate(toks):
+        if tok[0] != "i" or tok[1].lower() in _KW and tok[1].lower() not in by_name:
+            continue
+        if k + 1 < len(toks) and toks[k + 1][1] in ("(", "."):
+            continue
+        name = tok[1].lower()
+        qual = toks[k - 2][1].lower() if k >= 2 and toks[k - 1][1] == "." and toks[k - 2][0] == "i" else None
+        start = k - 2 if qual else k
+        if name in extra and (qual is None or qual not in alias):
+            out.append((start, k))
+        elif name in by_name:
+            if qual is not None and qual in alias and alias[qual] not in by_name[name]:
+                continue
+            out.append((start, k))
+    return out
+
+
+def _group(toks, a, b):
+    """rc11: the innermost (open, close) paren pair enclosing tokens a..b, or None."""
+    depth, k = 0, a - 1
+    while k >= 0:
+        t = toks[k][1]
+        if t == ")":
+            depth += 1
+        elif t == "(":
+            if depth == 0:
+                j, d = b + 1, 0
+                while j < len(toks):
+                    if toks[j][1] == "(":
+                        d += 1
+                    elif toks[j][1] == ")":
+                        if d == 0:
+                            return k, j
+                        d -= 1
+                    j += 1
+                return None
+            depth -= 1
+        k -= 1
+    return None
+
+
+def _case_span(toks, a, b):
+    """rc11: when tokens a..b are a THEN/ELSE result of a CASE, the (CASE, END) token span; else None."""
+    if not (a > 0 and toks[a - 1][1].lower() in ("then", "else")):
+        return None
+    j, depth = b + 1, 0
+    if not (j < len(toks) and toks[j][1].lower() in ("when", "else", "end")):
+        return None
+    k, d = a - 1, 0
+    while k >= 0:
+        w = toks[k][1].lower()
+        if w == "end" or toks[k][1] == ")":
+            d += 1
+        elif (w == "case" or toks[k][1] == "(") and d:
+            d -= 1
+        elif w == "case":
+            break
+        elif toks[k][1] == "(":
+            return None
+        k -= 1
+    if k < 0:
+        return None
+    while j < len(toks):
+        w = toks[j][1].lower()
+        if w == "case" or toks[j][1] == "(":
+            depth += 1
+        elif (w == "end" or toks[j][1] == ")") and depth:
+            depth -= 1
+        elif w == "end":
+            return k, j
+        elif toks[j][1] == ")":
+            return None
+        j += 1
+    return None
+
+
+def _format_is_numeric(sql, toks, open_):
+    fmt = toks[open_ + 1] if open_ + 1 < len(toks) else None
+    if not (fmt and fmt[0] == "s"):
+        return True                                # a computed format: fail closed
+    spec = fmt[1][1:-1].replace("''", "'")
+    convs = re.findall(r"%[-+ #0,!]*(?:\*|\d+)?(?:\.(?:\*|\d+))?(?:ll|l|h)?([a-zA-Z%])", spec)
+    return any(c not in ("s", "q", "Q", "w", "%", "z") for c in convs)
+
+
+def _fname(toks, o):
+    """rc11: the function name before the paren at token o, or None (a keyword such as WHERE or IN is no function)."""
+    if o > 0 and toks[o - 1][0] == "i" and (_ident(toks[o - 1]) or toks[o - 1][1].lower() in ("cast", "like", "glob")):
+        return toks[o - 1][1].lower()
+    return None
+
+
+def _numeric_use(sql, toks, a, b):
+    """rc11: why the operand at tokens a..b is used as a number, or None (used as text)."""
+    while True:
+        cs = _case_span(toks, a, b)
+        if cs:
+            a, b = cs
+            continue
+        g = _group(toks, a, b)
+        if not g:
+            break
+        o, c = g
+        whole = toks[a - 1][1] in ("(", ",") and toks[b + 1][1] in (")", ",")
+        fn = _fname(toks, o)
+        if fn == "cast" and toks[b + 1][1].lower() == "as" and toks[a - 1][1] == "(":
+            typ = " ".join(t[1] for t in toks[b + 2:c]).upper()
+            if any(x in typ for x in NUMERIC_TYPES):
+                return f"CAST to {typ}"
+            return None
+        if not whole:
+            break
+        if fn in NUMERIC_FUNCS:
+            return f"{fn.upper()}()"
+        if fn in FORMAT_FUNCS:
+            return f"{fn}() with a numeric format" if _format_is_numeric(sql, toks, o) else None
+        if fn in [f.lower() for f in TEXT_FUNCS]:
+            return None
+        if fn in TRANSPARENT_FUNCS or (fn is None and toks[a - 1][1] == "(" and toks[b + 1][1] == ")"):
+            a, b = (o - 1, c) if fn else (o, c)
+            continue
+        return None                                # count(), group_concat(), typeof() ...: not a numeric use
+    p = toks[a - 1][1].lower() if a > 0 else ""
+    n = toks[b + 1][1].lower() if b + 1 < len(toks) else ""
+    if p in NUM_OPS:
+        return f"'{toks[a - 1][1]}'"
+    if n in NUM_OPS:
+        return f"'{toks[b + 1][1]}'"
+    if n == "between" or (n == "not" and b + 2 < len(toks) and toks[b + 2][1].lower() == "between") or p == "between":
+        return "BETWEEN"
+    if p == "and":
+        k, d = a - 2, 0
+        while k >= 0:
+            t = toks[k][1].lower()
+            if t == ")":
+                d += 1
+            elif t == "(":
+                if d == 0:
+                    break
+                d -= 1
+            elif d == 0 and t in ("and", "or", "where", "on", "when", "then", "select", "having", "case"):
+                break
+            elif d == 0 and t == "between":
+                return "BETWEEN"
+            k -= 1
+    return None
+
+
+def _aliases_of(toks, a, b):
+    """rc11: a select-list alias given to the operand at a..b (operand AS name, or operand name before , or FROM)."""
+    j = b + 1
+    if j < len(toks) and toks[j][1].lower() == "as" and j + 1 < len(toks) and toks[j + 1][0] == "i":
+        return toks[j + 1][1]
+    if j < len(toks) and _ident(toks[j]) and j + 1 < len(toks) and toks[j + 1][1].lower() in (",", "from", ")"):
+        return toks[j][1]
+    return None
+
+
+def text_use_problems(sql, tables, declared):
+    """rc11 (review recheck v10, SQL): refusals for a declared text column used as a number (see the block comment).
+    A select-list alias of a declared text column (directly, or through parentheses, CASE results or COALESCE-like
+    functions) is followed as the same column."""
+    toks = _tokens(sql)
+    toks_pad = toks + [("o", "", len(sql), len(sql))]
+    extra, probs = set(), []
+    for _round in range(5):
+        found = set()
+        for a, b in _mentions(toks, tables, declared, extra):
+            why = _numeric_use(sql, toks_pad, a, b)
+            name = "".join(t[1] for t in toks[a:b + 1])
+            if a == b:                                  # a bare name: report the declared column(s) as table.column
+                hit = sorted(f"{t}.{c}" for t in _query_tables(toks, tables)[1] for c in declared.get(t, ())
+                             if c.lower() == name.lower())
+                name = ", ".join(hit) or name
+            if why:
+                probs.append(f"{name} declared as text but used as a number; declare it numeric (used with {why})")
+                continue
+            a2, b2 = a, b
+            while True:                                 # follow the operand outward to its alias, if any
+                cs = _case_span(toks_pad, a2, b2)
+                g = _group(toks_pad, a2, b2)
+                if cs:
+                    a2, b2 = cs
+                elif g and (_fname(toks_pad, g[0]) in TRANSPARENT_FUNCS | {"cast"} or
+                            (_fname(toks_pad, g[0]) is None and toks_pad[a2 - 1][1] == "(" and toks_pad[b2 + 1][1] == ")")) \
+                        and toks_pad[a2 - 1][1] in ("(", ",") and toks_pad[b2 + 1][1] in (")", ",", "as"):
+                    a2, b2 = (g[0] - 1, g[1]) if _fname(toks_pad, g[0]) else g
+                else:
+                    break
+            al = _aliases_of(toks_pad, a2, b2)
+            if al and al.lower() not in extra:
+                found.add(al.lower())
+        if not found - extra:
+            break
+        extra |= found
+    return list(dict.fromkeys(probs))
+
+
+def _associated_literals(sql, tables, typing, declared):
+    """rc11 (review recheck v10, SQL): the query for the numeric probe with a quoted plain number unquoted only where it is
+    compared or combined with an undeclared column (=, <>, <, >, arithmetic, IN list, BETWEEN, CASE operand)."""
+    toks = _tokens(sql)
+    alias, used = _query_tables(toks, tables)
+    undeclared = {}
+    for t in used:
+        for c in tables[t][0]:
+            if c not in typing[t] and c not in declared.get(t, ()):
+                undeclared.setdefault(c.lower(), set()).add(t)
+    pad = [("o", "", 0, 0)] + toks + [("o", "", len(sql), len(sql))]
+
+    def colref_end(k):          # pad index k is the last token of a column reference to an undeclared column?
+        tok = pad[k]
+        if tok[0] != "i" or tok[1].lower() not in undeclared:
+            return False
+        if pad[k - 1][1] == "." and pad[k - 2][0] == "i":
+            q = pad[k - 2][1].lower()
+            return not (q in alias and alias[q] not in undeclared[tok[1].lower()])
+        return pad[k + 1][1] not in ("(", ".")
+
+    def colref_start(k):
+        if pad[k][0] != "i":
+            return False
+        if pad[k + 1][1] == "." and k + 2 < len(pad):
+            return colref_end(k + 2)
+        return colref_end(k)
+
+    rewrite = []
+    for k in range(1, len(pad) - 1):
+        kind, t, s, e = pad[k]
+        if kind != "s" or not _is_num_text(t[1:-1].replace("''", "'")):
+            continue
+        a, b = k, k
+        while pad[a - 1][1] == "(" and pad[b + 1][1] == ")":
+            a, b = a - 1, b + 1
+        left, right = pad[a - 1][1].lower(), pad[b + 1][1].lower()
+        hit = (left in CMP_ARITH and colref_end(a - 2)) or (right in CMP_ARITH and colref_start(b + 2))
+        if not hit and left in ("(", ","):              # an IN list: col IN ( ..., lit, ... )
+            j, d = a - 1, 0
+            while j > 0:
+                w = pad[j][1]
+                if w == ")":
+                    d += 1
+                elif w == "(":
+                    if d == 0:
+                        break
+                    d -= 1
+                j -= 1
+            hit = j > 1 and pad[j - 1][1].lower() == "in" and colref_end(j - 2 if pad[j - 2][1].lower() != "not" else j - 3)
+        if not hit and left in ("between", "and"):       # col BETWEEN lit AND lit
+            j = a - 1
+            if left == "and":
+                j = a - 2
+                while j > 0 and pad[j][1].lower() not in ("between", "and", "or", "where", "(", ")"):
+                    j -= 1
+            if pad[j][1].lower() == "between":
+                m = j - 1 if pad[j - 1][1].lower() != "not" else j - 2
+                hit = colref_end(m)
+        if not hit and left == "when":                   # CASE col WHEN lit
+            j, d = a - 1, 0
+            while j > 0:
+                w = pad[j][1].lower()
+                if w in ("end", ")"):
+                    d += 1
+                elif w in ("case", "(") and d:
+                    d -= 1
+                elif w == "case":
+                    break
+                elif w == "(":
+                    j = 0
+                    break
+                j -= 1
+            hit = j > 0 and colref_start(j + 1) and pad[j + 2 if pad[j + 2][1] != "." else j + 4][1].lower() == "when"
+        if hit:
+            rewrite.append((s, e, t[1:-1]))
+    out, last = [], 0
+    for s, e, lit in rewrite:
+        out.append(sql[last:s]); out.append(lit); last = e
+    out.append(sql[last:])
+    return "".join(out)
+
+
 def reads_digits_as_numbers(sql, tables, typing, base=None, text=None, declared_text=None):
     """rc8/rc9: (columns, problem, hint). The query's result on the fixture is compared with a numeric probe in which every
     undeclared cell written as a plain number is a number and every quoted plain number is a number (the rc8 probe).
@@ -403,20 +765,14 @@ def reads_digits_as_numbers(sql, tables, typing, base=None, text=None, declared_
     # rc10 (review recheck v09, SQL): a column the role declared text (even where the declaration does not change the
     # probe) does not block the round-trip forgiveness below; an undeclared plain-number column still does.
     skip_decl = {t: skip[t] | declared_text.get(t, set()) for t in tables}
-    probe = _execute(_numeric_literals(sql, round_trip_only=False), tables, typing, probe=True, text=text)
+    # rc11 (review recheck v10, SQL): a quoted number is rewritten only where it is compared or combined with an
+    # undeclared column; the rc9/rc10 second probe (literal forgiveness) is removed
+    psql = _associated_literals(sql, tables, typing, declared_text)
+    probe = _execute(psql, tables, typing, probe=True, text=text)
     if _result_key(probe) == _result_key(base):
         return [], None, ""
     cols = _named_number_columns(sql, tables, skip_decl)
-    oddpos = [(a, b, lit) for a, b, lit in _quoted_numbers(sql) if not _round_trips(lit)]
-    odd = [lit for _a, _b, lit in oddpos]
-    # rc10 (review recheck v09, SQL): forgiven only when every such literal is an argument of a text function
-    # (LENGTH('1.50')); a comparison with '1.50' is never forgiven, whatever the columns are declared.
-    spans = _text_function_spans(sql)
-    in_text_fn = all(any(sa <= a and b <= sb for sa, sb in spans) for a, b, _l in oddpos)
-    if odd and not cols and in_text_fn:
-        rt = _execute(_numeric_literals(sql), tables, typing, probe=True, text=text)
-        if _result_key(rt) == _result_key(base):
-            return [], None, ""
+    odd = [lit for a, b, lit in _quoted_numbers(sql) if not _round_trips(lit) and sql[a:b] not in psql[a:]]
     coll = spelling_collisions(tables, typing)
     both = [x for x in cols if x.split(".")[1] in coll[x.split(".")[0]]]
     hint = (f"; {both} hold one number spelled two ways (e.g. \"1\" and \"1.0\"): if they are identifiers compared "
@@ -460,6 +816,9 @@ def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
     ways in the run ("1" and "1.0"); such a column is exact text (TEXT affinity) in both runs. Quoted literals are read as
     numbers in the probe; a difference caused only by rewriting a quoted number's text ('1.50') is not refused when the
     query names no undeclared plain-number column; see reads_digits_as_numbers.
+    rc11 (review recheck v10, SQL): superseded: a declared text column is exact text by its declaration alone (per
+    column, never pooled) and is refused when used as a number (text_use_problems); the probe rewrites a quoted number
+    only where it meets an undeclared column (_associated_literals); the rc9/rc10 literal forgiveness is gone.
     Returns (header, rows as lists) or (None, problem)."""
     probs = [f"pinned SELECT-only rule: {p}" for p in S.lint(sql)]
     if probs:
@@ -467,10 +826,13 @@ def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
     typing, tprob = column_typing(tables, num_decl, text_columns)
     if tprob:
         return None, tprob
-    text = text_exempt(tables, typing, text_columns)
+    # rc11 (review recheck v10, SQL): every declared text column is exact text by its own declaration (per column), and
+    # may be used only as text
     declared = declared_text(tables, text_columns)
-    only = text_function_only(sql, tables, declared)
-    text = {t: text[t] | only[t] for t in tables}
+    text = text_exempt(tables, typing, text_columns)
+    tu = text_use_problems(sql, tables, declared)
+    if tu:
+        return None, "; ".join(tu)
     base = _execute(sql, tables, typing, text=text)
     if base[0] is None:
         return base
