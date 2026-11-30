@@ -2,7 +2,7 @@
 
 One function, design_readiness_checks(root, phase, stage="3"), runs every non-lock check of the stage gate (for Stage 3:
 every G3 check except the lock checks, i.e. the R `complete design` checks incl. m_design, m_operations with
-m_review_coverage and operations closure, step_closure, and every Grok G3 predicate). It is called by
+m_review_coverage and operations closure, step_closure, and every G3 predicate on the Stage 3 design file). It is called by
   - stage_gates.g3 (through g3_core_checks, the same function),
   - receipt.precheck at Stage 3 (so the owner/lock card is never printed while a G3 check would still FAIL), and
   - lockprecheck.run (beside the extracted fixture exercise, which does not call this function: no recursion),
