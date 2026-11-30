@@ -161,16 +161,47 @@ def number_is_percent(limit, value):
     return False
 
 
+def owner_states(limit, value, words):
+    """rc6 (review recheck v05): how the owner's words state this number: 'share', 'count' or 'ambiguous'.
+    share: a percentage (10%, 10 percent), 'X out of Y' / 'X of every Y' / 'X in every Y' / 'X per Y', or a decimal
+    under 1 with a share word (share, rate, percent, proportion, fraction, ratio) in his words. count: a plain number and
+    no share word. ambiguous: a share word but a number that is neither a percentage, a ratio nor a fraction."""
+    if number_is_percent(limit, value):
+        return "share"
+    s = SH.norm(limit or "").lower()
+    for m in SH.NUM_RE.finditer(s):
+        tok = m.group(0).replace(",", "").rstrip("%").lstrip("+")
+        try:
+            if abs(float(tok) - float(value)) > 1e-12:
+                continue
+        except ValueError:
+            continue
+        if re.match(r"\s*(?:out of|of every|in every|per)\s+(?:\d|a |one |hundred|thousand)", s[m.end():]):
+            return "share"
+    w = _n(words or "")
+    share_word = any(re.search(_word_re(t), w) for t in PCT_WORDS)
+    try:
+        frac = 0 < abs(float(value)) < 1
+    except (TypeError, ValueError):
+        frac = False
+    if share_word and frac:
+        return "share"
+    return "ambiguous" if share_word else "count"
+
+
 def measure_kind_problem(measure, value, limit, words):
-    """None, or why the measure's kind (share/rate vs count) does not match how the owner states the number."""
+    """None, or why the measure's kind (share/rate vs count) does not match how the owner states the number (rc6: checked
+    both ways; a share stated in words refuses a count measure, a count refuses a share measure)."""
     toks = set(t for t in re.split(r"[_\-\s]+", str(measure or "").lower()) if t)
     pct_measure = bool(toks & PCT_WORDS)
-    pct_number = number_is_percent(limit, value)
-    w = _n(words or "")
-    if pct_measure and not pct_number and not any(re.search(_word_re(t), w) for t in toks & PCT_WORDS):
+    how = owner_states(limit, value, words)
+    if how == "ambiguous":
+        return (f"the owner's words name a share/rate but state {value} neither as a percentage, a ratio ('X out of Y') nor "
+                f"a fraction under 1; the measure kind cannot be checked")
+    if how == "share" and not pct_measure:
+        return f"measure {measure!r} is a count but the owner states {value} as a share/rate"
+    if how == "count" and pct_measure:
         return f"measure {measure!r} is a share/rate but the owner states {value} as a count (no % and no share/rate word)"
-    if not pct_measure and pct_number:
-        return f"measure {measure!r} is a count but the owner states {value} as a percentage"
     return None
 
 
