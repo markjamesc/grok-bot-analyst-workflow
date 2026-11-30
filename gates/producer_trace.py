@@ -71,8 +71,12 @@ def _is_read(call, args):
 
 
 def ignored(rel):
+    """Paths inside the project that tracing does not hash: the .git folder, interpreter bytecode caches (__pycache__,
+    .pyc/.pyo, compiled from traced sources) and installed package libraries.
+    rc12 (review recheck v11, M6): dot folders and dot files (.settings/, .Rprofile, .env ...) are traced and hashed like any other file;
+    only .git is skipped."""
     parts = rel.replace(os.sep, "/").split("/")
-    if any(p.startswith(".") for p in parts) or IGNORED_PARTS & set(parts):
+    if ".git" in parts or IGNORED_PARTS & set(parts):
         return True
     if rel.endswith((".pyc", ".pyo")) or rel.replace(os.sep, "/").startswith("renv/library/"):
         return True

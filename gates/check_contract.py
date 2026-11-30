@@ -175,6 +175,25 @@ def _typed_str(v):
     return SP.canon_value(v)
 
 
+def _exact_str(v):
+    """rc12 (review recheck v11, M6): the cell exactly as text (None and "" are both empty); "1.50" and "1.5" differ."""
+    return "" if v is None else str(v)
+
+
+def _cell_key(v, exact):
+    """rc12 (review recheck v11, M6): comparison key of an output cell: exact text on a declared text output column, else _typed_str."""
+    return ("t", _exact_str(v)) if exact else _typed_str(v)
+
+
+def text_output_columns(x):
+    """rc12 (review recheck v11, M6): (the check's text_output_columns, problem): output columns compared exactly as text with the expected
+    result (identifiers or codes such as "1.50" that must not equal "1.5")."""
+    v = x.get("text_output_columns", [])
+    if not (isinstance(v, list) and all(isinstance(c, str) and c for c in v)):
+        return [], "text_output_columns must be a list of output column names"
+    return list(v), None
+
+
 def _fixture_table(root, ref):
     """(header, rows) of a synthetic fixture table: a current CSV under fixtures/ only (never data/, never a database)."""
     p = ref.get("path") if isinstance(ref, dict) else None
@@ -222,8 +241,12 @@ def sql_result_problem(root, x, body, sql_path):
             return f"{sql_path} run {i + 1}: {rows}"
         if header != exp[0]:
             return f"{sql_path} run {i + 1}: result columns {header} != expected {exp[0]}"
-        got = sorted(tuple(_typed_str(v) for v in r) for r in rows)
-        want = sorted(tuple(_typed_str(r.get(c)) for c in exp[0]) for r in exp[1])
+        tout, tprob = text_output_columns(x)
+        if tprob or any(c not in header for c in tout):
+            return f"{sql_path} run {i + 1}: {tprob or f'text_output_columns {tout} are not result columns'}"
+        # rc12 (review recheck v11, M6): a declared text output column is compared exactly as text
+        got = sorted(tuple(_cell_key(v, c in tout) for c, v in zip(header, r)) for r in rows)
+        want = sorted(tuple(_cell_key(r.get(c), c in tout) for c in exp[0]) for r in exp[1])
         if got != want:
             return (f"{sql_path} run {i + 1}: result ({len(got)} row(s)) differs from the expected result ({len(want)} "
                     f"row(s)); fixture columns are text unless declared in numeric_columns [\"table.column\"]")
@@ -453,7 +476,8 @@ def _folder_files(root, folder):
     if not base or not os.path.isdir(base):
         return out
     for dp, dns, fns in os.walk(base):
-        dns[:] = sorted(d for d in dns if not d.startswith(".") and d != "__pycache__")
+        # rc12 (review recheck v11, M6): dot folders are hashed too (an edit under .settings/ makes outputs stale); only .git is skipped
+        dns[:] = sorted(d for d in dns if d not in (".git", "__pycache__"))
         for fn in sorted(fns):
             if not fn.endswith(".pyc"):
                 out.append(os.path.relpath(os.path.join(dp, fn), root))
@@ -529,6 +553,38 @@ def outside_references(root, rel, helpers=None, hashed=()):
     return list(dict.fromkeys(out))
 
 
+def unseen_literal_paths(root, rel, helpers, code_files, seen, reads):
+    """rc12 (review recheck v11, M6): refusals. Every project file named by a literal path string (or a literal source()/import) in the producer,
+    its declared helpers and the code files the traced runs loaded, that the traced runs never opened and that is not
+    hashed (seen: the static hashed files plus every traced read over all runs) and not declared in producer.reads or
+    producer.helpers. A file used only on a branch the fixtures never take is then declared, and so hashed. A path
+    computed at run time on such a branch stays a known limit (fixture coverage)."""
+    from gates import producer_trace as PT
+    norm = lambda q: os.path.normpath(q).replace(os.sep, "/") if isinstance(q, str) else ""
+    seen = {norm(f) for f in seen}
+    declared = [norm(r) for r in reads or []] + [norm(h) for h in helpers or []]
+    under = lambda x, d: bool(d) and (x == d or x.startswith(d.rstrip("/") + "/"))
+    out = []
+    scan = [rel] + [h for h in helpers or [] if isinstance(h, str)] + [f for f in code_files if f not in (rel,)]
+    for f in dict.fromkeys(norm(x) for x in scan):
+        full = safe_rel(root, f)
+        if not (full and os.path.isfile(full)) or os.path.splitext(f)[1].lower() not in (".r", ".rmd", ".py"):
+            continue
+        with open(full, encoding="utf-8", errors="replace") as fh:
+            text_ = fh.read()
+        d, _pr = (_r_deps(root, f, text_) if f.lower().endswith((".r", ".rmd")) else _py_deps(root, f, text_))
+        named = list(d)
+        for s_ in _literal_strings(f, text_):
+            if s_ and len(s_) < 300 and "\n" not in s_ and not os.path.isabs(s_):
+                named += _resolve_local(root, os.path.dirname(f), s_)
+        for x in dict.fromkeys(norm(n) for n in named):
+            if x in seen or any(under(x, dd) for dd in declared) or PT.ignored(x):
+                continue                         # PT.ignored: .git, bytecode caches, package libraries (never hashed)
+            out.append(f"{f} names {x}, which the gate's traced runs never read and which is not hashed (a branch the "
+                       f"fixtures never take?): declare it in producer.reads (hashed) or producer.helpers")
+    return list(dict.fromkeys(out))
+
+
 # rc11 (review recheck v10, M6): the rc10 fixed lists of file-reading calls (_PY_READ_NAMES, _PY_READ_ATTRS, _R_READ)
 # and computed_paths are removed. What the producer reads is found by running it under file tracing (traced_closure).
 
@@ -545,7 +601,8 @@ def _read_files(root, reads, probs):
             out += _folder_files(root, r)
         else:
             probs.append(f"declared read {r!r} is not a file or folder of the project")
-    return [f for f in out if not _input_data(f)]
+    # rc12 (review recheck v11, M6): every declared read is hashed, data tables under fixtures/ and data/ included (no exemption from hashing)
+    return out
 
 
 def producer_closure(root, rel, helpers=None, helper_roots=None, reads=None):
@@ -708,6 +765,10 @@ def main(argv=None):
             print(f"  {f}")
         for w in closure_warnings(a[1], a[2], a[3:], tr["files"]):
             print(f"HINT: {w}")
+        # rc12 (review recheck v11, M6): the gate refuses these unless another fixture run reads them or they are declared
+        code = [f for f in tr["reads"] if f.lower().endswith((".r", ".rmd", ".py"))]
+        for w in unseen_literal_paths(a[1], a[2], a[3:], code, tr["files"], reads):
+            print(f"UNSEEN (refused at G3 unless another run reads it): {w}")
         return 0
     if len(a) < 3 or a[0] != "closure":
         print("usage: python3 -m gates.check_contract closure <root> <producer> [helper ...] [--helper-root DIR ...] "
@@ -739,7 +800,11 @@ def code_result_problem(root, x, full, p, helper_roots=None):
     if dprob:
         return f"{p}: the producer's hashed files cannot be formed ({dprob}); the recorded fixture outputs cannot be trusted"
     cols = [c for c in x.get("columns") or [] if isinstance(c, str)]
+    tout, tprob = text_output_columns(x)
+    if tprob:
+        return f"{p}: {tprob}"
     fired, empty_in, results = [], [], []
+    seen_all, code_seen = set(files), []
     for i, run in enumerate(runs):
         run = run if isinstance(run, dict) else {}
         lab = f"{p} fixture output {i + 1}"
@@ -764,14 +829,17 @@ def code_result_problem(root, x, full, p, helper_roots=None):
                     f"{len(tr['files'])} file(s): {tr['files'][:6]}; rerun it with `trace-run` and record the new hash)")
         if tr["failed"]:
             return f"{lab}: the producer failed when the gate ran it on the run's tables ({tr['failed']})"
+        seen_all |= set(tr["files"])
+        code_seen += [f for f in tr["reads"] if f.lower().endswith((".r", ".rmd", ".py"))]
         out, prob = _fixture_table(root, run.get("output"))
         if prob or out is None:
             return f"{lab}: output {prob or 'not readable'}"
         g = _csv_text(tr["output"])
-        if g is None or g[0] != out[0] or sorted(tuple(_typed_str(r.get(c)) for c in g[0]) for r in g[1]) != \
-                sorted(tuple(_typed_str(r.get(c)) for c in out[0]) for r in out[1]):
-            return (f"{lab}: the producer's output when the gate ran it differs from the recorded output (rerun it with "
-                    f"`trace-run` and record the output)")
+        # rc12 (review recheck v11, M6): the gate's run must reproduce the recorded output exactly, cell for cell as text ("1.50" is not "1.5")
+        if g is None or g[0] != out[0] or sorted(tuple(_exact_str(r.get(c)) for c in g[0]) for r in g[1]) != \
+                sorted(tuple(_exact_str(r.get(c)) for c in out[0]) for r in out[1]):
+            return (f"{lab}: the producer's output when the gate ran it differs from the recorded output (compared "
+                    f"exactly as text; rerun it with `trace-run` and record the output)")
         exp, prob = _fixture_table(root, run.get("expected"))
         if prob or exp is None:
             return f"{lab}: expected result {prob or 'not readable'}"
@@ -780,10 +848,14 @@ def code_result_problem(root, x, full, p, helper_roots=None):
         miss = [c for c in cols if c not in out[0]]
         if miss:
             return f"{lab}: output lacks the declared columns {miss}"
-        got = sorted(tuple(_typed_str(r.get(c)) for c in out[0]) for r in out[1])
-        want = sorted(tuple(_typed_str(r.get(c)) for c in exp[0]) for r in exp[1])
+        miss = [c for c in tout if c not in out[0]]
+        if miss:
+            return f"{lab}: text_output_columns {miss} are not output columns"
+        got = sorted(tuple(_cell_key(r.get(c), c in tout) for c in out[0]) for r in out[1])
+        want = sorted(tuple(_cell_key(r.get(c), c in tout) for c in exp[0]) for r in exp[1])
         if got != want:
-            return f"{lab}: output ({len(got)} row(s)) differs from the expected result ({len(want)} row(s))"
+            return (f"{lab}: output ({len(got)} row(s)) differs from the expected result ({len(want)} row(s))"
+                    + (f"; text_output_columns {tout} are compared exactly as text" if tout else ""))
         tabs = run.get("tables") if isinstance(run.get("tables"), dict) else {}
         loaded = {}
         for name, ref in tabs.items():
@@ -804,6 +876,10 @@ def code_result_problem(root, x, full, p, helper_roots=None):
             if by_when != bool(out[1]):
                 return (f"{lab}: the stop's condition `when` {'holds' if by_when else 'does not hold'} but the output "
                         f"{'has rows' if out[1] else 'has none'} (when is not the producer's behaviour)")
+    # rc12 (review recheck v11, M6): a literal project path in the producer, its helpers or the code it loaded that no traced run opened
+    unseen = unseen_literal_paths(root, p, prod.get("helpers"), code_seen, seen_all, prod.get("reads"))
+    if unseen:
+        return f"{p}: {unseen[0]}" + (f" (and {len(unseen) - 1} more)" if len(unseen) > 1 else "")
     if agg:
         zero = [results[i] for i, e in enumerate(empty_in) if e]
         rest = [results[i] for i, e in enumerate(empty_in) if not e]
