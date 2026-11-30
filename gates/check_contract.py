@@ -630,14 +630,14 @@ def outside_references(root, rel, helpers=None, hashed=()):
     return list(dict.fromkeys(out))
 
 
-def unseen_literal_paths(root, rel, helpers, code_files, seen, reads, run_tables=None):
+def unseen_literal_paths(root, rel, helpers, code_files, seen, reads, run_tables=None, run_table_names=None):
     """rc12 (review recheck v11, M6): refusals. Every project file named by a literal path string (or a literal source()/import) in the producer,
     its declared helpers and the code files the traced runs loaded, that the traced runs never opened and that is not
     hashed (seen: the static hashed files plus every traced read over all runs) and not declared in producer.reads or
     producer.helpers. A file used only on a branch the fixtures never take is then declared, and so hashed. A path
     computed at run time on such a branch stays a known limit (fixture coverage)."""
     from gates import producer_trace as PT
-    from gates.path_literals import literal_paths, unresolved_paths
+    from gates.path_literals import literal_paths, read_args, r_parse_problem
     norm = lambda q: os.path.normpath(q).replace(os.sep, "/") if isinstance(q, str) else ""
     seen = {norm(f) for f in seen}
     declared = [norm(r) for r in reads or []] + [norm(h) for h in helpers or []]
@@ -669,12 +669,40 @@ def unseen_literal_paths(root, rel, helpers, code_files, seen, reads, run_tables
         if lp is None:
             out.append(f"{f} cannot be parsed for its literal paths: fix its syntax")
             continue
-        # rc16 (review recheck v15, M6 N4): a path built at run time that the scanner cannot resolve, on any branch
-        for u in unresolved_paths(f, text_) or []:
-            out.append(f"{f} builds a file path the gate cannot resolve ({u}): build it from string literals only "
-                       f"(os.path.join('shared', 'limits.txt'), file.path('shared', 'limits.txt'), no variables, named "
-                       f"arguments or collapse), one literal path per file; a file chosen at run time must be one of the "
-                       f"run's tables, read through GATE_TABLE_<name>")
+        # rc17 (review recheck v16, M6 F4): R's own parser must accept an R helper (the call parser is lenient on
+        # incomplete expressions such as `x <-`)
+        if f.lower().endswith((".r", ".rmd")):
+            rp = r_parse_problem(f, text_)
+            if rp:
+                out.append(f"{f} cannot be parsed by R ({rp}): fix its syntax")
+                continue
+        # rc17 (review recheck v16, M6 F2/F5): the path argument of every known read call, on any branch, is the run's
+        # table or output path exactly (GATE_TABLE_<name> / GATE_OUTPUT) or one literal path naming a declared run table
+        # or declared settings file; string building that never reaches a read call is not judged
+        ra = read_args(f, text_)
+        for r in ra or []:
+            if r["kind"] == "gate" and run_table_names is not None and r["value"].startswith("GATE_TABLE_") \
+                    and r["value"][len("GATE_TABLE_"):] not in run_table_names:
+                out.append(f"{f} reads {r['value']} ({r['show']}), but no fixture run has a table named "
+                           f"{r['value'][len('GATE_TABLE_'):]!r}: read only the run's declared tables "
+                           f"({sorted(run_table_names)}), or add that table to the runs")
+            elif r["kind"] == "bad":
+                out.append(f"{f} reads a file through a path the gate does not allow ({r['show']}: {r['value']}): a "
+                           f"read's path must be the run's table or output path exactly (os.environ['GATE_TABLE_<name>'], "
+                           f"Sys.getenv('GATE_TABLE_<name>'), GATE_OUTPUT, no default), or a literal path to a declared "
+                           f"run table or a settings file declared in producer.reads")
+            elif r["kind"] == "path":
+                v = r["value"]
+                if os.path.isabs(v):
+                    ab = os.path.realpath(v)
+                    cands = [os.path.relpath(ab, rroot)] if ab.startswith(rroot + os.sep) and os.path.isfile(ab) else []
+                else:
+                    cands = _resolve_local(root, os.path.dirname(f), v)
+                if not cands:
+                    out.append(f"{f} reads {v} ({r['show']}), which is not a file of the project: a read's literal path "
+                               f"must name a declared run table or a settings file declared in producer.reads")
+                else:
+                    named += cands               # judged below like every literal file: declared or a run table
         for s_ in [v for v, c in lp if c == "read"]:
             if s_ and len(s_) < 300 and "\n" not in s_ and os.path.isabs(s_):
                 ab = os.path.realpath(s_)
@@ -696,10 +724,19 @@ def unseen_literal_paths(root, rel, helpers, code_files, seen, reads, run_tables
                            f"under fixtures/, add it to the run's tables (read it through GATE_TABLE_<name>) and declare "
                            f"its columns")
                 continue
-            if x in seen or any(under(x, dd) for dd in declared):
+            if any(under(x, dd) for dd in declared):
                 continue                         # PT.ignored: .git, bytecode caches, package libraries (never hashed)
-            out.append(f"{f} names {x}, which the gate's traced runs never read and which is not hashed (a branch the "
-                       f"fixtures never take?): declare it in producer.reads (hashed) or producer.helpers")
+            # rc17 (review recheck v16, M6 F3): being hashed (a file of the producer's folder) or traced is not being
+            # declared; only code files (loaded and hashed as code) and the run's own tables count as seen
+            if x.lower().endswith(CODE_FILE_EXT) and x in seen:
+                continue
+            if run_tables is not None and x in run_tables:
+                continue
+            if run_tables is None and x in seen:
+                continue                         # trace-run hints: no run tables are known there
+            out.append(f"{f} names {x}, which is not declared in producer.reads or producer.helpers (a file that is "
+                       f"only hashed, e.g. one in the producer's folder, is not declared): declare it in producer.reads "
+                       f"(a settings file) or producer.helpers (code), or, if it holds rows, add it to the run's tables")
     return list(dict.fromkeys(out))
 
 
@@ -922,6 +959,7 @@ def code_result_problem(root, x, full, p, helper_roots=None):
     fired, empty_in, results = [], [], []
     seen_all, code_seen = set(files), []
     run_tables = set()                                   # rc16: every run's typed tables
+    run_table_names = set()                              # rc17: the names the runs give them (GATE_TABLE_<name>)
     for i, run in enumerate(runs):
         run = run if isinstance(run, dict) else {}
         lab = f"{p} fixture output {i + 1}"
@@ -941,6 +979,7 @@ def code_result_problem(root, x, full, p, helper_roots=None):
         if tprob:
             return f"{lab}: {tprob}"
         run_tables |= {os.path.normpath(v).replace(os.sep, '/') for v in tpaths.values() if isinstance(v, str)}
+        run_table_names |= set(tpaths)
         tr = traced_closure(root, p, tpaths, prod.get("helpers"), helper_roots, prod.get("reads"))
         if tr["problem"]:
             return f"{lab}: {tr['problem']}"
@@ -1015,7 +1054,8 @@ def code_result_problem(root, x, full, p, helper_roots=None):
                 return (f"{lab}: the stop's condition `when` {'holds' if by_when else 'does not hold'} but the output "
                         f"{'has rows' if out[1] else 'has none'} (when is not the producer's behaviour)")
     # rc12 (review recheck v11, M6): a literal project path in the producer, its helpers or the code it loaded that no traced run opened
-    unseen = unseen_literal_paths(root, p, prod.get("helpers"), code_seen, seen_all, prod.get("reads"), run_tables)
+    unseen = unseen_literal_paths(root, p, prod.get("helpers"), code_seen, seen_all, prod.get("reads"), run_tables,
+                                  run_table_names)
     if unseen:
         return f"{p}: {unseen[0]}" + (f" (and {len(unseen) - 1} more)" if len(unseen) > 1 else "")
     if agg:

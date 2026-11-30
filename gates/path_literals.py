@@ -31,11 +31,16 @@ rc16 (review recheck v15, M6):
   The run's own paths (os.environ['GATE_...'], os.getenv('GATE_...'), Sys.getenv('GATE_...')) count as resolved.
   The gate refuses each, on any branch.
 - N6: the R parser is strict: an unclosed or mismatched bracket or an unterminated string makes the file unparseable
-  (None), and the gate refuses it, as Python's ast does."""
-from __future__ import annotations
-import re as _re
-PATHY = _re.compile(r"(?:\\|[^\s]/|/[^\s])|\.[A-Za-z][A-Za-z0-9]{0,7}$")
+  (None), and the gate refuses it, as Python's ast does.
 
+rc17 (review recheck v16, M6 F2-F5): allow-lists. unresolved_paths (N4) is removed: it judged every path-like string
+building, so ordinary messages (f'{n} rows/sec', sprintf('%.1f kg/day', n)) were refused (F5). read_args() judges only
+the path argument of a known read call (PY_READ_CALLS, R_READ_CALLS, pandas / polars read_*, Path.read_text /
+read_bytes / open, and code loads by path: runpy.run_path, source, sys.source): it is the exact GATE_TABLE_<name> or
+GATE_OUTPUT value, or resolves to one literal path (names bound exactly once in the file are followed), else it is
+refused. r_parse_problem() runs R's own parser (Rscript, parse(file =)) on an R file (F4). fs::path_abs and the other
+one-argument wrappers resolve only with exactly one positional argument (F2: start =)."""
+from __future__ import annotations
 import ast
 import os
 import re
@@ -191,52 +196,6 @@ def _py_gate_env(n):
     elif isinstance(n, ast.Call) and _dotted(n.func) in ("os.environ.get", "os.getenv") and n.args:
         key = n.args[0]
     return isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value.startswith("GATE_")
-
-
-def _py_ok(n):
-    """True when an expression is a resolved path part: a literal path, a run path from the gate, or a path built
-    only from such parts."""
-    if _py_eval(n) is not None or _py_gate_env(n):
-        return True
-    if isinstance(n, ast.Call) and not n.keywords:
-        name = _dotted(n.func)
-        if name in _PY_JOIN or name in _PY_PATH or (name in _PY_IDENT and len(n.args) == 1):
-            return bool(n.args) and all(_py_ok(a) for a in n.args)
-        if isinstance(n.func, ast.Attribute) and n.func.attr == "joinpath":
-            return _py_ok(n.func.value) and all(_py_ok(a) for a in n.args)
-    if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Div, ast.Add)):
-        return _py_ok(n.left) and _py_ok(n.right)
-    return False
-
-
-def _py_pathy_str(n):
-    return isinstance(n, ast.Constant) and isinstance(n.value, str) and bool(PATHY.search(n.value))
-
-
-def _py_unresolved(tree, text_):
-    out = []
-    for n in ast.walk(tree):
-        build = False
-        if isinstance(n, ast.Call):
-            name = _dotted(n.func)
-            if name in _PY_JOIN or name in _PY_PATH:
-                build = True
-            elif isinstance(n.func, ast.Attribute) and n.func.attr == "joinpath":
-                build = True
-            elif isinstance(n.func, ast.Attribute) and n.func.attr == "format" and _py_pathy_str(n.func.value):
-                build = True
-        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div) and _py_is_path(n.left):
-            build = True
-        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
-            build = any(_py_pathy_str(x) for x in ast.walk(n) if isinstance(x, ast.Constant))
-        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod) and _py_pathy_str(n.left):
-            build = True
-        elif isinstance(n, ast.JoinedStr) and any(isinstance(v, ast.FormattedValue) for v in n.values):
-            build = any(_py_pathy_str(v) for v in n.values)
-        if build and not _py_ok(n):
-            seg = (ast.get_source_segment(text_, n) or type(n).__name__).replace("\n", " ")
-            out.append(f"line {getattr(n, 'lineno', '?')}: {seg[:100]}")
-    return out
 
 
 # --------------------------------------------------------------------------------------------------------------- R
@@ -403,7 +362,11 @@ def _r_eval(n):
                 else:
                     return None
             return sep.join(parts) if parts else None
-        if name in _R_IDENT and args:
+        # rc17 (review recheck v16, M6 F2): one positional argument only (fs::path_abs('x', start = base) is not 'x');
+        # normalizePath may add mustWork / winslash
+        if name in _R_IDENT and args and args[0][0] is None and (
+                len(args) == 1 or (name.endswith("normalizePath") and all(an in ("mustWork", "winslash")
+                                                                          for an, _a in args[1:]))):
             return _r_eval(args[0][1])
     return None
 
@@ -437,27 +400,6 @@ def _r_walk(n, ctx, out):
             _r_walk(c, inner, out)
 
 
-_R_PATH_BUILD = {"file.path", "base::file.path", "here", "here::here", "fs::path", "normalizePath",
-                 "base::normalizePath", "path.expand", "base::path.expand", "fs::path_abs"}
-_R_STR_BUILD = {"paste", "base::paste", "paste0", "base::paste0", "sprintf", "base::sprintf", "glue", "glue::glue",
-                "str_c", "stringr::str_c", "str_glue", "stringr::str_glue"}
-
-
-def _r_gate_env(n):
-    return ("call" in n and n["call"] in ("Sys.getenv", "base::Sys.getenv") and n["args"]
-            and "str" in n["args"][0][1] and n["args"][0][1]["str"].startswith("GATE_"))
-
-
-def _r_ok(n):
-    if _r_eval(n) is not None or _r_gate_env(n):
-        return True
-    if "expr" in n and len(n["expr"]) == 1:
-        return _r_ok(n["expr"][0])
-    if "call" in n and n["call"] in _R_PATH_BUILD | {"paste", "base::paste", "paste0", "base::paste0"}:
-        return bool(n["args"]) and all(an in (None, "fsep", "sep") and _r_ok(a) for an, a in n["args"])
-    return False
-
-
 def _r_show(n):
     if "str" in n:
         return repr(n["str"])
@@ -468,19 +410,6 @@ def _r_show(n):
     if "expr" in n:
         return " ".join(_r_show(c) for c in n["expr"][:4])
     return str(n.get("tok", ("", "?"))[1])
-
-
-def _r_unresolved(n, out):
-    if "call" in n:
-        build = n["call"] in _R_PATH_BUILD or (
-            n["call"] in _R_STR_BUILD and any("str" in a and PATHY.search(a["str"]) for _an, a in n["args"]))
-        if build and not _r_ok(n):
-            out.append(_r_show(n)[:100])
-        for _an, a in n["args"]:
-            _r_unresolved(a, out)
-    elif "expr" in n:
-        for c in n["expr"]:
-            _r_unresolved(c, out)
 
 
 def _r_strip_rmd(text_):
@@ -506,29 +435,6 @@ def _r_paths(text_, rmd=False):
     return out
 
 
-def unresolved_paths(filename, text_):
-    """rc16 (review recheck v15, M6 N4): descriptions of the path-building expressions in a .py, .R or .Rmd file that
-    do not resolve to a literal path ([] if none; None if the file cannot be parsed)."""
-    ext = os.path.splitext(filename)[1].lower()
-    if ext == ".py":
-        try:
-            tree = ast.parse(text_)
-        except SyntaxError:
-            return None
-        return _py_unresolved(tree, text_)
-    if ext in (".r", ".rmd"):
-        src = _r_strip_rmd(text_) if ext == ".rmd" else text_
-        try:
-            nodes = _RParse(_r_tokens(src)).block(None)
-        except (IndexError, RecursionError, RSyntax):
-            return None
-        out = []
-        for n in nodes:
-            _r_unresolved(n, out)
-        return out
-    return []
-
-
 def literal_paths(filename, text_):
     """[(path, "read"|"write")] for a .py, .R or .Rmd file; None if the file cannot be parsed (the caller refuses)."""
     ext = os.path.splitext(filename)[1].lower()
@@ -537,3 +443,493 @@ def literal_paths(filename, text_):
     if ext in (".r", ".rmd"):
         return _r_paths(text_, rmd=ext == ".rmd")
     return []
+
+
+# ----------------------------------------------------------------------------------------- rc17: read-call allow-list
+# rc17 (review recheck v16, M6 F2/F3/F5): only the path argument of a known read call is judged. A read's path argument
+# is allowed when it is exactly the run's table or output path from the gate (os.environ['GATE_TABLE_<name>'],
+# os.environ['GATE_OUTPUT'], os.environ.get / os.getenv with no default, R Sys.getenv('GATE_TABLE_<name>') with no
+# unset =), or an expression that resolves to one literal path (read_args gives kind "path" and the caller checks that
+# it names a declared run table or a declared settings file). Anything else is kind "bad": another GATE_ variable, a
+# join on a GATE_ variable, a default, start =, a variable that is bound more than once or not to a resolvable value,
+# a function parameter, or any expression the scanner cannot resolve. A variable is followed when the file binds its
+# name exactly once, to a value that resolves (scope-insensitive: the same name bound in two functions is ambiguous and
+# refused). String building that never reaches a read call's path argument is not judged (F5). An unknown call that
+# opens a file is found by tracing, as before.
+GATE_RUN_KEY = re.compile(r"^(GATE_TABLE_[A-Za-z0-9_]+|GATE_OUTPUT)$")
+
+# Python read calls: dotted name (or method name for a receiver call) -> positional index of the path, keyword names
+PY_READ_CALLS = {
+    "open": (0, ("file",)), "io.open": (0, ("file",)), "builtins.open": (0, ("file",)), "codecs.open": (0, ("filename",)),
+    "gzip.open": (0, ("filename",)), "bz2.open": (0, ("filename",)), "lzma.open": (0, ("filename",)),
+    "tarfile.open": (0, ("name",)), "zipfile.ZipFile": (0, ("file",)), "shelve.open": (0, ("filename",)),
+    "sqlite3.connect": (0, ("database",)), "shutil.copy": (0, ("src",)), "shutil.copy2": (0, ("src",)),
+    "shutil.copyfile": (0, ("src",)), "linecache.getline": (0, ("filename",)), "fileinput.input": (0, ("files",)),
+    "np.load": (0, ("file",)), "numpy.load": (0, ("file",)), "np.loadtxt": (0, ("fname",)),
+    "numpy.loadtxt": (0, ("fname",)), "np.genfromtxt": (0, ("fname",)), "numpy.genfromtxt": (0, ("fname",)),
+    "np.fromfile": (0, ("file",)), "numpy.fromfile": (0, ("file",)), "Image.open": (0, ("fp",)),
+    "PIL.Image.open": (0, ("fp",)), "h5py.File": (0, ("name",)), "os.open": (0, ("path",)),
+    # code loads by path: the path must resolve to a literal code file (hashed as code, or declared in producer.helpers)
+    "runpy.run_path": (0, ("path_name",)), "importlib.util.spec_from_file_location": (1, ("location",)),
+    "importlib.machinery.SourceFileLoader": (1, ("path",)), "SourceFileLoader": (1, ("path",)),
+    "spec_from_file_location": (1, ("location",)),
+}
+_PY_READ_MODULES = ("pd", "pandas", "pl", "polars", "pyarrow.parquet", "pq", "pyarrow.csv", "pv", "pyarrow.feather",
+                    "pandas.io.parsers", "pyarrow.json")
+_PY_READ_PREFIX = ("read_", "scan_")
+_PY_READ_KW = ("filepath_or_buffer", "path", "io", "source", "path_or_buf", "file", "fname", "filename")
+_PY_PATH_METHODS = {"read_text", "read_bytes"}
+_PY_HANDLES = {"io.StringIO", "io.BytesIO", "StringIO", "BytesIO", "sys.stdin", "sys.stdin.buffer"}
+
+
+def _py_bindings(tree):
+    """name -> list of binding nodes (an Assign / AnnAssign / NamedExpr value, or None for any other binding)."""
+    b = {}
+    add = lambda nm, v: b.setdefault(nm, []).append(v)
+
+    def targets(t, v):
+        if isinstance(t, ast.Name):
+            add(t.id, v)
+        elif isinstance(t, (ast.Tuple, ast.List)):
+            for e in t.elts:
+                targets(e, None)
+        elif isinstance(t, ast.Starred):
+            targets(t.value, None)
+
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Assign):
+            for t in n.targets:
+                targets(t, n.value if len(n.targets) == 1 else None)
+        elif isinstance(n, ast.AnnAssign):
+            targets(n.target, n.value)
+        elif isinstance(n, ast.AugAssign):
+            targets(n.target, None)
+        elif isinstance(n, ast.NamedExpr):
+            targets(n.target, n.value)
+        elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+            targets(n.target, None)
+        elif isinstance(n, ast.withitem) and n.optional_vars is not None:
+            targets(n.optional_vars, ("with", n.context_expr))
+        elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            a = n.args
+            for x in a.posonlyargs + a.args + a.kwonlyargs + [y for y in (a.vararg, a.kwarg) if y]:
+                add(x.arg, None)
+            if not isinstance(n, ast.Lambda):
+                add(n.name, None)
+        elif isinstance(n, ast.ClassDef):
+            add(n.name, None)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            for al in n.names:
+                add((al.asname or al.name).split(".")[0], None)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            add(n.name, None)
+        elif isinstance(n, (ast.Global, ast.Nonlocal)):
+            for nm in n.names:
+                add(nm, None)
+    return b
+
+
+def _py_gate_key(n):
+    """(key, has_default) for os.environ['K'] / os.environ.get('K'[, d]) / os.getenv('K'[, d]); else None."""
+    if isinstance(n, ast.Subscript) and _dotted(n.value) == "os.environ":
+        k = n.slice
+        if isinstance(k, ast.Constant) and isinstance(k.value, str):
+            return k.value, False
+        return "?", False
+    if isinstance(n, ast.Call) and _dotted(n.func) in ("os.environ.get", "os.getenv", "environ.get", "getenv") and n.args:
+        k = n.args[0]
+        key = k.value if isinstance(k, ast.Constant) and isinstance(k.value, str) else "?"
+        return key, len(n.args) > 1 or bool(n.keywords)
+    return None
+
+
+def _py_aliases(tree):
+    """rc17: imported names -> their full dotted names (import pandas as pd: pd -> pandas; from pandas import read_csv
+    as rc: rc -> pandas.read_csv)."""
+    out = {}
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Import):
+            for al in n.names:
+                if al.asname:
+                    out[al.asname] = al.name
+        elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+            for al in n.names:
+                out[al.asname or al.name] = f"{n.module}.{al.name}"
+    return out
+
+
+def _canon(name, aliases):
+    if not aliases or not name:
+        return name
+    head, dot, rest = name.partition(".")
+    return aliases[head] + dot + rest if head in aliases else name
+
+
+def _py_read_target(n, aliases=None, binds=None):
+    """the path argument node of a known Python read call (and whether its mode makes it a write); None otherwise.
+    rc17: an imported alias is read as its full name; Path.open() on a name bound once to a Path is a read."""
+    if not isinstance(n, ast.Call):
+        return None
+    raw = _dotted(n.func)
+    canon = _canon(raw, aliases)
+    name = canon if canon in PY_READ_CALLS else raw
+    kw = {k.arg: k.value for k in n.keywords if k.arg}
+    if isinstance(n.func, ast.Attribute) and n.func.attr in _PY_PATH_METHODS:
+        return n.func.value
+    recv_path = isinstance(n.func, ast.Attribute) and (_py_is_path(n.func.value) or (
+        binds is not None and isinstance(n.func.value, ast.Name) and len(binds.get(n.func.value.id, [])) == 1
+        and isinstance(binds[n.func.value.id][0], ast.AST) and _py_is_path(binds[n.func.value.id][0])))
+    if isinstance(n.func, ast.Attribute) and n.func.attr == "open" and recv_path:
+        m = n.args[0] if n.args else kw.get("mode")
+        if isinstance(m, ast.Constant) and _write_mode(m.value):
+            return None
+        return n.func.value
+    spec = PY_READ_CALLS.get(name)
+    if spec is None:
+        for cand in (raw, canon):
+            mod, _d, attr = cand.rpartition(".")
+            if attr.startswith(_PY_READ_PREFIX) and mod in _PY_READ_MODULES:
+                spec = (0, _PY_READ_KW)
+                break
+    if spec is None:
+        return None
+    if name in ("open", "io.open", "builtins.open", "codecs.open", "gzip.open", "bz2.open", "lzma.open", "os.open"):
+        m = n.args[1] if len(n.args) > 1 else kw.get("mode", kw.get("flags"))
+        if isinstance(m, ast.Constant) and isinstance(m.value, str) and _write_mode(m.value):
+            return None
+    if name == "tarfile.open" or name == "zipfile.ZipFile" or name == "shelve.open":
+        m = n.args[1] if len(n.args) > 1 else kw.get("mode", kw.get("flag"))
+        if isinstance(m, ast.Constant) and isinstance(m.value, str) and m.value[:1] in ("w", "a", "x", "n"):
+            return None
+    tgt = next((kw[k] for k in spec[1] if k in kw), None)
+    if tgt is None and len(n.args) > spec[0]:
+        tgt = n.args[spec[0]]
+    return tgt
+
+
+def _py_judge(n, binds, depth=0):
+    """("gate", key) | ("path", value) | ("skip", why) | ("bad", why) for a read call's path argument."""
+    if depth > 12:
+        return "bad", "it is bound through too many names"
+    if isinstance(n, ast.Starred):
+        return "bad", "it is unpacked from a list"
+    g = _py_gate_key(n)
+    if g is not None:
+        key, dflt = g
+        if dflt:
+            return "bad", f"{key} is read with a default (the gate gives no such fallback)"
+        if not GATE_RUN_KEY.match(key):
+            return "bad", f"{key} is not a run table or output path (only GATE_TABLE_<name> and GATE_OUTPUT are)"
+        return "gate", key
+    v = _py_eval(n)
+    if v is None and not isinstance(n, ast.Name):
+        v = _py_eval(_py_subst(n, binds))           # names bound once to a literal path part, inside a join
+    if v is not None:
+        return "path", v
+    if isinstance(n, ast.Name):
+        bl = binds.get(n.id, [])
+        if len(bl) != 1:
+            return "bad", (f"{n.id} is bound {len(bl)} times" if bl else f"{n.id} has no literal source in this file")
+        v = bl[0]
+        if isinstance(v, tuple) and v[0] == "with":
+            r = _py_judge(v[1], binds, depth + 1)
+            return ("skip", "a file handle") if r[0] == "skip" else r
+        if v is None:
+            return "bad", f"{n.id} is a parameter, loop variable or other binding with no literal source"
+        return _py_judge(v, binds, depth + 1)
+    if isinstance(n, ast.Call):
+        name = _dotted(n.func)
+        if name in _PY_HANDLES or _py_read_target(n) is not None:
+            return "skip", "a file handle opened by another read call (judged there)"
+        if name in ("open", "io.open", "builtins.open", "codecs.open"):
+            return "skip", "a handle opened for writing"
+        # identity wrappers around one argument: str(), os.fspath(), Path(), abspath / normpath / realpath / expanduser
+        if (name in _PY_IDENT or name in _PY_PATH) and len(n.args) == 1 and not n.keywords:
+            return _py_judge(n.args[0], binds, depth + 1)
+        if isinstance(n.func, ast.Attribute) and n.func.attr in ("resolve", "absolute", "expanduser") and not n.args:
+            return _py_judge(n.func.value, binds, depth + 1)
+    if _dotted(n) in _PY_HANDLES:
+        return "skip", "standard input"
+    for x in ast.walk(_py_subst(n, binds)):
+        g = _py_gate_key(x)
+        if g is not None:
+            return "bad", f"it joins or changes the gate's {g[0]} (only the exact GATE_TABLE_<name> / GATE_OUTPUT value is a run path)"
+    return "bad", "it is not a literal path and not the run's table or output path"
+
+
+def _py_subst(n, binds, depth=0):
+    """a copy of the expression with every name that the file binds exactly once, to an assigned value, replaced by
+    that value (to any depth up to 12); other names are left as they are (and so do not evaluate)."""
+    import copy
+
+    class _S(ast.NodeTransformer):
+        def visit_Name(self, x):
+            bl = binds.get(x.id, [])
+            if depth < 12 and len(bl) == 1 and isinstance(bl[0], ast.AST):
+                return _py_subst(copy.deepcopy(bl[0]), binds, depth + 1)
+            return x
+    return _S().visit(copy.deepcopy(n))
+
+
+def _py_read_args(text_):
+    try:
+        tree = ast.parse(text_)
+    except SyntaxError:
+        return None
+    binds = _py_bindings(tree)
+    aliases = _py_aliases(tree)
+    out = []
+    for n in ast.walk(tree):
+        tgt = _py_read_target(n, aliases, binds)
+        if tgt is None:
+            continue
+        kind, val = _py_judge(tgt, binds)
+        seg = (ast.get_source_segment(text_, n) or _dotted(n.func)).replace("\n", " ")
+        out.append({"line": getattr(n, "lineno", "?"), "show": seg[:100], "kind": kind, "value": val})
+    return out
+
+
+# R read calls: name (without a package prefix) -> positional index of the path, argument names
+R_READ_CALLS = {
+    "read.csv": (0, ("file",)), "read.csv2": (0, ("file",)), "read.table": (0, ("file",)), "read.delim": (0, ("file",)),
+    "read.delim2": (0, ("file",)), "read.fwf": (0, ("file",)), "readLines": (0, ("con",)), "readRDS": (0, ("file",)),
+    "load": (0, ("file",)), "scan": (0, ("file",)), "readChar": (0, ("con",)), "readBin": (0, ("con",)),
+    "file": (0, ("description",)), "gzfile": (0, ("description",)), "bzfile": (0, ("description",)),
+    "xzfile": (0, ("description",)), "file.copy": (0, ("from",)), "read.dcf": (0, ("file",)),
+    "read_csv": (0, ("file",)), "read_csv2": (0, ("file",)), "read_tsv": (0, ("file",)), "read_delim": (0, ("file",)),
+    "read_lines": (0, ("file",)), "read_file": (0, ("file",)), "read_rds": (0, ("file",)), "read_table": (0, ("file",)),
+    "read_fwf": (0, ("file",)), "read_lines_raw": (0, ("file",)), "vroom": (0, ("file",)),
+    "fread": (0, ("input", "file")), "fromJSON": (0, ("txt",)), "read_json": (0, ("path",)),
+    "read_yaml": (0, ("file",)), "yaml.load_file": (0, ("input",)), "read_excel": (0, ("path",)),
+    "read_xlsx": (0, ("path",)), "read_xls": (0, ("path",)), "read.xlsx": (0, ("xlsxFile", "file")),
+    "read_parquet": (0, ("file",)), "read_feather": (0, ("file",)), "read_csv_arrow": (0, ("file",)),
+    "read_dta": (0, ("file",)), "read_sav": (0, ("file",)), "read_sas": (0, ("data_file",)), "read_ipc_file": (0, ("file",)),
+    # code loads by path: the path must resolve to a literal code file (hashed as code, or declared in producer.helpers)
+    "source": (0, ("file",)), "sys.source": (0, ("file",)),
+}
+_R_HANDLES = {"textConnection", "stdin", "rawConnection"}
+
+
+def _r_base(name):
+    return name.split("::")[-1].split(":::")[-1]
+
+
+def _r_read_target(n):
+    if "call" not in n:
+        return None
+    spec = R_READ_CALLS.get(_r_base(n["call"]))
+    if spec is None:
+        return None
+    named = {an: a for an, a in n["args"] if an}
+    pos = [a for an, a in n["args"] if an is None]
+    if _r_base(n["call"]) in ("file", "gzfile", "bzfile", "xzfile"):
+        mode = named.get("open", pos[1] if len(pos) > 1 else None)
+        if mode is not None and "str" in mode and _write_mode(mode["str"]):
+            return None
+        if not n["args"]:
+            return None                                        # file() with no description: an anonymous temp file
+    tgt = next((named[k] for k in spec[1] if k in named), None)
+    if tgt is None and len(pos) > spec[0]:
+        tgt = pos[spec[0]]
+    if tgt is not None and _r_base(n["call"]) == "fromJSON" and "str" in tgt and tgt["str"].lstrip()[:1] in "{[":
+        return None                                            # fromJSON('{"a": 1}') parses JSON text, not a file
+    if tgt is not None and _r_base(n["call"]) == "fromJSON" and (_r_gate_key(tgt) or ("", 0))[0] == "GATE_TABLES":
+        return None                                            # the run's table map is JSON text, not a file
+    return tgt
+
+
+_R_ASSIGN = ("<-", "=", "<<-")
+
+
+def _r_bindings(nodes):
+    """name -> list of value nodes (None for a binding with no single resolvable value)."""
+    b = {}
+    add = lambda nm, v: b.setdefault(nm, []).append(v)
+
+    def scan(seq):
+        for i, x in enumerate(seq):
+            if "name" in x and i + 1 < len(seq) and seq[i + 1].get("tok") in [("op", o) for o in _R_ASSIGN]:
+                v = seq[i + 2] if i + 2 < len(seq) else None
+                nxt = seq[i + 3] if i + 3 < len(seq) else None
+                if v is not None and nxt is not None and "tok" in nxt and nxt["tok"][1] not in (";",):
+                    v = None                                   # a compound value (p <- a + b)
+                add(x["name"], v)
+            if x.get("tok") in (("op", "->"), ("op", "->>")) and i + 1 < len(seq) and "name" in seq[i + 1]:
+                add(seq[i + 1]["name"], None)
+            if "name" in x and x["name"] == "for" and i + 1 < len(seq) and "expr" in seq[i + 1]:
+                inner = seq[i + 1]["expr"]
+                if inner and "name" in inner[0]:
+                    add(inner[0]["name"], None)
+            if "call" in x:
+                if _r_base(x["call"]) == "function":
+                    for an, a in x["args"]:
+                        add(an if an else a.get("name", "?"), None)
+                if _r_base(x["call"]) in ("assign", "delayedAssign", "makeActiveBinding") and x["args"] \
+                        and "str" in x["args"][0][1]:
+                    add(x["args"][0][1]["str"], None)
+                for _an, a in x["args"]:
+                    scan([a] if "expr" not in a else a["expr"])
+                    if "call" in a and "expr" in a:
+                        pass
+            elif "expr" in x:
+                scan(x["expr"])
+
+    scan(nodes)
+    return b
+
+
+def _r_gate_key(n):
+    if "call" in n and _r_base(n["call"]) == "Sys.getenv":
+        if not n["args"]:
+            return "?", False
+        an, a = n["args"][0]
+        key = a["str"] if "str" in a and an in (None, "x") else "?"
+        return key, len(n["args"]) > 1
+    return None
+
+
+def _r_judge(n, binds, depth=0):
+    if depth > 12:
+        return "bad", "it is bound through too many names"
+    if "expr" in n and len(n["expr"]) == 1:
+        return _r_judge(n["expr"][0], binds, depth + 1)
+    g = _r_gate_key(n)
+    if g is not None:
+        key, dflt = g
+        if dflt:
+            return "bad", f"{key} is read with unset = or other arguments (the gate gives no such fallback)"
+        if not GATE_RUN_KEY.match(key):
+            return "bad", f"{key} is not a run table or output path (only GATE_TABLE_<name> and GATE_OUTPUT are)"
+        return "gate", key
+    v = _r_eval(n)
+    if v is None and "name" not in n:
+        v = _r_eval(_r_subst(n, binds))             # names bound once to a literal path part, inside a join
+    if v is not None:
+        return "path", v
+    if "name" in n:
+        bl = binds.get(n["name"], [])
+        if len(bl) != 1:
+            return "bad", (f"{n['name']} is bound {len(bl)} times" if bl else
+                           f"{n['name']} has no literal source in this file")
+        if bl[0] is None:
+            return "bad", f"{n['name']} is a parameter, loop variable or compound value with no literal source"
+        return _r_judge(bl[0], binds, depth + 1)
+    if "call" in n:
+        base = _r_base(n["call"])
+        if base in _R_HANDLES or _r_read_target(n) is not None:
+            return "skip", "a connection opened by another call (judged there)"
+        if base in ("file", "gzfile", "bzfile", "xzfile", "url"):
+            return "skip", "a connection opened for writing"
+        if base in ("normalizePath", "path.expand", "path_abs", "path_norm", "path_real") and len(n["args"]) == 1 \
+                and n["args"][0][0] is None:
+            return _r_judge(n["args"][0][1], binds, depth + 1)
+        if base == "normalizePath" and n["args"] and n["args"][0][0] is None \
+                and all(an in ("mustWork", "winslash") for an, _a in n["args"][1:]):
+            return _r_judge(n["args"][0][1], binds, depth + 1)
+
+    def has_gate(x):
+        if _r_gate_key(x) is not None:
+            return True
+        return any(has_gate(a) for _an, a in x.get("args", [])) or any(has_gate(c) for c in x.get("expr", []))
+    if has_gate(_r_subst(n, binds)):
+        return "bad", "it joins or changes a GATE_ variable (only the exact GATE_TABLE_<name> / GATE_OUTPUT value is a run path)"
+    return "bad", "it is not a literal path and not the run's table or output path"
+
+
+def _r_subst(n, binds, depth=0):
+    """the R node with every name bound exactly once, to a single value, replaced by that value (up to depth 12)."""
+    if "name" in n:
+        bl = binds.get(n["name"], [])
+        if depth < 12 and len(bl) == 1 and bl[0] is not None:
+            return _r_subst(bl[0], binds, depth + 1)
+        return n
+    if "call" in n:
+        return {"call": n["call"], "args": [(an, _r_subst(a, binds, depth)) for an, a in n["args"]]}
+    if "expr" in n:
+        return {"expr": [_r_subst(c, binds, depth) for c in n["expr"]]}
+    return n
+
+
+def _r_read_args(text_, rmd=False):
+    if rmd:
+        text_ = _r_strip_rmd(text_)
+    try:
+        nodes = _RParse(_r_tokens(text_)).block(None)
+    except (IndexError, RecursionError, RSyntax):
+        return None
+    binds = _r_bindings(nodes)
+    out = []
+
+    def walk(n):
+        tgt = _r_read_target(n)
+        if tgt is not None:
+            kind, val = _r_judge(tgt, binds)
+            out.append({"line": "?", "show": _r_show(n)[:100], "kind": kind, "value": val})
+        for _an, a in n.get("args", []):
+            walk(a)
+        for c in n.get("expr", []):
+            walk(c)
+    for n in nodes:
+        walk(n)
+    return out
+
+
+def read_args(filename, text_):
+    """rc17: [{"line", "show", "kind", "value"}] for every known read call in a .py, .R or .Rmd file: kind "gate"
+    (value: the GATE_TABLE_<name> / GATE_OUTPUT key), "path" (value: the literal path it resolves to; the caller checks
+    it names a declared run table or settings file), "skip" (a handle opened by another read call, judged there) or
+    "bad" (value: why it is refused). None if the file cannot be parsed."""
+    ext = os.path.splitext(filename)[1].lower()
+    if ext == ".py":
+        return _py_read_args(text_)
+    if ext in (".r", ".rmd"):
+        return _r_read_args(text_, rmd=ext == ".rmd")
+    return []
+
+
+def r_parse_problem(filename, text_, rscript=None, timeout=60):
+    """rc17 (review recheck v16, M6 F4): R's own parser (Rscript parse(file =)) on a .R file, or the R chunks of an .Rmd
+    file: None when it parses, else the parser's message. Without Rscript the file cannot be checked: a message."""
+    import shutil
+    import subprocess
+    import tempfile
+    rs = rscript or os.environ.get("GATE_RSCRIPT") or shutil.which("Rscript")
+    if not rs:
+        return "Rscript is not available to parse it"
+    src = _r_strip_rmd(text_) if filename.lower().endswith(".rmd") else text_
+    import hashlib
+    key = (rs, hashlib.sha256(src.encode("utf-8", "replace")).hexdigest())
+    if key in _R_PARSE_CACHE:
+        return _R_PARSE_CACHE[key]
+    res = _r_parse_run(rs, filename, src, timeout)
+    if res is None or not res.startswith("Rscript could not run"):
+        _R_PARSE_CACHE[key] = res
+    return res
+
+
+_R_PARSE_CACHE = {}
+
+
+def _r_parse_run(rs, filename, src, timeout):
+    import subprocess
+    import tempfile
+    fd, tmp = tempfile.mkstemp(suffix=".R", prefix="gate-rparse-")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(src)
+        try:
+            r = subprocess.run([rs, "--vanilla", "-e",
+                                "e <- tryCatch({invisible(parse(file = commandArgs(TRUE)[1], keep.source = FALSE)); ''},"
+                                " error = function(e) conditionMessage(e)); cat(e); quit(status = if (nzchar(e)) 3 else 0)",
+                                tmp], capture_output=True, text=True, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return f"Rscript could not run ({type(e).__name__})"
+        if r.returncode == 0:
+            return None
+        msg = (r.stdout or r.stderr or "").strip().replace(tmp, os.path.basename(filename)).replace("\n", " ")
+        return msg[:200] or f"Rscript exited with status {r.returncode}"
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
