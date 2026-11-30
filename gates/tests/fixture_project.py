@@ -200,7 +200,10 @@ def add_stage2(root, pin_base):
 
 def add_feasibility(root, feas="yes", extra_q=None):
     q = {"question_id": "question-1", "feasibility": feas, "reason": "All needed tables exist with keys",
-         "structure": [{"table": "orders", "column": "id", "type": "integer", "primary_key": True}],
+         "structure": [{"table": "orders", "column": "id", "type": "integer", "primary_key": True},
+                       {"table": "orders", "column": "customer_id", "type": "text"},
+                       {"table": "orders", "column": "amount", "type": "real"},
+                       {"table": "customers", "column": "id", "type": "text", "primary_key": True}],
          "quality": [{"table": "orders", "column": "amount", "null_rate": 0.0}]}
     if extra_q:
         q.update(extra_q)
@@ -261,7 +264,10 @@ def add_stage3(root, sql_overrides=None, design_extra=None):
                   {"id": "DC1", "choice": "count active customers only", "basis": {"kind": "framing", "quote": "Active customers"},
                    "interpretation_sensitive": False},
                   {"id": "DC2", "choice": "sum order amount per customer and expand only strictly above the threshold",
-                   "basis": {"kind": "framing", "quote": "Order amount per customer"}, "interpretation_sensitive": True, "fixture": "F1"}],
+                   "basis": {"kind": "framing", "quote": "Order amount per customer"}, "interpretation_sensitive": True, "fixture": "F1",
+                   "fixture_row": {"customer_id": "c3"}, "action_column": "decision",
+                   "interpretations": [{"reading": "strictly above TH1 (c3 totals exactly 10)", "action": "hold", "chosen": True},
+                                       {"reading": "at or above TH1", "action": "expand"}]}],
               "review_subjects": ["artifacts/stage3_grok_design.json", "artifacts/stage3_locked_design.json"]}
     design.update(design_extra or {})
     wj(root, "artifacts/stage3_grok_design.json", design)
@@ -282,20 +288,30 @@ def owner_2f_decision(root, decision="proceed", words="Proceed with the partly c
     return {"decision": decision, "approval_text": quote or words, "approval_timestamp": ts, "capture": cap}
 
 
-def add_check_contract(root, gates, extra=None):
-    """Synthetic check contract (FIX_PLAN_v01 item 4): every rule names its producer, columns, consumer, stage, scope."""
+SQL_COLUMNS = {"completeness": ["problem"], "keys": ["id", "n"], "joins": ["id"], "counts": ["t"]}
+STOP_SQL = "SELECT id, amount FROM orders WHERE amount < 0"
+
+
+def add_check_contract(root, gates, extra=None, negatives=None):
+    """Synthetic check contract (FIX_PLAN_v01 item 4): every rule names its producer, columns, consumer, stage, scope.
+    rc2 M6: the declared columns are the ones each producer really returns; the stop has a machine condition; every
+    negative is a fixture that holds the case or a verifiable not_applicable."""
     checks = [{"id": f"C_{g['id']}", "rule": f"{g['check']} check on the frozen snapshot", "producer": {"path": g["sql"]["path"]},
-               "columns": ["violations"], "consumer": "G3S", "stage": "3", "scope": "snapshot",
+               "columns": SQL_COLUMNS.get(g["id"], ["violations"]), "consumer": "G3S", "stage": "3", "scope": "snapshot",
                "failing_example": "one violating row makes the gate FAIL", "kind": "check"} for g in gates]
-    checks.append({"id": "STOP_negative_amount", "rule": "stop when any amount is negative", "producer": {"path": gates[0]["sql"]["path"]},
-                   "columns": ["violations"], "consumer": "Stage 4 implementation", "stage": "4", "scope": "snapshot",
-                   "failing_example": "an order with amount -1 stops the run", "kind": "stop"})
+    stop = wt(root, "sql/stops/negative_amount.sql", STOP_SQL + "\n")
+    checks.append({"id": "STOP_negative_amount", "rule": "stop when any amount is negative", "producer": {"path": stop["path"]},
+                   "columns": ["id", "amount"], "consumer": "Stage 4 implementation", "stage": "4", "scope": "snapshot",
+                   "failing_example": "an order with amount -1 stops the run", "kind": "stop",
+                   "when": {"column": "amount", "op": "<", "value": 0}})
     checks += list(extra or [])
-    negatives = [{"category": "null_empty_spaces_names", "not_applicable": "the synthetic schema has no name column"},
-                 {"category": "case_edge_space_near_miss", "not_applicable": "customer ids are generated codes, no free text"},
-                 {"category": "lost_or_duplicated_rows", "fixture": "F1"},
-                 {"category": "class_counts", "fixture": "F1"},
-                 {"category": "stop_rule_scope", "fixture": "F1"}]
+    na = {"reason": "the synthetic schema has no name or free-text column", "absent_columns": ["customer_name"]}
+    negatives = negatives if negatives is not None else [
+        {"category": "null_empty_spaces_names", "not_applicable": na},
+        {"category": "case_edge_space_near_miss", "not_applicable": na},
+        {"category": "lost_or_duplicated_rows", "fixture": "F1"},
+        {"category": "class_counts", "fixture": "F1"},
+        {"category": "stop_rule_scope", "fixture": "F1"}]
     return wj(root, "artifacts/stage3/check_contract.json", {"checks": checks, "negatives": negatives})
 
 

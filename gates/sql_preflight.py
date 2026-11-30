@@ -65,6 +65,28 @@ def check(sql, tables):
     return probs
 
 
+def output_columns(sql, tables):
+    """(names, problem): the result column names of a query, from the engine itself on the synthetic empty schema
+    (names only, no data). Used by the check contract to verify that a SQL producer produces the columns it claims
+    (rc2 review M6)."""
+    probs = check(sql, tables)
+    if probs:
+        return None, "; ".join(probs)
+    con = sqlite3.connect(":memory:")
+    try:
+        for t, cols in tables.items():
+            if cols:
+                con.execute(f"CREATE TABLE {_q(t)} ({', '.join(_q(c) for c in cols)})")
+        con.execute("PRAGMA query_only = ON")
+        con.set_authorizer(S._authorizer)
+        cur = con.execute(sql)
+        return [d[0] for d in cur.description or []], None
+    except sqlite3.Error as e:
+        return None, f"engine: {e}"
+    finally:
+        con.close()
+
+
 def main(argv=None):
     a = list(sys.argv[1:] if argv is None else argv)
     schema = None

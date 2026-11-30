@@ -160,12 +160,19 @@ class Package(unittest.TestCase):
         _edit(r, DESIGN, lambda d: d["fixtures"][0].update(expected_outcome="complete"))
         stop = {"id": "STOP_overbroad", "rule": "stop on any duplicated customer", "producer": {"path": "fixtures/F1_input.csv"},
                 "columns": ["customer_id"], "consumer": "Stage 4 implementation", "stage": "4", "scope": "both",
-                "failing_example": "two rows for one customer stop the run", "kind": "stop", "hits_fixtures": ["F1"]}
+                "failing_example": "two rows for one customer stop the run", "kind": "stop", "hits_fixtures": ["F1"],
+                "when": {"column": "customer_id", "op": "==", "value": "c1"}}
         _edit(r, CONTRACT, lambda c: c["checks"].append(stop))
         c = self.check(r, OVERBROAD)
         self.assertEqual(c["result"], "FAIL")
         self.assertIn("STOP_overbroad", c["detail"])
+        # rc2 review M6 (stricter): declaring no hits no longer hides the reach; the reach is computed on the fixture inputs
         _edit(r, CONTRACT, lambda c: c["checks"][-1].update(hits_fixtures=[]))
+        c = self.check(r, OVERBROAD)
+        self.assertEqual(c["result"], "FAIL")
+        self.assertIn("computed reach ['F1']", c["detail"])
+        # a stop bounded to the snapshot does not reach the fixtures
+        _edit(r, CONTRACT, lambda c: c["checks"][-1].update(scope="snapshot"))
         self.assertEqual(self.check(r, OVERBROAD)["result"], "PASS")
 
 

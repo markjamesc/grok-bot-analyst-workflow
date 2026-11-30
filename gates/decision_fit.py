@@ -4,7 +4,9 @@ Stage 3 (in G3 and the readiness checks, due at first candidate):
   artifacts/stage3_grok_design.json design_choices: [{id, choice, basis, interpretation_sensitive, fixture?}]
     basis {kind: "framing", quote}                       a quote found in the locked framing (artifacts/stage2_framing.json)
        or {kind: "owner_ruling", capture {path, sha256}, quote}   an owner capture (captures/stage<N>_chat or _owner) holding the quote
-    interpretation_sensitive true -> fixture names a declared fixture where plausible interpretations give different actions.
+    interpretation_sensitive true -> fixture names a declared fixture where plausible interpretations give different actions;
+    rc2 review M6: shown by content (fixture_row, action_column, interpretations [{reading, action, chosen?}]): the
+    worked answer row holds the chosen action and another reading's action differs.
   A consequential choice with no link FAILs readiness.
 
 Stage 4 (in G4c and the Stage 4 readiness checks, due at final review; so a failure blocks the Stage 4 technical lock):
@@ -81,12 +83,47 @@ def stage3_checks(g, d):
             linked = False
         if not linked:
             unlinked.append(x.get("id"))
-        if x.get("interpretation_sensitive") is True and x.get("fixture") not in fids:
-            nofx.append(x.get("id"))
+        if x.get("interpretation_sensitive") is True:
+            prob = _interpretation_problem(root, x, d) if x.get("fixture") in fids else "no declared fixture"
+            if prob:
+                nofx.append(f"{x.get('id')}: {prob}")
     g.add("Decision fit: every design choice links to the locked framing or a captured owner ruling", ok and not unlinked,
           f"no link found for: {unlinked}" if unlinked else "every choice quotes the locked framing or a captured owner ruling")
     g.add("Decision fit: interpretation-sensitive choices name a fixture where the actions differ", ok and not nofx,
-          f"no declared fixture for: {nofx}" if nofx else "ok")
+          f"not shown on a fixture: {nofx}" if nofx else "each sensitive choice's fixture row gives different actions under "
+                                                            "its readings and the worked answer holds the chosen one")
+
+
+def _interpretation_problem(root, x, d):
+    """rc2 review M6: an interpretation-sensitive choice shows, on its fixture, that the readings give different actions.
+    x: {fixture, fixture_row {key: value}, action_column, interpretations [{reading, action, chosen?}] (two or more,
+    exactly one chosen)}. The fixture's worked answer row must hold the chosen reading's action, and at least one other
+    reading's action must differ from it."""
+    fx = [f for f in d.get("fixtures", []) if isinstance(f, dict) and f.get("id") == x.get("fixture")]
+    its = x.get("interpretations")
+    row, col = x.get("fixture_row"), x.get("action_column")
+    if not (isinstance(its, list) and len(its) >= 2 and all(isinstance(i, dict) and text(i.get("reading")) and text(i.get("action"))
+                                                          for i in its)):
+        return "interpretations [{reading, action, chosen?}] (two or more) missing"
+    chosen = [i for i in its if i.get("chosen") is True]
+    if len(chosen) != 1:
+        return "exactly one interpretation must be chosen"
+    if not (isinstance(row, dict) and row and text(col)):
+        return "fixture_row {key: value} and action_column missing"
+    if not any(i["action"] != chosen[0]["action"] for i in its):
+        return "the readings give the same action on this fixture (not interpretation-sensitive here)"
+    wa = _table(root, fx[0].get("worked_answer")) if fx else None
+    if wa is None:
+        return "fixture worked answer not readable"
+    header, rows = wa
+    if col not in header or any(k not in header for k in row):
+        return f"column(s) not in the worked answer: {[c for c in [col, *row] if c not in header]}"
+    hit = [r for r in rows if all((r.get(k) or "").strip() == str(v).strip() for k, v in row.items())]
+    if len(hit) != 1:
+        return f"fixture_row matches {len(hit)} worked-answer rows (needs exactly one)"
+    if (hit[0].get(col) or "").strip() != chosen[0]["action"].strip():
+        return "the worked answer does not hold the chosen reading's action"
+    return None
 
 
 def _table(root, ref):

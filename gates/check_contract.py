@@ -3,18 +3,32 @@
 artifacts/stage3/check_contract.json
   {"checks": [{"id", "rule", "producer": {"path"} , "columns": [..], "consumer", "stage",
                "scope": "snapshot" | "fixtures" | "both", "failing_example", "kind": "check" | "stop",
-               "hits_fixtures": [fixture ids the stop fires on] (stop only)}],
-   "negatives": [{"category", "fixture"} | {"category", "not_applicable"}]}
-Each check names its rule, producer, columns, consumer, stage, dataset scope and a failing example. A producer that does
-not exist FAILs (the E7 lesson: a count with no producer). A stop rule whose scope reaches the fixtures and fires on a
-fixture the design expects to complete is overbroad and FAILs (the C17 lesson); an unstated scope FAILs.
-Required fixture-only negatives (item 7): NULL/empty/spaces-only names; case and edge-space near-misses; lost or
-duplicated rows; class counts; stop-rule scope.
+               "when": {"column", "op", "value"} (stop only), "hits_fixtures": [ids] (stop reaching fixtures)}],
+   "negatives": [{"category", "fixture"} | {"category", "not_applicable": {"reason", "absent_columns": [..]}}]}
+Each check names its rule, producer, columns, consumer, stage, dataset scope and a failing example.
+
+rc2 review M6: what is checked is what is done, not what is declared.
+  * Producers really produce the check: a SQL producer's result columns (from the engine, on the names-only Stage 2F
+    schema) must include every declared column; any other producer must contain every declared column name. Every
+    G3S source gate in artifacts/stage3/source_gates/manifest.json must be covered by a check whose producer is that
+    gate's SQL (an omitted check is no longer invisible: the E7 lesson).
+  * Overbroad stops come from the actual fixture reach: every stop states a machine condition `when`; for a stop whose
+    scope reaches the fixtures the condition is evaluated on every fixture input; the declared hits_fixtures must equal
+    the computed reach, and the reach must not include a fixture expected to complete (one with a worked answer whose
+    expected_outcome is not "stop"): the C17 lesson.
+  * Fixture negatives are verified by content (the named fixture really holds that case), and "not applicable" needs a
+    valid reason: {reason, absent_columns} where the columns are absent from every fixture input and the Stage 2F
+    structure, and (for the name categories) no name-like column exists at all. lost_or_duplicated_rows is never
+    "not applicable"; stop_rule_scope is "not applicable" only when the contract has no stop rule.
 """
 from __future__ import annotations
 
+import csv
+import io
 import os
+import re
 
+from gates import sql_preflight as SP
 from gates.common import PLACEHOLDER_RE, load_json_strict, safe_rel, text
 
 CONTRACT = "artifacts/stage3/check_contract.json"
@@ -27,6 +41,158 @@ def _t(x):
     return text(x) and not PLACEHOLDER_RE.search(x)
 
 
+OPS = ("<", "<=", ">", ">=", "==", "!=", "is_empty")
+MANIFEST = "artifacts/stage3/source_gates/manifest.json"
+
+
+def _csv(root, ref):
+    """(header, rows) of a fixture CSV ref, or None."""
+    p = ref.get("path") if isinstance(ref, dict) else None
+    full = safe_rel(root, p) if text(p) else None
+    if full is None or not os.path.isfile(full):
+        return None
+    with open(full, encoding="utf-8", newline="") as fh:
+        rd = csv.DictReader(io.StringIO(fh.read()))
+        rows = list(rd)
+        return list(rd.fieldnames or []), rows
+
+
+def _num(v):
+    try:
+        return float(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _match(cell, op, value):
+    if op == "is_empty":
+        return cell is None or str(cell).strip() == ""
+    a, b = _num(cell), _num(value)
+    if a is not None and b is not None:
+        x, y = a, b
+    else:
+        x, y = (cell or "").strip(), str(value).strip()
+        if op not in ("==", "!="):
+            return False
+    return {"<": x < y, "<=": x <= y, ">": x > y, ">=": x >= y, "==": x == y, "!=": x != y}[op]
+
+
+def stop_reach(root, x, fx):
+    """(reach, problem): the fixture ids where the stop's condition holds on at least one input row."""
+    w = x.get("when")
+    if not (isinstance(w, dict) and _t(w.get("column")) and w.get("op") in OPS and ("value" in w or w.get("op") == "is_empty")):
+        return None, "no machine condition when {column, op, value}"
+    reach = []
+    for fid, f in sorted(fx.items()):
+        tb = _csv(root, f.get("input"))
+        if tb is None:
+            return None, f"fixture {fid} input not readable"
+        header, rows = tb
+        if w["column"] not in header:
+            return None, f"column {w['column']!r} not in fixture {fid} input"
+        if any(_match(r.get(w["column"]), w["op"], w.get("value")) for r in rows):
+            reach.append(fid)
+    return reach, None
+
+
+def _expected_complete(f):
+    return isinstance(f.get("worked_answer"), dict) and f.get("expected_outcome") != "stop"
+
+
+def _structure_columns(root):
+    fz, err = load_json_strict(os.path.join(root, SP.FEASIBILITY))
+    cols = set()
+    for q in (fz or {}).get("questions", []) if isinstance(fz, dict) else []:
+        for it in (q.get("structure") or []) if isinstance(q, dict) else []:
+            if isinstance(it, dict) and isinstance(it.get("column"), str):
+                cols.add(it["column"])
+    return cols
+
+
+def _all_columns(root, fx):
+    cols = set(_structure_columns(root))
+    for f in fx.values():
+        for k in ("input", "worked_answer"):
+            tb = _csv(root, f.get(k))
+            if tb:
+                cols |= set(tb[0])
+    return cols
+
+
+def _producer_problem(root, x, tables):
+    prod = x.get("producer")
+    p = prod.get("path") if isinstance(prod, dict) else None
+    full = safe_rel(root, p) if text(p) else None
+    if full is None or not os.path.isfile(full) or os.path.getsize(full) == 0:
+        return f"missing producer {p!r}", None
+    cols = [c for c in x.get("columns") or [] if isinstance(c, str)]
+    with open(full, encoding="utf-8", errors="replace") as fh:
+        body = fh.read()
+    if p.endswith(".sql"):
+        names, prob = SP.output_columns(body, tables)
+        if prob:
+            return f"{p}: result columns cannot be read ({prob})", p
+        gone = [c for c in cols if c not in names]
+        return (f"{p} does not produce {gone} (result columns {names})" if gone else None), p
+    gone = [c for c in cols if not re.search(r"(?<![A-Za-z0-9_])" + re.escape(c) + r"(?![A-Za-z0-9_])", body)]
+    return (f"{p} never names {gone}" if gone else None), p
+
+
+NAME_LIKE = re.compile(r"name", re.I)
+
+
+def _negative_by_content(root, cat, f, stops):
+    """True when the named fixture really holds the negative case (rc2 review M6)."""
+    tb = _csv(root, f.get("input"))
+    if tb is None:
+        return False
+    header, rows = tb
+    if cat == "null_empty_spaces_names":
+        return any(NAME_LIKE.search(h) and any((r.get(h) or "").strip() == "" for r in rows) for h in header)
+    if cat == "case_edge_space_near_miss":
+        for h in header:
+            vals = {(r.get(h) or "") for r in rows}
+            norm = {}
+            for v in vals:
+                norm.setdefault(v.strip().casefold(), set()).add(v)
+            if any(len(s) > 1 for s in norm.values()):
+                return True
+        return False
+    if cat == "lost_or_duplicated_rows":
+        keys = [k for k in f.get("keys") or [] if isinstance(k, str)]
+        if not keys or any(k not in header for k in keys):
+            return False
+        seen = [tuple(r.get(k) for k in keys) for r in rows]
+        return len(seen) != len(set(seen))
+    if cat == "class_counts":
+        wa = _csv(root, f.get("worked_answer"))
+        keys = set(f.get("keys") or [])
+        return bool(wa) and any(len({(r.get(h) or "") for r in wa[1]}) >= 2 and
+                                len({(r.get(h) or "") for r in wa[1]}) < len(wa[1]) for h in wa[0] if h not in keys)
+    if cat == "stop_rule_scope":
+        return bool(stops) and all((s.get("when") or {}).get("column") in header for s in stops)
+    return False
+
+
+def _na_problem(root, cat, na, fx, stops):
+    if cat == "lost_or_duplicated_rows":
+        return "lost or duplicated rows can always arise; a fixture is required"
+    if cat == "stop_rule_scope":
+        return None if not stops and isinstance(na, (dict, str)) else "the contract has stop rules; a fixture is required"
+    if not (isinstance(na, dict) and _t(na.get("reason")) and isinstance(na.get("absent_columns"), list)
+            and na["absent_columns"] and all(_t(c) for c in na["absent_columns"])):
+        return "not_applicable must be {reason, absent_columns [..]}"
+    present = _all_columns(root, fx)
+    there = [c for c in na["absent_columns"] if c in present]
+    if there:
+        return f"declared absent but present: {there}"
+    if cat in ("null_empty_spaces_names", "case_edge_space_near_miss"):
+        named = sorted(c for c in present if NAME_LIKE.search(c))
+        if named:
+            return f"name-like column(s) exist: {named}"
+    return None
+
+
 def contract_checks(g, d):
     root = g.root
     c = g.load(CONTRACT, "Check contract")
@@ -34,7 +200,14 @@ def contract_checks(g, d):
         return
     checks = c.get("checks") if isinstance(c.get("checks"), list) else []
     fx = {f.get("id"): f for f in d.get("fixtures", []) if isinstance(f, dict)} if isinstance(d.get("fixtures"), list) else {}
+    for f in fx.values():
+        for k in ("input", "worked_answer"):
+            if isinstance(f.get(k), dict) and text(f[k].get("path")) and safe_rel(root, f[k]["path"]):
+                g.use(f[k]["path"])
+    tables = SP.schema_from_feasibility(root)
+    g.use(SP.FEASIBILITY)
     incomplete, noprod, scope_bad, overbroad = [], [], [], []
+    produced = set()
     for x in checks:
         x = x if isinstance(x, dict) else {}
         cid = x.get("id")
@@ -42,37 +215,64 @@ def contract_checks(g, d):
         if miss or not all(_t(x.get(k)) for k in ("id", "rule", "consumer", "stage", "failing_example")) \
                 or not (isinstance(x.get("columns"), list) and all(_t(v) for v in x["columns"])) or x.get("kind") not in ("check", "stop"):
             incomplete.append(f"{cid}: {miss or 'malformed'}")
-        prod = x.get("producer")
-        p = prod.get("path") if isinstance(prod, dict) else None
-        full = safe_rel(root, p) if text(p) else None
-        if full is None or not os.path.isfile(full) or os.path.getsize(full) == 0:
-            noprod.append(f"{cid}: {p!r}")
-        else:
+        prob, p = _producer_problem(root, x, tables)
+        if prob:
+            noprod.append(f"{cid}: {prob}")
+        if p:
             g.use(p)
+            produced.add(p)
         if x.get("scope") not in SCOPES:
             scope_bad.append(f"{cid}: scope {x.get('scope')!r}")
-        if x.get("kind") == "stop" and x.get("scope") in ("fixtures", "both"):
-            hits = x.get("hits_fixtures")
-            if not isinstance(hits, list):
-                overbroad.append(f"{cid}: fixture scope without hits_fixtures")
-            else:
-                bad = [h for h in hits if (fx.get(h) or {}).get("expected_outcome") == "complete" or h not in fx]
+        if x.get("kind") == "stop":
+            reach, rprob = stop_reach(root, x, fx)
+            if rprob:
+                overbroad.append(f"{cid}: {rprob}")
+            elif x.get("scope") in ("fixtures", "both"):
+                hits = x.get("hits_fixtures")
+                bad = [h for h in reach if _expected_complete(fx[h])]
+                if not isinstance(hits, list) or sorted(hits) != sorted(reach):
+                    overbroad.append(f"{cid}: hits_fixtures {hits!r} differs from the computed reach {reach}")
                 if bad:
-                    overbroad.append(f"{cid}: fires on {bad} (expected to complete or not a declared fixture)")
+                    overbroad.append(f"{cid}: fires on {bad} (expected to complete)")
+    man, merr = load_json_strict(os.path.join(root, MANIFEST))
+    uncovered = []
+    if isinstance(man, dict) and isinstance(man.get("gates"), list):
+        g.use(MANIFEST)
+        for gt in man["gates"]:
+            sp = ((gt or {}).get("sql") or {}).get("path") if isinstance(gt, dict) else None
+            if sp not in produced:
+                uncovered.append((gt or {}).get("id") if isinstance(gt, dict) else gt)
     g.add("Check contract: every check states rule, producer, columns, consumer, stage, scope and a failing example",
           bool(checks) and not incomplete, f"{len(checks)} checks" + (f"; incomplete: {incomplete[:5]}" if incomplete else ""))
-    g.add("Check contract: every producer exists", bool(checks) and not noprod, f"missing producer: {noprod[:5]}" if noprod else "ok")
+    g.add("Check contract: every producer exists", bool(checks) and not noprod and not uncovered,
+          "; ".join(filter(None, [f"producer problems: {noprod[:5]}" if noprod else "",
+                                  f"source gates with no contract check: {uncovered}" if uncovered else ""]))
+          or "every producer exists, produces its declared columns, and every source gate is covered")
     g.add("Check contract: every scope stated", bool(checks) and not scope_bad, f"{scope_bad[:5]}" if scope_bad else f"scopes in {SCOPES}")
-    g.add("Check contract: no stop rule reaches a fixture expected to complete", not overbroad,
-          f"overbroad stop: {overbroad[:5]}" if overbroad else "ok")
-    # FIX_PLAN_v01 item 7: fixture-only negatives, one per required category (a declared fixture, or a stated reason why the
-    # category cannot arise).
+    g.add("Check contract: no stop rule reaches a fixture expected to complete", bool(checks) and not overbroad,
+          f"overbroad stop: {overbroad[:5]}" if overbroad else "stop reach computed on the fixture inputs")
+    # FIX_PLAN_v01 item 7: fixture-only negatives, one per required category, verified by content (rc2 review M6).
+    stops = [x for x in checks if isinstance(x, dict) and x.get("kind") == "stop"]
     neg = c.get("negatives") if isinstance(c.get("negatives"), list) else []
-    covered = {}
+    covered, why = {}, []
     for n in neg:
         n = n if isinstance(n, dict) else {}
-        if n.get("category") in NEGATIVES and ((n.get("fixture") in fx) or _t(n.get("not_applicable"))):
-            covered[n["category"]] = True
+        cat = n.get("category")
+        if cat not in NEGATIVES:
+            continue
+        if "fixture" in n:
+            f = fx.get(n.get("fixture"))
+            if f is not None and _negative_by_content(root, cat, f, stops):
+                covered[cat] = True
+            else:
+                why.append(f"{cat}: fixture {n.get('fixture')!r} does not hold the case")
+        elif "not_applicable" in n:
+            prob = _na_problem(root, cat, n.get("not_applicable"), fx, stops)
+            if prob is None:
+                covered[cat] = True
+            else:
+                why.append(f"{cat}: {prob}")
     miss = [k for k in NEGATIVES if k not in covered]
     g.add("Check contract: fixture-only negatives cover every required category", not miss,
-          f"missing (a declared fixture or not_applicable reason): {miss}" if miss else f"categories {list(NEGATIVES)}")
+          (f"missing (a fixture holding the case, or a valid not_applicable): {miss}" + (f"; {why[:5]}" if why else ""))
+          if miss else f"categories {list(NEGATIVES)} verified")
