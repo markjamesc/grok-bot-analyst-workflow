@@ -103,13 +103,13 @@ class ProducerFindings(_Typed):
     def test_n4_r_named_argument_in_file_path(self):                                      # rc15-fail
         p = self.r_(UNTAKEN_R % "T <- as.numeric(readLines(file.path('shared', leaf = 'limits.txt')))",
                     [("shared/limits.txt", "0\n")])
-        self.assertIn("builds a file path the gate cannot resolve", p)
-        self.assertIn("string literals only", p)
+        self.assertIn("reads a file through a path the gate does not allow", p)      # rc17: read-call allow-list
+        self.assertIn("a literal path to a declared run table", p)
 
     def test_n4_r_collapse(self):                                                         # rc15-fail
         p = self.r_(UNTAKEN_R % "T <- as.numeric(readLines(paste0('shared/', 'limits.txt', collapse = '')))",
                     [("shared/limits.txt", "0\n")])
-        self.assertIn("builds a file path the gate cannot resolve", p)
+        self.assertIn("reads a file through a path the gate does not allow", p)      # rc17: read-call allow-list
 
     def test_n4_control_literal_parts_are_resolved(self):
         p = self.r_(UNTAKEN_R % "T <- as.numeric(readLines(file.path('shared', 'limits.txt')))",

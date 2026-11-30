@@ -44,7 +44,9 @@ class DeclarationValueCheckRemoved(unittest.TestCase):
     def test_v11_r1_quantity_declared_text_is_a_documented_mis_declaration(self):
         t = {"o": T(["id", "amount"], [["a", "5"], ["b", "20"]])}
         self.assertEqual(F.run_typed("SELECT id FROM o WHERE amount = '5.0'", t, (), ["o.amount"]), (["id"], []))
-        self.assertEqual(F.run_typed("SELECT id FROM o WHERE amount = '5.0'", t, ["o.amount"]), (["id"], [["a"]]))
+        # rc17 (review recheck v16, SQL F1): a quoted literal against a number column is refused (same-type rule)
+        self.assertIn("text is compared", F.run_typed("SELECT id FROM o WHERE amount = '5.0'", t, ["o.amount"])[1])
+        self.assertEqual(F.run_typed("SELECT id FROM o WHERE amount = 5.0", t, ["o.amount"]), (["id"], [["a"]]))
 
     def test_text_declarations_need_no_particular_values(self):
         t = {"o": T(["id", "amount", "batch"], [["a", "5", "5.0"], ["b", "20", "x"]])}
@@ -74,7 +76,12 @@ class TreeSeesThroughWrappers(unittest.TestCase):
         header, prob = SP.run_on_fixture(q, self.O)
         self.assertIsNone(header, q)
         self.assertIn("o.amount", prob, q)
-        self.assertIsNotNone(F.run_typed(q, self.O, ["o.amount"])[0], q)
+        # rc17 (review recheck v16, SQL F1): declared numeric, the quoted '9' is text against a number: refused by the
+        # same-type rule (+amount < '9' really compares by storage class); amount < 9 is the repair
+        h, p = F.run_typed(q, self.O, ["o.amount"])
+        self.assertIsNone(h, q)
+        self.assertIn("text is compared", p, q)
+        self.assertIsNotNone(F.run_typed(q.replace("'9'", "9"), self.O, ["o.amount"])[0], q)
 
     def test_v11_n1_reproduction_bracketed_column(self):                                # rc11-fail
         self.refused_probe("SELECT id FROM o WHERE (amount) < '9'")

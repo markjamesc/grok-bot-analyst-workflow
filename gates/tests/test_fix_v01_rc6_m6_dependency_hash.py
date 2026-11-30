@@ -115,10 +115,13 @@ class RSource(_Base):
         self.assertIsNone(CC.producer_closure(self.r, self.PROD)[2])
         self.assertIn("advisory", self.warnings())
         self.assertIn(HELPER_R, F.traced(self.r, self.PROD, {"orders": self.t_rows})["reads"])
-        # rc16 (review recheck v15, M6 N4): a path built from a variable is refused, with the literal-path repair
-        p = self.check(self.recorded()) or ""
-        self.assertIn("builds a file path the gate cannot resolve (file.path(d, 'helpers.R'))", p)
-        self.assertIn("string literals only", p)
+        # rc16 (review recheck v15, M6 N4): a path built from a variable was refused. rc17 (review recheck v16, M6 F2):
+        # source() is on the read-call list and d is bound once, to a literal, so the path resolves to the hashed helper
+        self.assertIsNone(self.check(self.recorded()))
+        # bound twice (or to a value with no literal source), it is refused
+        F.wt(self.r, self.PROD, "d <- 'analysis/checks'\nif (FALSE) d <- 'x'\n" +
+             PBODY_R.replace("source('analysis/checks/helpers.R')", "source(file.path(d, 'helpers.R'))"))
+        self.assertIn("reads a file through a path the gate does not allow", self.check(self.recorded()) or "")
 
     def test_parse_text_of_read_code_is_traced(self):
         F.wt(self.r, self.PROD, "eval(parse(text = readLines('analysis/checks/helpers.R')))\n" + R_IN +

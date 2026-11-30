@@ -94,7 +94,10 @@ class TextFunctions(unittest.TestCase):
         # rc13 (review recheck v12, SQL): text against text is text ordering ("1.5" < "1.50"); a quantity declared text is a
         # documented mis-declaration (v12 A2); declared numeric, the comparison is numeric
         self.assertEqual(F.run_typed("SELECT COUNT(*) AS n FROM o WHERE amount >= '1.50'", t, (), ["o.amount"]), (["n"], [[0]]))
-        self.assertEqual(F.run_typed("SELECT COUNT(*) AS n FROM o WHERE amount >= '1.50'", t, ["o.amount"]), (["n"], [[1]]))
+        # rc17 (review recheck v16, SQL F1): declared numeric, the quoted literal is text against a number and is refused
+        # by the same-type rule; the number written as a number compares numerically
+        self.assertIn("text is compared", F.run_typed("SELECT COUNT(*) AS n FROM o WHERE amount >= '1.50'", t, ["o.amount"])[1])
+        self.assertEqual(F.run_typed("SELECT COUNT(*) AS n FROM o WHERE amount >= 1.50", t, ["o.amount"]), (["n"], [[1]]))
 
     def test_text_functions_in_strings_comments_or_on_text_columns_do_not_refuse(self):
         t = {"o": T(["id", "name"], [["a", "Ann"], ["b", "Bo"]])}

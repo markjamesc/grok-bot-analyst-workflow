@@ -43,7 +43,10 @@ class MissingDeclarations(unittest.TestCase):
             h, p = SP.run_on_fixture(q, ORD)
             self.assertIsNone(h, q)
             self.assertIn("without a declared type", p)
-            self.assertEqual(SP.run_on_fixture(q, ORD, ["o.amount"], ["o.id"]), (["id"], [["a"]]), q)
+            # rc17 (review recheck v16, SQL F1): declared, the quoted '5.0' against the number column is refused (same-type
+            # rule); written as a number it matches
+            self.assertIn("text is compared", SP.run_on_fixture(q, ORD, ["o.amount"], ["o.id"])[1], q)
+            self.assertEqual(SP.run_on_fixture(q.replace("'5.0'", "5.0"), ORD, ["o.amount"], ["o.id"]), (["id"], [["a"]]), q)
 
     def test_row_value_in_is_resolved_column_by_column(self):                           # rc12-fail
         h, p = SP.run_on_fixture("SELECT id FROM o WHERE (id, nope) IN (VALUES('a', 5))", ORD, ["o.amount"], ["o.id"])
@@ -55,7 +58,9 @@ class MissingDeclarations(unittest.TestCase):
 
     def test_declared_quantity_compares_numerically(self):
         q = "SELECT id FROM o WHERE amount = '5.0'"
-        self.assertEqual(SP.run_on_fixture(q, ORD, ["o.amount"], ["o.id"]), (["id"], [["a"]]))
+        # rc17 (review recheck v16, SQL F1): a quoted literal against a number column is refused (same-type rule)
+        self.assertIn("text is compared", SP.run_on_fixture(q, ORD, ["o.amount"], ["o.id"])[1])
+        self.assertEqual(SP.run_on_fixture(q.replace("'5.0'", "5.0"), ORD, ["o.amount"], ["o.id"]), (["id"], [["a"]]))
 
 
 class CodesAsText(unittest.TestCase):

@@ -119,7 +119,7 @@ class LiteralPathsTheTraceNeverSaw(_Base):
     def test_v11_r2_reproduction_untaken_branch_literal_is_refused(self):               # rc11-fail
         F.wt(self.r, PY, self.BRANCH + PY_IO)
         p = self.check(PY) or ""
-        self.assertIn("never read", p)
+        self.assertIn("is not declared", p)               # rc17: hashed is not declared (message reworded)
         self.assertIn("shared/limits.json", p)
 
     def test_declared_untaken_branch_file_is_hashed(self):

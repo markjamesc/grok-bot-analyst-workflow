@@ -16,8 +16,18 @@ import unittest
 from gates import path_literals as _PL
 from gates.path_literals import literal_paths
 
-# rc15 has no unresolved_paths (it finds nothing there), so this file also runs on rc15 with only rc15-fail tests failing
-unresolved_paths = getattr(_PL, "unresolved_paths", lambda filename, text_: [])
+# rc15 has no unresolved_paths (it finds nothing there), so this file also runs on rc15 with only rc15-fail tests failing.
+# rc17 (review recheck v16, M6 F5): unresolved_paths is removed; the forms are judged where they are a read call's path
+# (read_args), and string building that reaches no read call is not judged
+_read_args = getattr(_PL, "read_args", None)
+
+
+def unresolved_paths(filename, text_):
+    """rc17 stand-in: the read-path refusals read_args gives (the rc16 function where read_args does not exist)."""
+    if _read_args is None:
+        return getattr(_PL, "unresolved_paths", lambda f, t: [])(filename, text_)
+    r = _read_args(filename, text_)
+    return None if r is None else [x["show"] for x in r if x["kind"] == "bad"]
 from gates.tests import fixture_project as F
 from gates.tests.test_fix_v01_rc11_m6_traced import PY, PY_IO, R_IO, RP
 from gates.tests.test_fix_v01_rc13_m6_types_literals import _Typed
@@ -63,17 +73,16 @@ UNRESOLVED_R = {
     "normalizePath variable": "X <- readLines(normalizePath(p))",
     "unknown function in file.path": "X <- readLines(file.path('shared', pick()))",
 }
+# rc17 (review recheck v16, M6 F2): a GATE_ROOT join is no longer a resolved path (only the exact GATE_TABLE_<name> /
+# GATE_OUTPUT value is); those two entries moved to the rc17 refusal sweeps
 RESOLVED_PY = {
     "literal join": "os.path.join('shared', 'limits.txt')",
-    "gate root join": "os.path.join(os.environ['GATE_ROOT'], 'x.txt')",
-    "gate getenv": "Path(os.getenv('GATE_ROOT'), 'x.txt')",
     "message f-string": "f'{n} rows / {m} total'",
     "message plus": "'Total: ' + str(n)",
 }
 RESOLVED_R = {
     "literal file.path": "file.path('shared', 'limits.txt')",
     "fsep": "file.path('shared', 'limits.txt', fsep = '/')",
-    "gate env": "file.path(Sys.getenv('GATE_ROOT'), 'x.txt')",
     "message paste0": "paste0('Total: ', n)",
     "message sprintf": "sprintf('%d rows', n)",
 }
@@ -161,12 +170,12 @@ class UnresolvedPaths(_Base):
         self.assertEqual({n: l for n, l in RESOLVED_R.items() if unresolved_paths("a.R", "X <- " + l + "\n")}, {})
 
     def test_gate_refuses_unresolved_paths_on_any_branch(self):                           # rc15-fail
+        # rc17 (review recheck v16, M6 F2): refused as a read path the gate does not allow (read-call allow-list)
         p = self.py(UNRESOLVED_PY["join with a variable"].replace("BASE", "os.environ.get('HOME', '')"))
-        self.assertIn("builds a file path the gate cannot resolve", p)
-        self.assertIn("one literal path per file", p)
+        self.assertIn("reads a file through a path the gate does not allow", p)
         self.assertIn("GATE_TABLE_<name>", p)
         p = self.r_(UNRESOLVED_R["sprintf"].replace("name", "'limits.txt'"))
-        self.assertIn("builds a file path the gate cannot resolve (sprintf('shared/%s', 'limits.txt'))", p)
+        self.assertIn("reads a file through a path the gate does not allow (readLines(sprintf('shared/%s', 'limits.txt'))", p)
 
 
 class UndeclaredFiles(_Base):

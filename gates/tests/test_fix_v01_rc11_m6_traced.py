@@ -200,8 +200,16 @@ class Writes(_Base):
         self.assertIsNone(self.check(PY))
 
     def test_system_and_temporary_reads_are_ignored(self):  # rc10-fail
+        # rc17 (review recheck v16, M6 F2): the read-call allow-list judges open()'s path on any branch: a system file is
+        # not a declared settings file, and f.name has no literal source, so both are refused statically now
         F.wt(self.r, PY, "import tempfile\nT = 0\nopen('/etc/hostname').read() if __import__('os').path.exists('/etc/hostname') else None\n"
                          "f = tempfile.NamedTemporaryFile('w+', delete=False); f.write('1'); f.close(); open(f.name).read()\n" + PY_IO)
+        p = self.check(PY) or ""
+        self.assertIn("open(f.name)", p)
+        self.assertIn("(and 1 more)", p)                  # the other: /etc/hostname, not a file of the project
+        # the tracer still ignores system and temporary reads made by a call the allow-list does not know
+        F.wt(self.r, PY, "import tempfile, io\nT = 0\nf = tempfile.NamedTemporaryFile('w+', delete=False); f.write('1'); "
+                         "f.close(); io.FileIO(f.name).read()\n" + PY_IO)
         self.assertIsNone(self.check(PY))
 
 

@@ -60,7 +60,7 @@ class LiteralPathsRecursiveAndAbsolute(_Typed):
     def test_v12_a3_reproduction_absolute_project_path_is_refused(self):                # rc12-fail
         F.wt(self.r, PY, self.HEAD + f"    T = json.load(open({self.r + '/shared/limits.json'!r}))['t']\n" + PY_IO)
         p = self.typed(PY) or ""
-        self.assertIn("never read", p)
+        self.assertIn("is not declared", p)               # rc17: hashed is not declared (message reworded)
         self.assertIn("shared/limits.json", p)
 
     def test_v12_a3_reproduction_untaken_folder_helper_is_scanned(self):                # rc12-fail
@@ -80,9 +80,11 @@ class LiteralPathsRecursiveAndAbsolute(_Typed):
         F.wt(self.r, PY, self.HEAD + "    import rarehelp\n" + PY_IO)
         self.assertIsNone(self.typed(PY, reads=["shared/limits.json"]))
 
-    def test_absolute_path_outside_the_project_is_not_named(self):
+    def test_absolute_path_outside_the_project_is_refused(self):           # rc17: was ..._is_not_named
+        # rc17 (review recheck v16, M6 F2): a read's literal path must name a declared run table or settings file; a
+        # system file outside the project is neither, so open('/etc/hostname') is refused now
         F.wt(self.r, PY, self.HEAD + "    T = len(open('/etc/hostname').read())\n" + PY_IO)
-        self.assertIsNone(self.typed(PY))
+        self.assertIn("not a file of the project", self.typed(PY) or "")
 
 
 if __name__ == "__main__":

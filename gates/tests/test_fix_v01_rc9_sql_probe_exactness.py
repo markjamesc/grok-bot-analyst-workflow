@@ -79,10 +79,13 @@ class StillFailClosed(unittest.TestCase):
     # helper _numeric_literals (the numeric probe was removed in rc13; explicit types, no inference)
 
     def test_declared_numeric_column_compares_quoted_numbers_as_numbers(self):           # rc8-fail
+        # rc17 (review recheck v16, SQL F1): quoted numbers against a number column are refused by the same-type rule;
+        # the numbers written as numbers compare numerically
         for q, want in (("SELECT id FROM o WHERE amount = '5'", [["1"]]),
                         ("SELECT id FROM o WHERE amount BETWEEN '5' AND '20'", [["1"], ["2"]]),
                         ("SELECT id FROM o WHERE amount BETWEEN '1.50' AND '20'", [["1"], ["2"]])):
-            self.assertEqual(F.run_typed(q, self.O, ["o.amount"]), (["id"], want), q)
+            self.assertIn("text is compared", F.run_typed(q, self.O, ["o.amount"])[1], q)
+            self.assertEqual(F.run_typed(q.replace("'", ""), self.O, ["o.amount"]), (["id"], want), q)
 
     def test_text_stays_exact(self):                                                    # rc8-fail (text_columns)
         t = {"a": T(["id"], [["001"], ["1"]]), "b": T(["id", "name"], [["1", "x"]])}
