@@ -15,6 +15,13 @@ still needs a G3S rerun (gates.package).
 Repair matrix: artifacts/stage3/repairs/<batch id>.json
   {"batch": id, "ruling": {path, sha256}, "findings": [{"id", "kind", "class", "changed_files": [paths],
     "evidence": text, "reviewer": role (substantive only)}], "recheck": [{path, sha256}] }
+rc2 review M7: each recheck entry is a recheck RESULT record (not a file hash plus a name), at its current hash:
+  {"batch": id, "reviewer": role, "ruling": {path, sha256} (this batch's ruling), "verdict": "PASS",
+   "checked": [{path, sha256}]}
+  and it is authenticated: an answered packet whose ROLE is that reviewer lists the record in its reply's PRODUCED FILES.
+  The changed files and every dependent must be in a valid record's `checked` at their current hash; each substantive
+  finding's reviewer must have such a record. Changed SQL needs a G3S rerun on its current bytes.
+G3 and the readiness checks run matrix_checks on every artifacts/stage3/repairs/*.json (gates.package.package_checks).
 CLI: python3 -m gates.severity check <root> <matrix rel path>   (exit 0 PASS, 1 FAIL)
 """
 from __future__ import annotations
@@ -71,11 +78,68 @@ def matrix_checks(root, rel):
     add("No review round for script fixes or dispositions", not script_round, f"round asked for: {script_round}" if script_round else "ok")
     changed = sorted({p for f in fs if isinstance(f, dict) for p in (f.get("changed_files") or []) if text(p)})
     need = set(changed) | set(PKG.dependents(root, changed)) if subst else set()
-    got = {r.get("path") for r in m.get("recheck") or [] if isinstance(r, dict) and ref_current(root, r)}
+    got, by_role, bad = set(), set(), []
+    for r in m.get("recheck") or []:
+        prob, rec = recheck_record_problem(root, r, m)
+        if prob:
+            bad.append(prob)
+            continue
+        by_role.add(rec["reviewer"])
+        got |= {c["path"] for c in rec["checked"] if isinstance(c, dict) and ref_current(root, c)}
+    add("Recheck results are authenticated records bound to this batch's ruling", not bad,
+        f"invalid recheck records: {bad[:4]}" if bad else "every recheck entry is a current PASS record produced by an answered packet")
+    norole = sorted({f.get("reviewer") for f in subst} - by_role)
     miss = sorted(need - got)
-    add("Recheck covers every changed file and dependent", not miss,
-        f"{len(need)} files to recheck" + (f"; not rechecked at the current hash: {miss[:6]}" if miss else ""))
+    add("Recheck covers every changed file and dependent", not miss and not norole,
+        f"{len(need)} files to recheck" + (f"; not rechecked at the current hash: {miss[:6]}" if miss else "")
+        + (f"; no recheck result from: {norole}" if norole else ""))
+    sql = [p for p in changed if p.endswith(".sql")]
+    stale, _any = PKG.g3s_rerun_findings(root)
+    rerun = [p for p in sql if p in stale]
+    add("Changed SQL in the batch has a G3S rerun", not rerun, f"G3S must rerun on: {rerun}" if rerun else f"{len(sql)} changed SQL file(s)")
     return out
+
+
+def _role_id(role):
+    return (role or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+
+def recheck_record_problem(root, ref, m):
+    """(problem or None, record). A recheck entry must be a current recheck result record (rc2 review M7)."""
+    from gates import handoff as H
+    from gates.packet import parse_packet, parse_reply
+    if not (isinstance(ref, dict) and text(ref.get("path")) and ref_current(root, ref)):
+        return f"{ref!r}: not a current {{path, sha256}}", None
+    rec, err = load_json_strict(os.path.join(root, ref["path"]))
+    if err or not isinstance(rec, dict):
+        return f"{ref['path']}: {err or 'not an object'}", None
+    if rec.get("batch") != m.get("batch"):
+        return f"{ref['path']}: batch {rec.get('batch')!r} is not {m.get('batch')!r}", None
+    if rec.get("reviewer") not in REVIEWERS:
+        return f"{ref['path']}: reviewer {rec.get('reviewer')!r}", None
+    ru, mr = rec.get("ruling"), m.get("ruling")
+    if not (isinstance(ru, dict) and isinstance(mr, dict) and ru.get("path") == mr.get("path")
+            and str(ru.get("sha256", "")).lower() == str(mr.get("sha256", "")).lower()):
+        return f"{ref['path']}: not bound to this batch's ruling", None
+    if rec.get("verdict") != PASS:
+        return f"{ref['path']}: verdict {rec.get('verdict')!r}", None
+    if not (isinstance(rec.get("checked"), list) and rec["checked"]):
+        return f"{ref['path']}: checked [] empty", None
+    idx, ierr = load_json_strict(os.path.join(root, H.INDEX))
+    for row in (idx.get("packets") or []) if isinstance(idx, dict) else []:
+        if not (isinstance(row, dict) and row.get("status") == "answered" and isinstance(row.get("reply"), dict)
+                and ref_current(root, row["reply"]) and text(row.get("path"))):
+            continue
+        try:
+            with open(os.path.join(root, row["path"]), encoding="utf-8") as fh:
+                pf = parse_packet(fh.read())
+            with open(os.path.join(root, row["reply"]["path"]), encoding="utf-8") as fh:
+                produced = parse_reply(fh.read())[1]
+        except (OSError, UnicodeDecodeError, ValueError, TypeError):
+            continue
+        if ref["path"] in produced and _role_id((pf.get("ROLE") or [""])[0]) == rec["reviewer"]:
+            return None, rec
+    return f"{ref['path']}: no answered {rec['reviewer']} packet produced it", None
 
 
 def main(argv=None):

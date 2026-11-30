@@ -29,6 +29,7 @@ import sys
 from gates.common import FAIL, PASS, load_json_strict, now_utc, ref_of, safe_rel, sha256_file, text, write_json_atomic
 
 MANIFEST = {"3": "artifacts/stage3/package_manifest.json"}
+REPAIRS = "artifacts/stage3/repairs"
 ROOTS3 = ("artifacts/stage3_locked_design.json", "artifacts/stage3_grok_design.json", "artifacts/stage3/source_gates/manifest.json")
 REVIEWS3 = ("artifacts/stage3/reviews/second_designer_compare.json", "artifacts/stage3/reviews/risk_reviewer_red_team.json",
             "artifacts/stage3/reviews/risk_reviewer_source_gates.json")
@@ -247,6 +248,34 @@ def package_checks(g):
     g.add("Changed operative SQL has a G3S rerun", any_sql and not stale,
           ("every operative SQL file is at the bytes the current G3S record checked" if any_sql and not stale else
            f"G3S must rerun on: {stale[:5]}" if stale else "no operative SQL named by the G3S manifest"))
+    # rc2 review M7: the repair matrices are part of G3 and the readiness checks, not a separate CLI only.
+    from gates import severity as SV
+    rdir = os.path.join(root, REPAIRS)
+    mats = sorted(f"{REPAIRS}/{n}" for n in os.listdir(rdir) if n.endswith(".json")) if os.path.isdir(rdir) else []
+    bad = []
+    for rel in mats:
+        g.use(rel)
+        for c in SV.matrix_checks(root, rel):
+            if c["result"] != PASS:
+                bad.append(f"{rel}: {c['check']} ({c['detail'][:160]})")
+    g.add("Repair matrices: every repair batch passes", not bad,
+          f"{len(mats)} batch(es)" + (f"; {bad[:4]}" if bad else ("" if mats else "; no repair batch")))
+    # rc2 review M7 / plan item 4: the stage package manifest is generated (gates.assembly.package) and must equal a
+    # rebuild from the current files.
+    man_rel = MANIFEST["3"]
+    rec, err = load_json_strict(os.path.join(root, man_rel)) if os.path.exists(os.path.join(root, man_rel)) else (None, "missing")
+    if err is None:
+        g.use(man_rel)
+    same = err is None and isinstance(rec, dict) and _comparable(rec) == _comparable(man)
+    g.add("Package manifest generated and current", same,
+          f"{man_rel}: " + ("equals a rebuild from the current files" if same else
+                           (err or "differs from a rebuild (regenerate it with python3 -m gates.assembly package <root>)")))
+
+
+def _comparable(man):
+    return {"stage": man.get("stage"), "current": man.get("current"),
+            "files": [{k: f.get(k) for k in ("path", "sha256", "kind", "logical", "version", "depends_on", "hash_bound")}
+                      for f in man.get("files") or [] if isinstance(f, dict)]}
 
 
 def dependents(root, changed, stage="3"):

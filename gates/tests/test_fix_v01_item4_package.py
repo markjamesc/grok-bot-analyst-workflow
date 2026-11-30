@@ -203,10 +203,13 @@ class Severity(unittest.TestCase):
         r = self.c.copy()
         sql = [p for p in (f["path"] for f in PKG.build_manifest(r)["files"]) if p.startswith("sql/g3s/")][0]
         need = [sql] + PKG.dependents(r, [sql])
+        ruling = F.wt(r, "artifacts/stage3/repairs/ruling_b1.md", "Parent ruling for batch b1\n")
+        # rc2 review M7 (stricter): the recheck is an authenticated recheck RESULT record, not a list of file hashes
+        rc = F.recheck_record(r, "b1", "risk_reviewer", ruling, need)
         rel = self.matrix(r, [{"id": "S1", "kind": "stop_scope", "class": "substantive", "changed_files": [sql],
                                "evidence": "stop rule limited to the snapshot", "reviewer": "risk_reviewer"},
                               {"id": "W1", "kind": "wording", "changed_files": []}],
-                          [F.ref(r, p) for p in need])
+                          [rc])
         out = self.res(r, rel)
         self.assertTrue(all(v == "PASS" for v in out.values()), out)
         self.assertEqual(SV.main(["check", r, rel]), 0)

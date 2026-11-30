@@ -56,6 +56,8 @@ STAGE3_RULES = [
     (re.compile(r"^(?P<gid>G3S|G3K) PASS and current"), "first_candidate", "gate_record"),
     (re.compile(r"^No stale nested references"), "first_candidate", "ops"),
     (re.compile(r"^Decision fit"), "first_candidate", "receipts"),
+    (re.compile(r"^Repair matrices"), "first_candidate", "repairs"),
+    (re.compile(r"^Package manifest"), "prelock", "package_manifest"),
 ]
 STAGE4_RULES = [
     (re.compile(r"^(?P<gid>G4a|G4b|G4c|G4d) PASS and current"), "prelock", "gate_record"),
@@ -89,6 +91,11 @@ def _evidence_exists(root, stage, kind, m):
         return _exists(root, STAGE3_REVIEWS.get(m.group("label"), "")) if m else True
     if kind == "gate_record":
         return _exists(root, f"artifacts/gates/{m.group('gid')}.json") if m else True
+    if kind == "repairs":
+        d = os.path.join(root, "artifacts/stage3/repairs")
+        return os.path.isdir(d) and any(n.endswith(".json") for n in os.listdir(d))
+    if kind == "package_manifest":
+        return _exists(root, "artifacts/stage3/package_manifest.json")
     if kind == "g4c_review":
         return _exists(root, "artifacts/stage4/reviews/risk_reviewer_g4c.json")
     # receipts

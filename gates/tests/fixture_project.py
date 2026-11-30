@@ -346,14 +346,38 @@ STAGE3_PACKET = "CASE-3-01"
 
 
 def bound_packet(root, pid, stage="3", inputs=("artifacts/stage2_framing.json",),
-                 expected="work/risk_reviewer/CASE-3-01_review.json", sid=None, nonce=None):
+                 expected="work/risk_reviewer/CASE-3-01_review.json", sid=None, nonce=None, role="Risk Reviewer"):
     """(packet text, reply text) bound by SEND_ID and END_REPLY (FIX_PLAN_v01 item 3), synthetic."""
     from gates import reply_binding as RB
     sid = sid or f"{pid}-S000001"
     nonce = nonce or "0123456789abcdef0123456789abcdef"
-    body = packet_text(root, pid, stage=stage, inputs=list(inputs), expected=expected, extra=f"SEND_ID: {sid}\n")
+    body = packet_text(root, pid, role=role, stage=stage, inputs=list(inputs), expected=expected, extra=f"SEND_ID: {sid}\n")
     body = body.replace(f"REPLY ENDS WITH: ANSWERED {pid} + list of produced files\n", RB.contract_line(pid, sid, nonce) + "\n")
     return body, reply_text(pid, (expected,)) + f"END_REPLY {sid} {nonce}\n"
+
+
+ROLE_NAMES = {"risk_reviewer": "Risk Reviewer", "second_designer": "Second Designer", "lead_designer": "Lead Designer",
+              "sql_analyst": "SQL Analyst"}
+
+
+def recheck_record(root, batch, reviewer, ruling, checked, pid=None, verdict="PASS", packet=True):
+    """rc2 M7: a recheck RESULT record for a repair batch, produced by an answered, bound packet of that reviewer
+    (packet=False writes the record alone, e.g. to test that an unauthenticated record is refused)."""
+    import hashlib
+    rel = f"artifacts/stage3/repairs/rechecks/{batch}_{reviewer}.json"
+    wj(root, rel, {"batch": batch, "reviewer": reviewer, "ruling": ruling, "verdict": verdict,
+                   "checked": [ref(root, p) for p in checked]})
+    if packet:
+        pid = pid or f"RC-{batch}-{reviewer}".replace("_", "-")
+        nonce = hashlib.sha256(pid.encode()).hexdigest()[:32]
+        body, rep = bound_packet(root, pid, expected=rel, nonce=nonce, role=ROLE_NAMES[reviewer])
+        idx = rj(root, "artifacts/packets/index.json") if os.path.exists(os.path.join(root, "artifacts/packets/index.json")) \
+            else {"packets": [], "forbidden_path_prefixes": ["keys/"]}
+        pr = wt(root, f"packets/grok/{pid}.md", body)
+        idx["packets"].append({"id": pid, "path": pr["path"], "status": "answered", "sha256": pr["sha256"],
+                               "reply": wt(root, f"replies/grok/{pid}_reply.md", rep)})
+        wj(root, "artifacts/packets/index.json", idx)
+    return ref(root, rel)
 
 
 def ensure_g0(root):
@@ -368,8 +392,13 @@ def ensure_g0(root):
 
 def lock_design(root):
     """The Stage 3 lock step: receipt views, the lock precheck, then the technical lock."""
+    from gates import assembly as AS
     from gates import lockprecheck as LP
     render_receipt_views(root, "3")
+    try:
+        AS.package(root, "3")        # rc2 M7: the generated stage package manifest (views through receipt.render)
+    except (FileNotFoundError, PermissionError, ValueError, UnicodeDecodeError):
+        pass
     LP.record(root, LP.run(root))
     return _technical_lock(root, "3")
 
