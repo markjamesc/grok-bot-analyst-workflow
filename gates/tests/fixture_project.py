@@ -408,6 +408,7 @@ def recheck_record(root, batch, reviewer, ruling, checked, pid=None, verdict="PA
         pid = pid or f"RC-{batch}-{reviewer}".replace("_", "-")
         nonce = hashlib.sha256(pid.encode()).hexdigest()[:32]
         body, rep = bound_packet(root, pid, expected=rel, nonce=nonce, role=ROLE_NAMES[reviewer])
+        rep = rep.replace(f"- {rel}\n", f"- {rel} sha256:{ref(root, rel)['sha256']}\n", 1)   # rc3 M7: bound by hash
         idx = rj(root, "artifacts/packets/index.json") if os.path.exists(os.path.join(root, "artifacts/packets/index.json")) \
             else {"packets": [], "forbidden_path_prefixes": ["keys/"]}
         pr = wt(root, f"packets/grok/{pid}.md", body)

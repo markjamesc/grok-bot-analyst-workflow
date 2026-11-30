@@ -54,7 +54,7 @@ STATUSES = ("draft", "sent", "captured", "answered")
 FIELD_RE = re.compile(r"^(" + "|".join(re.escape(f) for f in sorted(FIELDS + OPTIONAL, key=len, reverse=True)) + r"):[ \t]*(.*)$")
 INPUT_RE = re.compile(r"^\s*-\s+(?P<path>\S+)\s+sha256=(?P<sha>[0-9A-Fa-f]{64})\s+bytes=(?P<bytes>[0-9]+)"
                       r"(?:\s+part\s+(?P<k>[0-9]+)\s+of\s+(?P<K>[0-9]+))?\s*$")
-LIST_RE = re.compile(r"^\s*-\s+(\S+)\s*$")
+LIST_RE = re.compile(r"^\s*-\s+(\S+)(?:\s+sha256:([0-9a-fA-F]{64}))?\s*$")
 TEMPLATE_RES = [(re.compile(r"\bTEMPLATE\b"), "TEMPLATE marker"),
                 (re.compile(r"\{\{[^{}]*\}\}"), "{{placeholder}}"),
                 (re.compile(r"<(?:run|stage|seq|child role|one paragraph|relative path|hash|n|list|others|"
@@ -87,7 +87,8 @@ def _list_paths(lines):
 
 
 def parse_reply(body):
-    """Produced-files list: lines `- <path>` after a `PRODUCED FILES:` line, up to the next blank line or the end."""
+    """Produced-files list: lines `- <path>` (optionally `- <path> sha256:<hex>`, rc3) after a `PRODUCED FILES:` line, up to
+    the next blank line or the end."""
     lines = body.splitlines()
     start = next((i for i, x in enumerate(lines) if x.strip().upper().rstrip(":") == "PRODUCED FILES"), None)
     produced = []
@@ -99,6 +100,21 @@ def parse_reply(body):
             produced.append(m.group(1))
     last = next((x.strip() for x in reversed(lines) if x.strip()), "")
     return start is not None, produced, last
+
+
+def produced_hashes(body):
+    """rc3 review M7: {path: sha256} for produced-files entries written `- <path> sha256:<64 hex>` (the hash the producing
+    role states for what it produced); entries without a hash are absent."""
+    lines = body.splitlines()
+    start = next((i for i, x in enumerate(lines) if x.strip().upper().rstrip(":") == "PRODUCED FILES"), None)
+    out = {}
+    for x in lines[start + 1:] if start is not None else []:
+        m = LIST_RE.match(x)
+        if not m:
+            break
+        if m.group(2):
+            out[m.group(1)] = m.group(2).lower()
+    return out
 
 
 def _read(full):

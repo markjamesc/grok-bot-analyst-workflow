@@ -107,7 +107,7 @@ def _role_id(role):
 def recheck_record_problem(root, ref, m):
     """(problem or None, record). A recheck entry must be a current recheck result record (rc2 review M7)."""
     from gates import handoff as H
-    from gates.packet import parse_packet, parse_reply
+    from gates.packet import parse_packet, parse_reply, produced_hashes
     if not (isinstance(ref, dict) and text(ref.get("path")) and ref_current(root, ref)):
         return f"{ref!r}: not a current {{path, sha256}}", None
     rec, err = load_json_strict(os.path.join(root, ref["path"]))
@@ -126,6 +126,7 @@ def recheck_record_problem(root, ref, m):
     if not (isinstance(rec.get("checked"), list) and rec["checked"]):
         return f"{ref['path']}: checked [] empty", None
     idx, ierr = load_json_strict(os.path.join(root, H.INDEX))
+    unbound = None
     for row in (idx.get("packets") or []) if isinstance(idx, dict) else []:
         if not (isinstance(row, dict) and row.get("status") == "answered" and isinstance(row.get("reply"), dict)
                 and ref_current(root, row["reply"]) and text(row.get("path"))):
@@ -134,12 +135,19 @@ def recheck_record_problem(root, ref, m):
             with open(os.path.join(root, row["path"]), encoding="utf-8") as fh:
                 pf = parse_packet(fh.read())
             with open(os.path.join(root, row["reply"]["path"]), encoding="utf-8") as fh:
-                produced = parse_reply(fh.read())[1]
+                rbody = fh.read()
+            produced, hashes = parse_reply(rbody)[1], produced_hashes(rbody)
         except (OSError, UnicodeDecodeError, ValueError, TypeError):
             continue
         if ref["path"] in produced and _role_id((pf.get("ROLE") or [""])[0]) == rec["reviewer"]:
-            return None, rec
-    return f"{ref['path']}: no answered {rec['reviewer']} packet produced it", None
+            # rc3 review M7: bound by hash: the reviewer's produced-files entry states the record's sha256, and it is the
+            # record cited here (a record replaced after the reply no longer matches)
+            if hashes.get(ref["path"]) == str(ref.get("sha256", "")).lower():
+                return None, rec
+            bound = hashes.get(ref["path"])
+            unbound = (f"{ref['path']}: the {rec['reviewer']} reply's produced-files entry " +
+                       (f"states sha256 {bound[:12]}..., not the cited record" if bound else "states no sha256 for it"))
+    return unbound or f"{ref['path']}: no answered {rec['reviewer']} packet produced it", None
 
 
 def main(argv=None):
