@@ -78,8 +78,11 @@ class TextFunctions(unittest.TestCase):
     def test_declared_text_column_used_only_in_text_functions_is_exact_text(self):      # rc9-fail
         t = {"o": T(["id", "amount"], [["a", "1.50"], ["b", "20"]])}
         q = "SELECT id FROM o WHERE LENGTH(amount) > 3"
-        self.assertEqual(SP.run_on_fixture(q, t, (), ["o.amount"]), (["id"], [["a"]]))
+        # rc12 (review recheck v11, SQL): a text declaration needs a non-numeric value (or two spellings) in the column's own values
+        self.assertIn("values look numeric; declare it numeric", SP.run_on_fixture(q, t, (), ["o.amount"])[1])
         self.assertEqual(SP.run_on_fixture(q, t, ["o.amount"]), (["id"], []))                 # numeric: stored as 1.5
+        t = {"o": T(["id", "amount"], [["a", "1.50"], ["b", "20"], ["c", "AB"]])}
+        self.assertEqual(SP.run_on_fixture(q, t, (), ["o.amount"]), (["id"], [["a"]]))
         self.assertIsNone(SP.run_on_fixture(q + " AND amount > 10", t, (), ["o.amount"])[0])  # compared too: probed
 
     def test_declared_text_quantity_compared_with_trailing_zero_literal_is_refused(self):    # control (rc9 also refuses)
@@ -87,7 +90,8 @@ class TextFunctions(unittest.TestCase):
         header, prob = SP.run_on_fixture("SELECT COUNT(*) AS n FROM o WHERE amount >= '1.50'", t, (), ["o.amount"])
         self.assertIsNone(header)
         # rc11 (review recheck v10, SQL): refused by the text-use rule (an ordering comparison on a declared text column)
-        self.assertIn("declared as text but used as a number; declare it numeric", prob)
+        # rc12 (review recheck v11, SQL): refused earlier, by the declaration value check (the column's values look numeric)
+        self.assertIn("declare it numeric", prob)
 
     def test_text_functions_in_strings_comments_or_on_text_columns_do_not_refuse(self):
         t = {"o": T(["id", "name"], [["a", "Ann"], ["b", "Bo"]])}

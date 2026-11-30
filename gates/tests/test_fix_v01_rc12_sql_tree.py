@@ -1,0 +1,175 @@
+"""rc12 (review recheck v11, SQL): declarations checked against the column's own values; the query read as a tree.
+
+v11 found on rc11: (N1) a column in brackets, (amount) < '9', hid the pair from the probe's literal rewriting, so a text
+comparison passed; (N2) a CTE column list, WITH w(i, a) AS (SELECT id, amount FROM o) SELECT a > 10, lost the declared
+column; (N3) printf('%d: %s', n, code) and MIN(code) on a declared text code were refused with an unusable 'declare it
+numeric'; (R1) a quantity wrongly declared text compared exactly with = '5.0'. rc12 (owner decisions): a text_columns
+declaration is accepted only when that column's own fixture values include a value that is not a plain number or one
+number spelled two ways ('1' and '1.0'), else 'values look numeric; declare it numeric'; the query is parsed into a tree
+and every column resolves to its origin through brackets, unary +, COLLATE, CTE column lists, subquery and select-list
+aliases (an origin that cannot be resolved is refused); each printf/format argument is judged by its own conversion;
+MIN/MAX on text are allowed; the refusal gives both repairs. Synthetic tables in memory only. Tests marked rc11-fail fail
+on rc11 (43ec493) and pass on rc12; unmarked tests are controls."""
+from __future__ import annotations
+
+import unittest
+
+from gates import sql_preflight as SP
+
+MSG = "declared as text but used as a number; declare it numeric"
+LOOK = "values look numeric; declare it numeric"
+
+
+def T(header, rows):
+    return (header, [dict(zip(header, r)) for r in rows])
+
+
+def ORD():
+    # amount has two spellings of 5 ("5" and "5.0") so its text declaration is accepted; code has codes
+    return {"o": T(["id", "amount", "code", "n"], [["a", "20", "007", "3"], ["b", "5", "AB", "4"], ["c", "5.0", "1.50", "5"]])}
+
+
+class DeclarationValueCheck(unittest.TestCase):
+    def test_all_numeric_column_cannot_be_declared_text(self):                          # rc11-fail
+        t = {"o": T(["id", "amount"], [["a", "5"], ["b", "20"]])}
+        header, prob = SP.run_on_fixture("SELECT id FROM o", t, (), ["o.amount"])
+        self.assertIsNone(header)
+        self.assertIn(LOOK, prob)
+        self.assertIn("o.amount", prob)
+
+    def test_v11_r1_reproduction_quantity_declared_text_with_equality(self):           # rc11-fail
+        t = {"o": T(["id", "amount"], [["a", "5"], ["b", "20"]])}
+        header, prob = SP.run_on_fixture("SELECT id FROM o WHERE amount = '5.0'", t, (), ["o.amount"])
+        self.assertIsNone(header)
+        self.assertIn(LOOK, prob)
+        self.assertEqual(SP.run_on_fixture("SELECT id FROM o WHERE amount = '5.0'", t, ["o.amount"]), (["id"], [["a"]]))
+
+    def test_judged_per_column_never_pooled(self):                                      # rc11-fail
+        t = {"o": T(["id", "amount", "batch"], [["a", "5", "5.0"], ["b", "20", "x"]])}
+        self.assertIn(LOOK, SP.run_on_fixture("SELECT id FROM o", t, (), ["o.amount", "o.batch"])[1])
+        t = {"a": T(["id"], [["1"], ["2"]]), "b": T(["id"], [["1.0"], ["2"]])}
+        self.assertIn(LOOK, SP.run_on_fixture("SELECT a.id FROM a JOIN b ON a.id = b.id", t, (), ["a.id", "b.id"])[1])
+
+    def test_empty_column_cannot_be_declared_text(self):                                # rc11-fail
+        t = {"o": T(["id", "code"], [["a", ""], ["b", ""]])}
+        self.assertIn(LOOK, SP.run_on_fixture("SELECT id FROM o", t, (), ["o.code"])[1])
+
+    def test_non_numeric_value_or_two_spellings_accept_the_declaration(self):
+        t = {"o": T(["id", "code"], [["a", "007"], ["b", "12"]])}
+        self.assertEqual(SP.run_on_fixture("SELECT id FROM o WHERE code = '12'", t, (), ["o.code"]), (["id"], [["b"]]))
+        t = {"a": T(["id"], [["1"], ["1.0"], ["001"]]), "b": T(["id"], [["1.0"], ["001"], ["1"]])}
+        self.assertEqual(SP.run_on_fixture("SELECT a.id FROM a JOIN b ON a.id = b.id ORDER BY a.id", t, (), ["a.id", "b.id"]),
+                         (["id"], [["001"], ["1"], ["1.0"]]))
+
+
+class TreeSeesThroughWrappers(unittest.TestCase):
+    O = {"o": T(["id", "amount"], [["a", "20"], ["b", "5"]])}
+
+    def refused_probe(self, q):
+        header, prob = SP.run_on_fixture(q, self.O)
+        self.assertIsNone(header, q)
+        self.assertIn("o.amount", prob, q)
+
+    def test_v11_n1_reproduction_bracketed_column(self):                                # rc11-fail
+        self.refused_probe("SELECT id FROM o WHERE (amount) < '9'")
+
+    def test_nested_brackets_unary_plus_and_collate(self):                              # rc11-fail
+        for q in ("SELECT id FROM o WHERE ((amount)) < '9'", "SELECT id FROM o WHERE +amount < '9'",
+                  "SELECT id FROM o WHERE amount COLLATE NOCASE < '9'", "SELECT id FROM o WHERE '9' > (+(amount))",
+                  "SELECT id FROM o WHERE (o.amount) < ('9')"):
+            self.refused_probe(q)
+
+    def test_renamed_undeclared_column_keeps_its_pairing(self):                         # rc11-fail
+        for q in ("SELECT i FROM (SELECT id AS i, amount AS a FROM o) WHERE (a) < '9'",
+                  "WITH w(i, a) AS (SELECT id, amount FROM o) SELECT i FROM w WHERE (a) < '9'"):
+            self.refused_probe(q)
+
+    def test_literal_without_an_undeclared_column_is_left_alone(self):
+        t = {"c": T(["code"], [["AB"]])}
+        self.assertEqual(SP.run_on_fixture("SELECT 'USD ' || '1.50' AS label FROM c", t), (["label"], [["USD 1.50"]]))
+        self.assertEqual(SP.run_on_fixture("SELECT ('1.50') AS label FROM c", t), (["label"], [["1.50"]]))
+
+
+class TextUseThroughRenames(unittest.TestCase):
+    def refused(self, q, decl=("o.amount",), msg=MSG):
+        header, prob = SP.run_on_fixture(q, ORD(), (), list(decl))
+        self.assertIsNone(header, q)
+        self.assertIn(msg, prob, q)
+        return prob
+
+    def test_v11_n2_reproduction_cte_column_list(self):                                 # rc11-fail
+        p = self.refused("WITH w(i, a) AS (SELECT id, amount FROM o) SELECT i, a > 10 AS flag FROM w")
+        self.assertIn("o.amount", p)
+
+    def test_subquery_union_recursive_and_nested_renames(self):                         # rc11-fail
+        for q in ("WITH w(a) AS (SELECT amount FROM o), v(b) AS (SELECT a FROM w) SELECT b + 1 AS x FROM v",
+                  "SELECT x FROM (SELECT a AS x FROM (SELECT amount AS a FROM o)) WHERE x BETWEEN 1 AND 9",
+                  "SELECT sum(v) AS s FROM (SELECT n AS v FROM o UNION ALL SELECT amount FROM o)",
+                  "WITH RECURSIVE r(k, v) AS (SELECT 1, amount FROM o UNION ALL SELECT k + 1, v FROM r WHERE k < 2) "
+                  "SELECT k FROM r WHERE v >= 10",
+                  "SELECT t.a * 2 AS d FROM (SELECT * FROM (SELECT amount AS a FROM o)) AS t"):
+            self.refused(q)
+
+    def test_truth_value_and_cast_as_text_ordering_are_refused(self):                   # rc11-fail
+        self.refused("SELECT id FROM o WHERE code", ("o.code",))
+        self.refused("SELECT id FROM o WHERE CAST(code AS TEXT) > '10'", ("o.code",))
+
+    def test_unresolved_origin_is_refused(self):                                        # rc11-fail
+        header, prob = SP.run_on_fixture('SELECT id FROM o WHERE code = "AB"', ORD(), (), ["o.code"])
+        self.assertIsNone(header)
+        self.assertIn("cannot be resolved", prob)
+
+    def test_v11_n3_reproduction_mixed_printf_and_lexical_min_max(self):               # rc11-fail
+        t = {"o": T(["n", "code"], [["3", "ABC"], ["4", "XY"]])}
+        self.assertEqual(SP.run_on_fixture("SELECT printf('%d: %s', n, code) AS label FROM o", t, ["o.n"], ["o.code"]),
+                         (["label"], [["3: ABC"], ["4: XY"]]))
+        self.assertEqual(SP.run_on_fixture("SELECT MIN(code) AS lo, max(code) AS hi FROM o", t, ["o.n"], ["o.code"]),
+                         (["lo", "hi"], [["ABC", "XY"]]))
+
+    def test_each_printf_argument_by_its_own_conversion(self):                          # rc11-fail (* width)
+        t = {"o": T(["n", "code"], [["3", "ABC"], ["4", "XY"]])}
+        for q in ("SELECT printf('%s: %d', n, code) AS s FROM o", "SELECT printf('%*s', code, n) AS s FROM o",
+                  "SELECT format('%s %.1f', n, code) AS s FROM o"):
+            header, prob = SP.run_on_fixture(q, t, ["o.n"], ["o.code"])
+            self.assertIsNone(header, q)
+            self.assertIn("o.code", prob)
+
+    def test_refusal_gives_both_repairs(self):                                          # rc11-fail
+        p = self.refused("SELECT id FROM o WHERE amount > 10")
+        self.assertIn("declare it numeric if it is a quantity", p)
+        self.assertIn("if it is a code, use it only as text", p)
+
+    def test_text_uses_of_declared_columns_pass(self):
+        t = ORD()
+        for q, want in (("SELECT code FROM o WHERE LENGTH(code) > 3", [["1.50"]]),
+                        ("SELECT id FROM o WHERE code IN ('007', 'AB') ORDER BY code", [["a"], ["b"]]),
+                        ("SELECT id FROM o WHERE code LIKE 'A%'", [["b"]]),
+                        ("SELECT coalesce(code, '-') AS c FROM o WHERE id = 'a'", [["007"]])):
+            self.assertEqual(SP.run_on_fixture(q, t, (), ["o.code"])[1], want, q)
+
+
+class ParserCoverage(unittest.TestCase):
+    def test_ordinary_query_forms_run(self):
+        t = {"o": T(["id", "cust", "amount"], [["a", "c1", "5"], ["b", "c2", "20"], ["c", "c1", "7"]]),
+             "c": T(["cust", "name"], [["c1", "Ann"], ["c2", "Bo"]])}
+        nd = ["o.amount"]
+        for q in ("SELECT o.id, c.name FROM o JOIN c USING (cust) WHERE o.amount > 6 ORDER BY 1",
+                  "SELECT cust, COUNT(*) AS n, SUM(amount) AS s FROM o GROUP BY cust HAVING COUNT(*) > 1",
+                  "SELECT id, SUM(amount) OVER (PARTITION BY cust ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND "
+                  "CURRENT ROW) AS run FROM o",
+                  "WITH big AS (SELECT * FROM o WHERE amount >= 7) SELECT b.id FROM big b LEFT JOIN c ON c.cust = b.cust",
+                  "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM c WHERE c.cust = o.cust AND c.name LIKE 'A%')",
+                  "SELECT id, CASE WHEN amount > 10 THEN 'big' ELSE 'small' END AS size FROM o",
+                  "SELECT id FROM o WHERE cust IN (SELECT cust FROM c WHERE name <> 'Bo') AND amount NOT BETWEEN 6 AND 8",
+                  "SELECT group_concat(id, ';') AS ids FROM o",
+                  "SELECT id FROM o WHERE amount IS NOT NULL AND id NOT IN ('x') ORDER BY amount DESC LIMIT 2 OFFSET 0",
+                  "SELECT name FROM c UNION SELECT cust FROM o ORDER BY 1",
+                  "SELECT * FROM (VALUES (1, 'x'), (2, 'y'))",
+                  "SELECT id, (SELECT name FROM c WHERE c.cust = o.cust) AS nm FROM o",
+                  "SELECT COUNT(DISTINCT cust) FILTER (WHERE amount > 5) AS n FROM o"):
+            header, rows = SP.run_on_fixture(q, t, nd)
+            self.assertIsNotNone(header, f"{q}: {rows}")
+
+
+if __name__ == "__main__":
+    unittest.main()

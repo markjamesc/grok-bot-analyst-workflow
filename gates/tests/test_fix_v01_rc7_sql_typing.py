@@ -44,15 +44,15 @@ class Typing(unittest.TestCase):
     def test_table_qualified_text_columns(self):                                         # rc6-fail
         header, rows = SP.run_on_fixture(
             "SELECT a.cust FROM a JOIN b ON a.cust = b.customer_id",
-            {"a": (["cust"], [{"cust": "7"}, {"cust": "1"}]), "b": (["customer_id"], [{"customer_id": "001"}, {"customer_id": "1"}])},
+            {"a": (["cust"], [{"cust": "7"}, {"cust": "1"}, {"cust": "C9"}]), "b": (["customer_id"], [{"customer_id": "001"}, {"customer_id": "1"}])},
             text_columns=["a.cust"])
         # rc11 (review recheck v10, SQL): a declared text column joins with other text; the undeclared side holds plain
         # numbers, so it is refused until both sides are declared text
-        self.assertIsNone(header)
+        self.assertIsNone(header)                       # rc12 (review recheck v11, SQL): a.cust holds a non-numeric code ("C9")
         self.assertIn("b.customer_id", rows)
         header, rows = SP.run_on_fixture(
             "SELECT a.cust FROM a JOIN b ON a.cust = b.customer_id",
-            {"a": (["cust"], [{"cust": "7"}, {"cust": "1"}]), "b": (["customer_id"], [{"customer_id": "001"}, {"customer_id": "1"}])},
+            {"a": (["cust"], [{"cust": "7"}, {"cust": "1"}, {"cust": "C9"}]), "b": (["customer_id"], [{"customer_id": "001"}, {"customer_id": "1"}])},
             text_columns=["a.cust", "b.customer_id"])
         self.assertEqual(rows, [["1"]])
 

@@ -26,8 +26,8 @@ class JoinTyping(unittest.TestCase):
     def test_join_under_different_names_with_declared_text_columns(self):                 # rc5-fail
         header, rows = SP.run_on_fixture(
             "SELECT a.cust FROM a JOIN b ON a.cust = b.customer_id",
-            {"a": (["cust"], [{"cust": "001"}, {"cust": "1"}]), "b": (["customer_id"], [{"customer_id": "1"}])},
-            text_columns=["cust", "customer_id"])
+            {"a": (["cust"], [{"cust": "001"}, {"cust": "1"}]), "b": (["customer_id"], [{"customer_id": "1"}, {"customer_id": "C2"}])},
+            text_columns=["cust", "customer_id"])                # rc12 (review recheck v11, SQL): each text column holds a non-numeric code
         self.assertEqual(rows, [["1"]])
 
     def test_numbers_stay_numbers_when_no_table_has_text_under_the_name(self):

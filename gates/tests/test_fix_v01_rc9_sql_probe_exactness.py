@@ -37,6 +37,9 @@ class V08Reproductions(unittest.TestCase):
         header, prob = SP.run_on_fixture(JOIN, t)
         self.assertIsNone(header)
         self.assertIn("text_columns", prob)
+        # rc12 (review recheck v11, SQL): judged per column, never pooled: a.id alone ("1", "2") and b.id alone ("1.0", "2") look numeric
+        self.assertIn("values look numeric; declare it numeric", SP.run_on_fixture(JOIN, t, (), ["a.id", "b.id"])[1])
+        t = {"a": T(["id"], [["1"], ["2"], ["A7"]]), "b": T(["id"], [["1.0"], ["2"], ["B7"]])}
         self.assertEqual(SP.run_on_fixture(JOIN, t, (), ["a.id", "b.id"]), (["id"], [["2"]]))
 
     def test_v08_reproduction_quoted_literal_used_as_text_is_not_refused(self):          # rc8-fail
@@ -101,7 +104,7 @@ class ContractRun(unittest.TestCase):
     def test_check_contract_run_with_text_columns_passes(self):                          # rc8-fail
         w = lambda n, t: F.wt(self.r, "fixtures/" + n, t)
         a1, b1 = w("a1.csv", "id\n1\n001\n"), w("b1.csv", "id\n1.0\n001\n")
-        a2, b2 = w("a2.csv", "id\n1\n"), w("b2.csv", "id\n1.0\n")
+        a2, b2 = w("a2.csv", "id\n1\nA7\n"), w("b2.csv", "id\n1.0\nB7\n")    # rc12 (review recheck v11, SQL): own non-numeric code per column
         e1, e2 = w("e1.csv", "id\n001\n"), w("e2.csv", "id\n")
         tc = ["a.id", "b.id"]
         x = {"id": "C1", "kind": "check", "fixture_runs": [

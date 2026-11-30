@@ -20,6 +20,7 @@ import sqlite3
 import sys
 
 from gates import sql_select_only as S
+from gates import sql_tree as T
 from gates.common import FAIL, PASS, load_json_strict, safe_rel
 
 FEASIBILITY = "artifacts/stage2f_feasibility.json"
@@ -147,7 +148,30 @@ def column_typing(tables, num_decl=(), text_columns=()):
             return None, f"text_columns entry {d!r} is not a column of the run's fixture tables (\"table.column\")"
         if any(f"{t}.{c}" in seen for t, c in _text_targets(tables, d)):
             return None, f"column {d!r} is declared both numeric and text"
+        # rc12 (review recheck v11, SQL): a text declaration is accepted only on a column whose own fixture values (never
+        # pooled with any other column) include a non-numeric value or one number spelled two ways ("1" and "1.0")
+        for t, c in _text_targets(tables, d):
+            if not text_declaration_fits(tables[t][1], c):
+                return None, (f"text_columns entry {t}.{c}: values look numeric; declare it numeric (a text declaration "
+                              f"needs, in that column's own fixture values, at least one value that is not a plain number "
+                              f"or one number spelled two ways such as '1' and '1.0')")
     return out, None
+
+
+def text_declaration_fits(rows, c):
+    """rc12 (review recheck v11, SQL): True when the column's own non-empty fixture values include one that is not a plain
+    decimal number, or two spellings of one number ("1" and "1.0"). Judged per column; other columns never count."""
+    from decimal import Decimal
+    seen = {}
+    for r in rows:
+        v = r.get(c)
+        if v in (None, ""):
+            continue
+        v = str(v)
+        if not _is_num_text(v):
+            return True
+        seen.setdefault(Decimal(v), set()).add(v)
+    return any(len(sp) > 1 for sp in seen.values())
 
 
 def _resolve(tables, t, c):
@@ -622,7 +646,8 @@ def _aliases_of(toks, a, b):
 
 
 def text_use_problems(sql, tables, declared):
-    """rc11 (review recheck v10, SQL): refusals for a declared text column used as a number (see the block comment).
+    """rc12 (review recheck v11, SQL): superseded and no longer called; gates.sql_tree reads the query as a tree.
+    rc11 (review recheck v10, SQL): refusals for a declared text column used as a number (see the block comment).
     A select-list alias of a declared text column (directly, or through parentheses, CASE results or COALESCE-like
     functions) is followed as the same column."""
     toks = _tokens(sql)
@@ -661,90 +686,31 @@ def text_use_problems(sql, tables, declared):
     return list(dict.fromkeys(probs))
 
 
-def _associated_literals(sql, tables, typing, declared):
+def _associated_literals(sql, tables, typing, declared, tree=None):
     """rc11 (review recheck v10, SQL): the query for the numeric probe with a quoted plain number unquoted only where it is
-    compared or combined with an undeclared column (=, <>, <, >, arithmetic, IN list, BETWEEN, CASE operand)."""
-    toks = _tokens(sql)
-    alias, used = _query_tables(toks, tables)
-    undeclared = {}
-    for t in used:
-        for c in tables[t][0]:
-            if c not in typing[t] and c not in declared.get(t, ()):
-                undeclared.setdefault(c.lower(), set()).add(t)
-    pad = [("o", "", 0, 0)] + toks + [("o", "", len(sql), len(sql))]
-
-    def colref_end(k):          # pad index k is the last token of a column reference to an undeclared column?
-        tok = pad[k]
-        if tok[0] != "i" or tok[1].lower() not in undeclared:
-            return False
-        if pad[k - 1][1] == "." and pad[k - 2][0] == "i":
-            q = pad[k - 2][1].lower()
-            return not (q in alias and alias[q] not in undeclared[tok[1].lower()])
-        return pad[k + 1][1] not in ("(", ".")
-
-    def colref_start(k):
-        if pad[k][0] != "i":
-            return False
-        if pad[k + 1][1] == "." and k + 2 < len(pad):
-            return colref_end(k + 2)
-        return colref_end(k)
-
-    rewrite = []
-    for k in range(1, len(pad) - 1):
-        kind, t, s, e = pad[k]
-        if kind != "s" or not _is_num_text(t[1:-1].replace("''", "'")):
-            continue
-        a, b = k, k
-        while pad[a - 1][1] == "(" and pad[b + 1][1] == ")":
-            a, b = a - 1, b + 1
-        left, right = pad[a - 1][1].lower(), pad[b + 1][1].lower()
-        hit = (left in CMP_ARITH and colref_end(a - 2)) or (right in CMP_ARITH and colref_start(b + 2))
-        if not hit and left in ("(", ","):              # an IN list: col IN ( ..., lit, ... )
-            j, d = a - 1, 0
-            while j > 0:
-                w = pad[j][1]
-                if w == ")":
-                    d += 1
-                elif w == "(":
-                    if d == 0:
-                        break
-                    d -= 1
-                j -= 1
-            hit = j > 1 and pad[j - 1][1].lower() == "in" and colref_end(j - 2 if pad[j - 2][1].lower() != "not" else j - 3)
-        if not hit and left in ("between", "and"):       # col BETWEEN lit AND lit
-            j = a - 1
-            if left == "and":
-                j = a - 2
-                while j > 0 and pad[j][1].lower() not in ("between", "and", "or", "where", "(", ")"):
-                    j -= 1
-            if pad[j][1].lower() == "between":
-                m = j - 1 if pad[j - 1][1].lower() != "not" else j - 2
-                hit = colref_end(m)
-        if not hit and left == "when":                   # CASE col WHEN lit
-            j, d = a - 1, 0
-            while j > 0:
-                w = pad[j][1].lower()
-                if w in ("end", ")"):
-                    d += 1
-                elif w in ("case", "(") and d:
-                    d -= 1
-                elif w == "case":
-                    break
-                elif w == "(":
-                    j = 0
-                    break
-                j -= 1
-            hit = j > 0 and colref_start(j + 1) and pad[j + 2 if pad[j + 2][1] != "." else j + 4][1].lower() == "when"
-        if hit:
-            rewrite.append((s, e, t[1:-1]))
+    compared or combined with an undeclared column (=, <>, <, >, arithmetic, IN list, BETWEEN, CASE operand).
+    rc12 (review recheck v11, SQL): found on the expression tree (gates.sql_tree), so brackets, unary +, COLLATE,
+    COALESCE-like functions, CASE results and renamed columns (CTE column lists, subquery and select-list aliases) around
+    the column or the literal do not hide the pair. The rc11 token scan is superseded."""
+    tree = tree or T.analyze(sql, tables, declared, typing)
     out, last = [], 0
-    for s, e, lit in rewrite:
-        out.append(sql[last:s]); out.append(lit); last = e
+    for s_, e_ in tree["literals"]:
+        out.append(sql[last:s_]); out.append(sql[s_ + 1:e_ - 1].replace("''", "'")); last = e_
     out.append(sql[last:])
     return "".join(out)
 
 
-def reads_digits_as_numbers(sql, tables, typing, base=None, text=None, declared_text=None):
+def text_use_messages(uses):
+    """rc12 (review recheck v11, SQL): one refusal per declared text column used as a number, giving both repairs."""
+    out = []
+    for col, why in uses:
+        out.append(f"{col} declared as text but used as a number; declare it numeric if it is a quantity; if it is a "
+                   f"code, use it only as text (e.g. = or IN with text, LIKE, joins with other text columns, text "
+                   f"functions such as LENGTH or SUBSTR, MIN/MAX, ORDER BY, printf %s) (used with {why})")
+    return list(dict.fromkeys(out))
+
+
+def reads_digits_as_numbers(sql, tables, typing, base=None, text=None, declared_text=None, tree=None):
     """rc8/rc9: (columns, problem, hint). The query's result on the fixture is compared with a numeric probe in which every
     undeclared cell written as a plain number is a number and every quoted plain number is a number (the rc8 probe).
     Declared numeric columns and effective text columns (text_exempt) read the same in both runs. If the probe agrees,
@@ -767,7 +733,7 @@ def reads_digits_as_numbers(sql, tables, typing, base=None, text=None, declared_
     skip_decl = {t: skip[t] | declared_text.get(t, set()) for t in tables}
     # rc11 (review recheck v10, SQL): a quoted number is rewritten only where it is compared or combined with an
     # undeclared column; the rc9/rc10 second probe (literal forgiveness) is removed
-    psql = _associated_literals(sql, tables, typing, declared_text)
+    psql = _associated_literals(sql, tables, typing, declared_text, tree=tree)
     probe = _execute(psql, tables, typing, probe=True, text=text)
     if _result_key(probe) == _result_key(base):
         return [], None, ""
@@ -830,7 +796,13 @@ def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
     # may be used only as text
     declared = declared_text(tables, text_columns)
     text = text_exempt(tables, typing, text_columns)
-    tu = text_use_problems(sql, tables, declared)
+    # rc12 (review recheck v11, SQL): the query is read as an expression tree (gates.sql_tree); every column resolves to
+    # its origin through brackets, unary +, COLLATE, CTE column lists, subquery and select-list aliases. A query the tree
+    # cannot read, or a column whose origin cannot be resolved, is refused (fail closed).
+    tree = T.analyze(sql, tables, declared, typing)
+    if tree["problems"]:
+        return None, "the type check refused the query: " + "; ".join(tree["problems"])
+    tu = text_use_messages(tree["text_uses"])
     if tu:
         return None, "; ".join(tu)
     base = _execute(sql, tables, typing, text=text)
@@ -841,7 +813,7 @@ def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
         return None, (f"the query applies a text function to {tf}, which hold plain numbers but are declared neither "
                       f"numeric nor text; the result depends on how the database stores them (\"1.50\" or 1.5): declare "
                       f"them in text_columns (exact text) or numeric_columns [\"table.column\"]")
-    hits, prob, hint = reads_digits_as_numbers(sql, tables, typing, base, text, declared)
+    hits, prob, hint = reads_digits_as_numbers(sql, tables, typing, base, text, declared, tree=tree)
     if prob:
         return None, prob
     if hits:

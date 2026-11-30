@@ -1,0 +1,1009 @@
+"""rc12 (review recheck v11, SQL): an expression tree for the type check of SQL producers.
+
+The rc11 checks read the query token by token and missed forms they had no pattern for: a column in brackets, a column
+renamed by a CTE column list. rc12 parses the query into a tree (SQLite SELECT grammar: WITH / RECURSIVE, compound
+selects, VALUES, joins, subqueries, CASE, CAST, COLLATE, window functions, row values) and resolves every column name to
+its origin (a fixture table column) through CTE column lists, subquery and select-list aliases and outer scopes. Wrappers
+that pass a value through unchanged (brackets, unary +, COLLATE, CASE results, COALESCE-like functions, CAST AS TEXT,
+MIN/MAX, scalar subqueries, LAG/LEAD-like window functions) keep the origin, so a check sees the column whatever is
+written around it. A name whose origin cannot be resolved, or a query the parser cannot read, is refused (fail closed).
+
+analyze(sql, tables, declared, typing) returns {"problems": [...], "text_uses": [...], "literals": [(start, end), ...]}:
+  problems   - the query cannot be read or a column's origin cannot be resolved (refuse);
+  text_uses  - (origin "table.column", why) for each declared text column used as a number;
+  literals   - spans of quoted plain numbers compared or combined with an undeclared column (the numeric probe
+               reads them as numbers).
+Standard library only."""
+from __future__ import annotations
+
+import re
+
+_TOK = re.compile(r"""\s+|(?P<s>'(?:[^']|'')*')|(?P<q>"(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\])"""
+                  r"""|(?P<b>[xX]'[0-9A-Fa-f]*')"""
+                  r"""|(?P<n>0[xX][0-9A-Fa-f]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)"""
+                  r"""|(?P<p>\?\d*|[:@$][A-Za-z_][A-Za-z0-9_]*)"""
+                  r"""|(?P<i>[A-Za-z_][A-Za-z0-9_$]*)"""
+                  r"""|(?P<o>->>|->|<=|>=|<>|!=|==|\|\||<<|>>|[-+*/%<>=(),.;&|~])""", re.S)
+
+NUM_TEXT = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\Z")
+
+# value-passing functions: the result is one of the arguments, unchanged (origins flow through)
+FLOW_ALL = {"coalesce", "ifnull", "min", "max", "nullif_first", "first_value", "last_value", "any_value"}
+FLOW_FIRST = {"nullif", "likely", "unlikely", "likelihood", "lag", "lead", "nth_value"}
+FLOW_IIF_TAIL = {"iif", "if"}
+# functions whose arguments are used as numbers (MIN/MAX are not here: lexical order is correct for text)
+NUMERIC_FUNCS = {"sum", "avg", "total", "abs", "round", "ceil", "ceiling", "floor", "trunc", "sqrt", "pow", "power", "exp",
+                 "ln", "log", "log2", "log10", "mod", "sign", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh",
+                 "cosh", "tanh", "asinh", "acosh", "atanh", "degrees", "radians", "zeroblob", "randomblob", "median",
+                 "stdev", "variance", "percentile", "percentile_cont", "percentile_disc", "ntile"}
+FORMAT_FUNCS = {"printf", "format"}
+NUMERIC_TYPES = ("INT", "REAL", "FLOA", "DOUB", "NUM", "DEC", "BOOL")
+TEXT_CONVERSIONS = set("sqQwz%c")
+ORDER_OPS = {"<", "<=", ">", ">="}
+ARITH_OPS = {"+", "-", "*", "/", "%", "<<", ">>", "&", "|"}
+EQ_OPS = {"=", "==", "!=", "<>", "is", "is not", "is distinct from", "is not distinct from"}
+LITERAL_KW = {"null", "true", "false", "current_date", "current_time", "current_timestamp"}
+TABLE_FUNCS = {"json_each": ["key", "value", "type", "atom", "id", "parent", "fullkey", "path", "json", "root"],
+               "json_tree": ["key", "value", "type", "atom", "id", "parent", "fullkey", "path", "json", "root"]}
+# words that end an expression or cannot be an alias without AS
+_STOP = {"from", "where", "group", "having", "order", "limit", "offset", "union", "except", "intersect", "window", "on",
+         "using", "join", "left", "right", "full", "inner", "cross", "natural", "outer", "as", "and", "or", "not", "then",
+         "when", "else", "end", "asc", "desc", "nulls", "collate", "between", "in", "is", "like", "glob", "match",
+         "regexp", "escape", "isnull", "notnull", "filter", "over", "values", "select", "with", "indexed", "returning",
+         "rows", "range", "groups", "partition", "exclude", "preceding", "following", "unbounded", "current", "do",
+         "case", "cast", "exists", "distinct", "all", "materialized", "recursive"}
+
+
+class Unreadable(Exception):
+    pass
+
+
+def tokens(sql):
+    """[(kind, text, start, end)]: s string, q quoted identifier (unquoted text), b blob, n number, p parameter,
+    i identifier/keyword, o operator; comments dropped. Unterminated literals or stray characters: Unreadable."""
+    out, i, n = [], 0, len(sql)
+    while i < n:
+        if sql.startswith("--", i):
+            j = sql.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        if sql.startswith("/*", i):
+            j = sql.find("*/", i + 2)
+            i = n if j < 0 else j + 2
+            continue
+        m = _TOK.match(sql, i)
+        if not m or m.end() == i:
+            raise Unreadable(f"unexpected character {sql[i]!r} at offset {i}")
+        kind = m.lastgroup
+        if kind:
+            t = m.group(0)
+            if kind == "q":
+                t = t[1:-1].replace('""', '"').replace("``", "`") if t[0] in "\"`" else t[1:-1]
+            out.append((kind, t, m.start(), m.end()))
+        i = m.end()
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------- parser
+class _P:
+    def __init__(self, sql):
+        self.sql = sql
+        self.t = tokens(sql)
+        self.k = 0
+
+    def peek(self, d=0):
+        j = self.k + d
+        return self.t[j] if j < len(self.t) else ("eof", "", len(self.sql), len(self.sql))
+
+    def w(self, d=0):
+        """lower-case keyword text of an unquoted identifier/operator token, else ''."""
+        tok = self.peek(d)
+        return tok[1].lower() if tok[0] in ("i", "o") else ""
+
+    def eat(self, *words):
+        if self.w() in words:
+            self.k += 1
+            return True
+        return False
+
+    def need(self, word):
+        if not self.eat(word):
+            tok = self.peek()
+            raise Unreadable(f"expected {word.upper()} near {tok[1]!r} (offset {tok[2]})")
+
+    def name(self):
+        tok = self.peek()
+        if tok[0] in ("i", "q") or (tok[0] == "s"):
+            self.k += 1
+            return tok[1] if tok[0] != "s" else tok[1][1:-1].replace("''", "'")
+        raise Unreadable(f"expected a name near {tok[1]!r} (offset {tok[2]})")
+
+    # statements ---------------------------------------------------------------------------------------------------
+    def statement(self):
+        s = self.select()
+        self.eat(";")
+        if self.peek()[0] != "eof":
+            tok = self.peek()
+            raise Unreadable(f"unexpected {tok[1]!r} after the statement (offset {tok[2]})")
+        return s
+
+    def select(self):
+        node = {"k": "select", "ctes": [], "recursive": False, "cores": [], "ops": [], "order": [], "limit": []}
+        if self.eat("with"):
+            node["recursive"] = self.eat("recursive")
+            while True:
+                nm = self.name()
+                cols = None
+                if self.eat("("):
+                    cols = [self.name()]
+                    while self.eat(","):
+                        cols.append(self.name())
+                    self.need(")")
+                self.need("as")
+                self.eat("not")
+                self.eat("materialized")
+                self.need("(")
+                body = self.select()
+                self.need(")")
+                node["ctes"].append({"name": nm, "cols": cols, "body": body})
+                if not self.eat(","):
+                    break
+        node["cores"].append(self.core())
+        while self.w() in ("union", "except", "intersect"):
+            op = self.w()
+            self.k += 1
+            if op == "union" and self.eat("all"):
+                op = "union all"
+            node["ops"].append(op)
+            node["cores"].append(self.core())
+        if self.eat("order"):
+            self.need("by")
+            node["order"] = self.order_terms()
+        if self.eat("limit"):
+            node["limit"].append(self.expr())
+            if self.eat("offset") or self.eat(","):
+                node["limit"].append(self.expr())
+        return node
+
+    def order_terms(self):
+        out = []
+        while True:
+            e = self.expr()
+            self.eat("asc") or self.eat("desc")
+            if self.eat("nulls"):
+                self.eat("first") or self.eat("last")
+            out.append(e)
+            if not self.eat(","):
+                return out
+
+    def core(self):
+        if self.eat("values"):
+            rows = []
+            while True:
+                self.need("(")
+                row = [self.expr()]
+                while self.eat(","):
+                    row.append(self.expr())
+                self.need(")")
+                rows.append(row)
+                if not self.eat(","):
+                    break
+            return {"k": "values", "rows": rows}
+        self.need("select")
+        node = {"k": "core", "cols": [], "from": None, "where": None, "group": [], "having": None, "windows": {}}
+        self.eat("distinct") or self.eat("all")
+        while True:
+            node["cols"].append(self.result_col())
+            if not self.eat(","):
+                break
+        if self.eat("from"):
+            node["from"] = self.join_source()
+        if self.eat("where"):
+            node["where"] = self.expr()
+        if self.eat("group"):
+            self.need("by")
+            node["group"].append(self.expr())
+            while self.eat(","):
+                node["group"].append(self.expr())
+        if self.eat("having"):
+            node["having"] = self.expr()
+        if self.eat("window"):
+            while True:
+                nm = self.name()
+                self.need("as")
+                node["windows"][nm.lower()] = self.window_spec()
+                if not self.eat(","):
+                    break
+        return node
+
+    def alias(self):
+        if self.eat("as"):
+            return self.name()
+        tok = self.peek()
+        if tok[0] == "q" or (tok[0] == "s") or (tok[0] == "i" and tok[1].lower() not in _STOP):
+            self.k += 1
+            return tok[1] if tok[0] != "s" else tok[1][1:-1].replace("''", "'")
+        return None
+
+    def result_col(self):
+        if self.w() == "*":
+            self.k += 1
+            return {"k": "star", "q": None}
+        if self.peek()[0] in ("i", "q") and self.w(1) == "." and self.w(2) == "*":
+            q = self.peek()[1]
+            self.k += 3
+            return {"k": "star", "q": q}
+        start = self.peek()[2]
+        e = self.expr()
+        end = self.t[self.k - 1][3]
+        return {"k": "rcol", "e": e, "alias": self.alias(), "text": self.sql[start:end]}
+
+    def join_source(self):
+        items = [self.table_or_sub()]
+        joins = []
+        while True:
+            if self.eat(","):
+                kind = "cross"
+            else:
+                save = self.k
+                nat = self.eat("natural")
+                kw = []
+                while self.w() in ("left", "right", "full", "inner", "cross", "outer"):
+                    kw.append(self.w())
+                    self.k += 1
+                if not self.eat("join"):
+                    self.k = save
+                    break
+                kind = ("natural " if nat else "") + " ".join(kw)
+            item = self.table_or_sub()
+            on, using = None, None
+            if self.eat("on"):
+                on = self.expr()
+            elif self.eat("using"):
+                self.need("(")
+                using = [self.name()]
+                while self.eat(","):
+                    using.append(self.name())
+                self.need(")")
+            items.append(item)
+            joins.append({"kind": kind, "on": on, "using": using})
+        return {"k": "from", "items": items, "joins": joins}
+
+    def table_or_sub(self):
+        if self.eat("("):
+            if self.w() in ("select", "with", "values"):
+                sub = self.select()
+                self.need(")")
+                return {"k": "subsrc", "sel": sub, "alias": self.alias()}
+            inner = self.join_source()
+            self.need(")")
+            return {"k": "nested", "src": inner, "alias": self.alias()}
+        nm = self.name()
+        if self.eat("."):
+            nm = self.name()                                   # schema.table: the fixture database has one schema
+        args = None
+        if self.eat("("):
+            args = []
+            if not self.eat(")"):
+                args.append(self.expr())
+                while self.eat(","):
+                    args.append(self.expr())
+                self.need(")")
+        al = self.alias()
+        if self.eat("indexed"):
+            self.need("by")
+            self.name()
+        elif self.w() == "not" and self.w(1) == "indexed":
+            self.k += 2
+        return {"k": "table", "name": nm, "args": args, "alias": al}
+
+    def window_spec(self):
+        self.need("(")
+        spec = {"part": [], "order": []}
+        if self.peek()[0] in ("i", "q") and self.w() not in ("partition", "order", "rows", "range", "groups"):
+            self.name()
+        if self.eat("partition"):
+            self.need("by")
+            spec["part"].append(self.expr())
+            while self.eat(","):
+                spec["part"].append(self.expr())
+        if self.eat("order"):
+            self.need("by")
+            spec["order"] = self.order_terms()
+        if self.w() in ("rows", "range", "groups"):
+            self.k += 1
+            bounds = []
+            if self.eat("between"):
+                bounds.append(self.frame_bound())
+                self.need("and")
+                bounds.append(self.frame_bound())
+            else:
+                bounds.append(self.frame_bound())
+            spec["frame"] = [b for b in bounds if b is not None]
+            if self.eat("exclude"):
+                if not (self.eat("ties") or self.eat("group")):
+                    self.need("no") if self.w() == "no" else self.need("current")
+                    self.need("others") if self.w() == "others" else self.need("row")
+        self.need(")")
+        return spec
+
+    def frame_bound(self):
+        if self.eat("unbounded"):
+            self.eat("preceding") or self.need("following")
+            return None
+        if self.w() == "current" and self.w(1) == "row":
+            self.k += 2
+            return None
+        e = self.bitor()
+        self.eat("preceding") or self.need("following")
+        return e
+
+    # expressions (SQLite precedence) -------------------------------------------------------------------------------
+    def expr(self):
+        return self.or_()
+
+    def or_(self):
+        l = self.and_()
+        while self.eat("or"):
+            l = {"k": "logic", "op": "or", "args": [l, self.and_()]}
+        return l
+
+    def and_(self):
+        l = self.not_()
+        while self.eat("and"):
+            l = {"k": "logic", "op": "and", "args": [l, self.not_()]}
+        return l
+
+    def not_(self):
+        if self.w() == "not" and self.w(1) != "exists":
+            self.k += 1
+            return {"k": "logic", "op": "not", "args": [self.not_()]}
+        return self.equality()
+
+    def equality(self):
+        l = self.relational()
+        while True:
+            w = self.w()
+            neg = False
+            if w == "not" and self.w(1) in ("in", "like", "glob", "match", "regexp", "between", "null"):
+                neg = True
+                self.k += 1
+                w = self.w()
+            if w in ("=", "==", "!=", "<>"):
+                self.k += 1
+                l = {"k": "cmp", "op": w, "l": l, "r": self.relational()}
+            elif w == "is":
+                self.k += 1
+                op = "is"
+                if self.eat("not"):
+                    op = "is not"
+                if self.eat("distinct"):
+                    self.need("from")
+                    op += " distinct from"
+                l = {"k": "cmp", "op": op, "l": l, "r": self.relational()}
+            elif w in ("isnull", "notnull"):
+                self.k += 1
+                l = {"k": "isnull", "e": l}
+            elif w == "null" and neg:
+                self.k += 1
+                l = {"k": "isnull", "e": l}
+            elif w == "between":
+                self.k += 1
+                lo = self.relational()
+                self.need("and")
+                hi = self.relational()
+                l = {"k": "between", "e": l, "lo": lo, "hi": hi}
+            elif w == "in":
+                self.k += 1
+                if self.eat("("):
+                    if self.w() in ("select", "with", "values"):
+                        sub = self.select()
+                        self.need(")")
+                        l = {"k": "in", "e": l, "items": None, "sel": sub, "table": None}
+                    else:
+                        items = []
+                        if not self.eat(")"):
+                            items.append(self.expr())
+                            while self.eat(","):
+                                items.append(self.expr())
+                            self.need(")")
+                        l = {"k": "in", "e": l, "items": items, "sel": None, "table": None}
+                else:
+                    nm = self.name()
+                    l = {"k": "in", "e": l, "items": None, "sel": None, "table": nm}
+            elif w in ("like", "glob", "match", "regexp"):
+                self.k += 1
+                r = self.relational()
+                esc = None
+                if self.eat("escape"):
+                    esc = self.relational()
+                l = {"k": "like", "op": w, "l": l, "r": r, "esc": esc}
+            else:
+                if neg:
+                    raise Unreadable("dangling NOT")
+                return l
+
+    def relational(self):
+        l = self.bitor()
+        while self.w() in ORDER_OPS:
+            op = self.w()
+            self.k += 1
+            l = {"k": "cmp", "op": op, "l": l, "r": self.bitor()}
+        return l
+
+    def bitor(self):
+        l = self.additive()
+        while self.w() in ("<<", ">>", "&", "|"):
+            op = self.w()
+            self.k += 1
+            l = {"k": "arith", "op": op, "l": l, "r": self.additive()}
+        return l
+
+    def additive(self):
+        l = self.mult()
+        while self.w() in ("+", "-"):
+            op = self.w()
+            self.k += 1
+            l = {"k": "arith", "op": op, "l": l, "r": self.mult()}
+        return l
+
+    def mult(self):
+        l = self.concat()
+        while self.w() in ("*", "/", "%"):
+            op = self.w()
+            self.k += 1
+            l = {"k": "arith", "op": op, "l": l, "r": self.concat()}
+        return l
+
+    def concat(self):
+        l = self.collate()
+        while self.w() in ("||", "->", "->>"):
+            op = self.w()
+            self.k += 1
+            l = {"k": "concat", "op": op, "args": [l, self.collate()]}
+        return l
+
+    def collate(self):
+        e = self.unary()
+        while self.eat("collate"):
+            self.name()
+            e = {"k": "wrap", "why": "collate", "e": e}
+        return e
+
+    def unary(self):
+        w = self.w()
+        if w == "-" or w == "~":
+            self.k += 1
+            return {"k": "neg", "op": w, "e": self.unary()}
+        if w == "+":
+            self.k += 1
+            return {"k": "wrap", "why": "unary +", "e": self.unary()}
+        return self.primary()
+
+    def primary(self):
+        tok = self.peek()
+        kind, txt = tok[0], tok[1]
+        low = txt.lower() if kind == "i" else ""
+        if kind == "s":
+            self.k += 1
+            return {"k": "lit", "typ": "str", "span": (tok[2], tok[3]), "text": txt[1:-1].replace("''", "'")}
+        if kind in ("n", "b", "p"):
+            self.k += 1
+            return {"k": "lit", "typ": {"n": "num", "b": "blob", "p": "param"}[kind], "span": (tok[2], tok[3]), "text": txt}
+        if kind == "o" and txt == "(":
+            self.k += 1
+            if self.w() in ("select", "with", "values"):
+                sub = self.select()
+                self.need(")")
+                return {"k": "subq", "sel": sub}
+            items = [self.expr()]
+            while self.eat(","):
+                items.append(self.expr())
+            self.need(")")
+            if len(items) == 1:
+                return {"k": "wrap", "why": "brackets", "e": items[0]}
+            return {"k": "row", "items": items}
+        if kind == "i" and low == "case":
+            self.k += 1
+            base = None
+            if self.w() != "when":
+                base = self.expr()
+            whens = []
+            while self.eat("when"):
+                c = self.expr()
+                self.need("then")
+                whens.append((c, self.expr()))
+            if not whens:
+                raise Unreadable("CASE without WHEN")
+            els = self.expr() if self.eat("else") else None
+            self.need("end")
+            return {"k": "case", "base": base, "whens": whens, "else": els}
+        if kind == "i" and low == "cast" and self.w(1) == "(":
+            self.k += 2
+            e = self.expr()
+            self.need("as")
+            typ = []
+            while self.w() != ")" and self.peek()[0] != "eof":
+                typ.append(self.peek()[1])
+                self.k += 1
+            self.need(")")
+            return {"k": "cast", "e": e, "typ": " ".join(typ).upper()}
+        if kind == "i" and low == "exists" or (low == "not" and self.w(1) == "exists"):
+            neg = self.eat("not")
+            self.need("exists")
+            self.need("(")
+            sub = self.select()
+            self.need(")")
+            return {"k": "exists", "sel": sub, "neg": neg}
+        if kind == "i" and low == "raise":
+            raise Unreadable("RAISE is not part of a SELECT")
+        if kind in ("i", "q"):
+            if kind == "i" and self.w(1) == "(":
+                return self.call()
+            if kind == "i" and low in LITERAL_KW and self.w(1) != ".":
+                self.k += 1
+                return {"k": "lit", "typ": "kw", "span": (tok[2], tok[3]), "text": low}
+            if kind == "i" and low in _STOP:
+                raise Unreadable(f"unexpected keyword {txt.upper()} (offset {tok[2]})")
+            self.k += 1
+            parts = [(txt, kind)]
+            while self.w() == "." and self.peek(1)[0] in ("i", "q"):
+                self.k += 1
+                parts.append((self.peek()[1], self.peek()[0]))
+                self.k += 1
+            if len(parts) > 3:
+                raise Unreadable(f"name with too many parts near offset {tok[2]}")
+            name, nkind = parts[-1]
+            qual = parts[-2][0] if len(parts) >= 2 else None
+            return {"k": "col", "q": qual, "name": name, "quoted": nkind == "q", "span": (tok[2], self.t[self.k - 1][3])}
+        raise Unreadable(f"unexpected {txt!r} (offset {tok[2]})")
+
+    def call(self):
+        tok = self.peek()
+        fname = tok[1].lower()
+        self.k += 2
+        node = {"k": "func", "name": fname, "args": [], "star": False, "distinct": False, "filter": None, "over": None,
+                "span": (tok[2], tok[3]), "fmt": None}
+        if self.eat("*"):
+            node["star"] = True
+            self.need(")")
+        elif not self.eat(")"):
+            node["distinct"] = self.eat("distinct")
+            self.eat("all")
+            node["args"].append(self.expr())
+            while self.eat(","):
+                node["args"].append(self.expr())
+            if self.eat("order"):
+                self.need("by")
+                node["aorder"] = self.order_terms()
+            self.need(")")
+        if self.eat("filter"):
+            self.need("(")
+            self.need("where")
+            node["filter"] = self.expr()
+            self.need(")")
+        if self.eat("over"):
+            if self.w() == "(":
+                node["over"] = self.window_spec()
+            else:
+                node["over"] = {"name": self.name(), "part": [], "order": []}
+        return node
+
+
+def parse(sql):
+    return _P(sql).statement()
+
+
+# -------------------------------------------------------------------------------------------------------------- analysis
+class _Col:
+    __slots__ = ("name", "orig", "lits")
+
+    def __init__(self, name, orig=frozenset(), lits=frozenset()):
+        self.name, self.orig, self.lits = name, frozenset(orig), frozenset(lits)
+
+
+class _Src:
+    def __init__(self, alias, cols):
+        self.alias = alias.lower() if alias else None
+        self.cols = cols                     # [_Col]
+
+
+class _Scope:
+    def __init__(self, sources, parent, ctes, aliases=None):
+        self.sources, self.parent, self.ctes = sources, parent, ctes
+        self.aliases = aliases or {}         # select-list alias (lower) -> (orig, lits)
+
+
+def _fmt_convs(fmt):
+    """[(conversion letter, consumes star args)] of a printf format string."""
+    out = []
+    for m in re.finditer(r"%([-+ #0,!]*)(\*|\d+)?(?:\.(\*|\d+))?(?:ll|l|h)?([a-zA-Z%])", fmt):
+        stars = (m.group(2) == "*") + (m.group(3) == "*")
+        out.append((m.group(4), stars))
+    return out
+
+
+class Analyzer:
+    def __init__(self, sql, tables, declared, typing):
+        self.sql = sql
+        self.tables = {t.lower(): t for t in tables}
+        self.header = {t: list(h) for t, (h, _r) in tables.items()}
+        self.declared = {(t, c) for t, cs in (declared or {}).items() for c in cs}
+        self.numeric = {(t, c) for t, cs in (typing or {}).items() for c in cs}
+        self.problems, self.text_uses, self.literals = [], [], set()
+
+    # helpers ------------------------------------------------------------------------------------------------------
+    def undeclared(self, orig):
+        return any(o not in self.declared and o not in self.numeric for o in orig)
+
+    def numeric_use(self, orig, why):
+        for o in sorted(orig):
+            if o in self.declared:
+                self.text_uses.append((f"{o[0]}.{o[1]}", why))
+
+    def combine(self, flows):
+        """quoted plain numbers flowing into a comparison or arithmetic with an undeclared column are read as numbers by
+        the probe."""
+        if any(self.undeclared(o) for o, _l in flows):
+            for _o, lits in flows:
+                self.literals |= set(lits)
+
+    def unresolved(self, what):
+        self.problems.append(what)
+
+    # select ---------------------------------------------------------------------------------------------------------
+    def select(self, node, parent, ctes):
+        """[_Col] output columns of a select statement."""
+        ctes = dict(ctes)
+        for cte in node["ctes"]:
+            nm = cte["name"].lower()
+            if node["recursive"]:
+                ctes[nm] = None                                   # placeholder while the body is resolved
+                cols, prev = None, None
+                for _i in range(6):
+                    keep = len(self.problems), len(self.text_uses), set(self.literals)
+                    cols = self._cte_cols(cte, parent, ctes)
+                    sig = [(c.name, c.orig, c.lits) for c in cols]
+                    if sig == prev:
+                        break
+                    prev = sig
+                    del self.problems[keep[0]:]
+                    del self.text_uses[keep[1]:]
+                    self.literals = keep[2]
+                    ctes[nm] = cols
+                ctes[nm] = cols
+            else:
+                ctes[nm] = self._cte_cols(cte, parent, ctes)
+        outs = []
+        for core in node["cores"]:
+            outs.append(self.core(core, parent, ctes, node["order"] if len(node["cores"]) == 1 else None))
+        width = len(outs[0])
+        if any(len(o) != width for o in outs):
+            self.unresolved("the parts of a compound SELECT return different numbers of columns")
+            return outs[0]
+        merged = [_Col(outs[0][i].name, frozenset().union(*(o[i].orig for o in outs)),
+                       frozenset().union(*(o[i].lits for o in outs))) for i in range(width)]
+        if len(node["cores"]) > 1:
+            names = {c.name.lower(): c for c in merged}
+            sc = _Scope([_Src(None, merged)], parent, ctes)
+            for e in node["order"]:
+                if e["k"] == "lit" and e["typ"] == "num":
+                    continue
+                if e["k"] == "col" and e["q"] is None and e["name"].lower() in names:
+                    continue
+                self.expr(e, sc)
+        for e in node["limit"]:
+            self.expr(e, _Scope([], parent, ctes))
+        return merged
+
+    def _cte_cols(self, cte, parent, ctes):
+        cols = self.select(cte["body"], parent, ctes)
+        if cte["cols"]:
+            if len(cte["cols"]) != len(cols):
+                self.unresolved(f"CTE {cte['name']} names {len(cte['cols'])} column(s) but returns {len(cols)}")
+                return [_Col(n) for n in cte["cols"]]
+            return [_Col(n, c.orig, c.lits) for n, c in zip(cte["cols"], cols)]
+        return cols
+
+    def core(self, core, parent, ctes, order):
+        if core["k"] == "values":
+            sc = _Scope([], parent, ctes)
+            cols = None
+            for row in core["rows"]:
+                fl = [self.expr(e, sc) for e in row]
+                if cols is None:
+                    cols = [_Col(f"column{i + 1}", o, l) for i, (o, l) in enumerate(fl)]
+                elif len(fl) == len(cols):
+                    cols = [_Col(c.name, c.orig | o, c.lits | l) for c, (o, l) in zip(cols, fl)]
+            return cols or []
+        sources = []
+        if core["from"]:
+            self.from_(core["from"], parent, ctes, sources)
+        sc = _Scope(sources, parent, ctes)
+        out, aliases = [], {}
+        for rc in core["cols"]:
+            if rc["k"] == "star":
+                srcs = sources if rc["q"] is None else [s for s in sources if s.alias == rc["q"].lower()]
+                if rc["q"] is not None and not srcs:
+                    self.unresolved(f"{rc['q']}.* names no table of the query")
+                for s in srcs:
+                    out += list(s.cols)
+                continue
+            o, l = self.expr(rc["e"], sc)
+            nm = rc["alias"] or (rc["e"]["name"] if rc["e"]["k"] == "col" else rc["text"])
+            out.append(_Col(nm, o, l))
+            if rc["alias"]:
+                aliases.setdefault(rc["alias"].lower(), (o, l))
+        sc.aliases = aliases
+        if core["where"] is not None:
+            self.truth(core["where"], sc, "WHERE")
+        for e in core["group"]:
+            self.expr(e, sc, prefer_alias=True)
+        if core["having"] is not None:
+            self.truth(core["having"], sc, "HAVING")
+        for spec in core["windows"].values():
+            self.window(spec, sc)
+        for e in order or []:
+            if e["k"] == "lit" and e["typ"] == "num":
+                continue
+            self.expr(e, sc, prefer_alias=True)
+        return out
+
+    def from_(self, fr, parent, ctes, sources):
+        for item in fr["items"]:
+            self.source(item, parent, ctes, sources)
+        sc = _Scope(sources, parent, ctes)
+        for j in fr["joins"]:
+            if j["on"] is not None:
+                self.truth(j["on"], sc, "ON")
+
+    def source(self, item, parent, ctes, sources):
+        if item["k"] == "table":
+            nm = item["name"].lower()
+            if item["args"] is not None:
+                for a in item["args"]:
+                    self.expr(a, _Scope(list(sources), parent, ctes))
+                if nm in TABLE_FUNCS:
+                    sources.append(_Src(item["alias"] or item["name"], [_Col(c) for c in TABLE_FUNCS[nm]]))
+                    return
+                self.unresolved(f"table-valued function {item['name']}() is not supported by the type check")
+                sources.append(_Src(item["alias"] or item["name"], []))
+                return
+            if nm in ctes:
+                cols = ctes[nm]
+                if cols is None:
+                    cols = []
+                sources.append(_Src(item["alias"] or item["name"], list(cols)))
+                return
+            if nm in self.tables:
+                t = self.tables[nm]
+                sources.append(_Src(item["alias"] or t, [_Col(c, {(t, c)}) for c in self.header[t]]))
+                return
+            self.unresolved(f"{item['name']} is not a fixture table or CTE of the query (views and other tables "
+                            f"cannot be resolved)")
+            sources.append(_Src(item["alias"] or item["name"], []))
+        elif item["k"] == "subsrc":
+            cols = self.select(item["sel"], parent, ctes)
+            sources.append(_Src(item["alias"], cols))
+        elif item["k"] == "nested":
+            inner = []
+            self.from_(item["src"], parent, ctes, inner)
+            if item["alias"]:
+                sources.append(_Src(item["alias"], [c for s in inner for c in s.cols]))
+            else:
+                sources.extend(inner)
+
+    def window(self, spec, sc):
+        for e in spec.get("part", []) + spec.get("order", []):
+            self.expr(e, sc)
+        for e in spec.get("frame", []):
+            self.expr(e, sc)
+
+    # names ----------------------------------------------------------------------------------------------------------
+    def lookup(self, e, sc, prefer_alias=False):
+        q = e["q"].lower() if e["q"] else None
+        name = e["name"].lower()
+        s = sc
+        while s is not None:
+            if q is None and prefer_alias and name in s.aliases:
+                return s.aliases[name]
+            if q is not None:
+                hits = [src for src in s.sources if src.alias == q]
+                if hits:
+                    cols = [c for c in hits[0].cols if c.name.lower() == name]
+                    if cols:
+                        return cols[0].orig, cols[0].lits
+                    if name in ("rowid", "oid", "_rowid_"):
+                        return frozenset(), frozenset()
+                    self.unresolved(f"{e['q']}.{e['name']}: no such column")
+                    return frozenset(), frozenset()
+            else:
+                cols = [c for src in s.sources for c in src.cols if c.name.lower() == name]
+                if cols:
+                    return (frozenset().union(*(c.orig for c in cols)), frozenset().union(*(c.lits for c in cols)))
+                if name in s.aliases:
+                    return s.aliases[name]
+            s = s.parent
+        if name in ("rowid", "oid", "_rowid_") and q is None:
+            return frozenset(), frozenset()
+        full = f"{e['q']}.{e['name']}" if e["q"] else e["name"]
+        self.unresolved(f"the origin of column {full} cannot be resolved" +
+                        (" (a double-quoted name that is no column; write text in single quotes)" if e["quoted"] else ""))
+        return frozenset(), frozenset()
+
+    # expressions ----------------------------------------------------------------------------------------------------
+    def truth(self, e, sc, where):
+        o, _l = self.expr(e, sc)
+        self.numeric_use(o, f"used as a truth value in {where}")
+
+    def expr(self, e, sc, prefer_alias=False):
+        """(origins, literal spans) flowing out of the expression; records numeric uses and probe literals."""
+        k = e["k"]
+        E = frozenset()
+        if k == "lit":
+            if e["typ"] == "str" and NUM_TEXT.match(e["text"]):
+                return E, frozenset({e["span"]})
+            return E, E
+        if k == "col":
+            return self.lookup(e, sc, prefer_alias)
+        if k == "wrap":
+            return self.expr(e["e"], sc, prefer_alias)
+        if k == "neg":
+            o, l = self.expr(e["e"], sc)
+            self.numeric_use(o, f"unary '{e['op']}'")
+            self.combine([(o, l)])
+            return E, E
+        if k == "arith":
+            fl = [self.expr(e["l"], sc), self.expr(e["r"], sc)]
+            for o, _l in fl:
+                self.numeric_use(o, f"'{e['op']}'")
+            self.combine(fl)
+            return E, E
+        if k == "cmp":
+            if e["l"]["k"] == "row" or e["r"]["k"] == "row":
+                ls = e["l"]["items"] if e["l"]["k"] == "row" else [e["l"]]
+                rs = e["r"]["items"] if e["r"]["k"] == "row" else [e["r"]]
+                if len(ls) != len(rs):
+                    self.unresolved("row values of different sizes are compared")
+                for a, b in zip(ls, rs):
+                    self.expr({"k": "cmp", "op": e["op"], "l": a, "r": b}, sc)
+                return E, E
+            fl = [self.expr(e["l"], sc), self.expr(e["r"], sc)]
+            if e["op"] in ORDER_OPS:
+                for o, _l in fl:
+                    self.numeric_use(o, f"'{e['op']}'")
+            self.combine(fl)
+            return E, E
+        if k == "between":
+            fl = [self.expr(e["e"], sc), self.expr(e["lo"], sc), self.expr(e["hi"], sc)]
+            for o, _l in fl:
+                self.numeric_use(o, "BETWEEN")
+            self.combine(fl)
+            return E, E
+        if k == "in":
+            left = self.expr(e["e"], sc)
+            if e["items"] is not None:
+                for it in e["items"]:
+                    self.combine([left, self.expr(it, sc)])
+            elif e["sel"] is not None:
+                cols = self.select(e["sel"], sc, sc.ctes)
+                if cols:
+                    self.combine([left, (cols[0].orig, cols[0].lits)])
+            else:
+                fake = {"k": "table", "name": e["table"], "args": None, "alias": None}
+                tmp = []
+                self.source(fake, sc, sc.ctes, tmp)
+                if tmp and tmp[0].cols:
+                    self.combine([left, (tmp[0].cols[0].orig, tmp[0].cols[0].lits)])
+            return E, E
+        if k == "like":
+            self.expr(e["l"], sc)
+            self.expr(e["r"], sc)
+            if e["esc"] is not None:
+                self.expr(e["esc"], sc)
+            return E, E
+        if k == "isnull":
+            self.expr(e["e"], sc)
+            return E, E
+        if k == "logic":
+            for a in e["args"]:
+                o, _l = self.expr(a, sc)
+                self.numeric_use(o, f"used as a truth value with {e['op'].upper()}")
+            return E, E
+        if k == "concat":
+            for a in e["args"]:
+                self.expr(a, sc)
+            return E, E
+        if k == "row":
+            for it in e["items"]:
+                self.expr(it, sc)
+            return E, E
+        if k == "case":
+            base = self.expr(e["base"], sc) if e["base"] is not None else None
+            outs = []
+            for c, t in e["whens"]:
+                if base is not None:
+                    self.combine([base, self.expr(c, sc)])
+                else:
+                    self.truth(c, sc, "CASE WHEN")
+                outs.append(self.expr(t, sc))
+            if e["else"] is not None:
+                outs.append(self.expr(e["else"], sc))
+            return frozenset().union(*(o for o, _l in outs)), frozenset().union(*(l for _o, l in outs))
+        if k == "cast":
+            o, l = self.expr(e["e"], sc)
+            if any(x in e["typ"] for x in NUMERIC_TYPES):
+                self.numeric_use(o, f"CAST to {e['typ']}")
+                self.combine([(o, l)])
+                return E, E
+            if "CHAR" in e["typ"] or "CLOB" in e["typ"] or "TEXT" in e["typ"]:
+                return o, E
+            return o, l
+        if k == "subq":
+            cols = self.select(e["sel"], sc, sc.ctes)
+            return (cols[0].orig, cols[0].lits) if cols else (E, E)
+        if k == "exists":
+            self.select(e["sel"], sc, sc.ctes)
+            return E, E
+        if k == "func":
+            return self.func(e, sc)
+        self.unresolved(f"unsupported expression {k}")
+        return E, E
+
+    def func(self, e, sc):
+        E = frozenset()
+        name = e["name"]
+        fl = [self.expr(a, sc) for a in e["args"]]
+        for t in e.get("aorder", []):
+            self.expr(t, sc)
+        if e["filter"] is not None:
+            self.truth(e["filter"], sc, "FILTER")
+        if e["over"] is not None:
+            self.window(e["over"], sc)
+        if name in NUMERIC_FUNCS:
+            for o, _l in fl:
+                self.numeric_use(o, f"{name.upper()}()")
+            self.combine(fl)
+            return E, E
+        if name in FORMAT_FUNCS:
+            fmt = e["args"][0] if e["args"] else None
+            if not (fmt and fmt["k"] == "lit" and fmt["typ"] == "str"):
+                for o, _l in fl[1:]:
+                    self.numeric_use(o, f"{name}() with a computed format")
+                return E, E
+            i = 1
+            for conv, stars in _fmt_convs(fmt["text"]):
+                for _s in range(stars):
+                    if i < len(fl):
+                        self.numeric_use(fl[i][0], f"{name}() width or precision '*'")
+                    i += 1
+                if conv == "%":
+                    continue
+                if i < len(fl) and conv not in TEXT_CONVERSIONS:
+                    self.numeric_use(fl[i][0], f"{name}() conversion %{conv}")
+                    self.combine([fl[i]])
+                i += 1
+            return E, E
+        if name in FLOW_ALL and not (name in ("min", "max") and e["over"] is None and len(fl) == 0):
+            return frozenset().union(*(o for o, _l in fl)) if fl else E, frozenset().union(*(l for _o, l in fl)) if fl else E
+        if name in FLOW_FIRST and fl:
+            return fl[0]
+        if name in FLOW_IIF_TAIL and len(fl) >= 2:
+            self.numeric_use(fl[0][0], f"used as a truth value in {name.upper()}()")
+            rest = fl[1:]
+            return frozenset().union(*(o for o, _l in rest)), frozenset().union(*(l for _o, l in rest))
+        return E, E
+
+
+def analyze(sql, tables, declared=None, typing=None):
+    a = Analyzer(sql, tables, declared, typing)
+    try:
+        tree = parse(sql)
+    except Unreadable as ex:
+        return {"problems": [f"the type check cannot read the query ({ex}); write it as a plain SELECT"],
+                "text_uses": [], "literals": []}
+    except RecursionError:
+        return {"problems": ["the type check cannot read the query (nested too deeply)"], "text_uses": [], "literals": []}
+    a.select(tree, None, {})
+    return {"problems": list(dict.fromkeys(a.problems)), "text_uses": list(dict.fromkeys(a.text_uses)),
+            "literals": sorted(a.literals)}

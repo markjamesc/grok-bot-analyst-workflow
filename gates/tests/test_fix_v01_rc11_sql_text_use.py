@@ -28,31 +28,36 @@ def ORD():
 
 
 class TextUse(unittest.TestCase):
-    def refused(self, q, decl, tables=None):
+    def refused(self, q, decl, tables=None, msg=MSG):
         header, prob = SP.run_on_fixture(q, tables or ORD(), (), decl)
         self.assertIsNone(header, q)
-        self.assertIn(MSG, prob)
+        self.assertIn(msg, prob)
         return prob
 
     def test_v10_a4_reproduction_pooled_collision_does_not_make_a_quantity_text(self):   # rc10-fail
+        # rc12 (review recheck v11, SQL): refused at the root: o.amount's own values look numeric, so it cannot be declared text
         prob = self.refused("SELECT id FROM o WHERE amount > 10", ["o.amount", "o.batch"],
-                            {"o": T(["id", "amount", "batch"], [["a", "5", "5.0"], ["b", "20", "x"]])})
+                            {"o": T(["id", "amount", "batch"], [["a", "5", "5.0"], ["b", "20", "x"]])},
+                            msg="values look numeric; declare it numeric")
         self.assertIn("o.amount", prob)
 
     def test_v10_a4_reproduction_numeric_printf_flag(self):                              # rc10-fail
         self.refused("SELECT id, printf('%d', amount > 10) AS f FROM o", ["o.amount", "o.batch"],
-                     {"o": T(["id", "amount", "batch"], [["a", "5", "5.0"], ["b", "20", "x"]])})
+                     {"o": T(["id", "amount", "batch"], [["a", "5", "5.0"], ["b", "20", "x"]])},
+                     msg="values look numeric; declare it numeric")             # rc12 (review recheck v11, SQL): declaration value check
 
     def test_ordering_and_between_are_refused(self):                                     # rc10-fail
         for q in ("SELECT id FROM o WHERE amount >= 10", "SELECT id FROM o WHERE amount < '6'",
                   "SELECT id FROM o WHERE amount BETWEEN 1 AND 9", "SELECT id FROM o WHERE 3 NOT BETWEEN amount AND 9",
-                  "SELECT id FROM o WHERE o.amount NOT BETWEEN 1 AND 9", "SELECT id FROM o ORDER BY id LIMIT (amount > 1)"):
+                  "SELECT id FROM o WHERE o.amount NOT BETWEEN 1 AND 9"):
             self.refused(q, ["o.amount"])
+        # rc12 (review recheck v11, SQL): LIMIT cannot name a column (the engine refuses it too); the type check refuses it as unresolved
+        self.refused("SELECT id FROM o ORDER BY id LIMIT (amount > 1)", ["o.amount"], msg="cannot be resolved")
 
     def test_arithmetic_aggregates_cast_and_numeric_format_are_refused(self):            # rc10-fail
         for q in ("SELECT amount * 2 AS d FROM o", "SELECT -amount AS d FROM o", "SELECT SUM(amount) AS s FROM o",
-                  "SELECT AVG(amount) AS s FROM o", "SELECT MIN(amount) AS s FROM o", "SELECT max(o.amount) AS s FROM o",
-                  "SELECT TOTAL(amount) AS s FROM o", "SELECT CAST(amount AS REAL) AS s FROM o",
+                  "SELECT AVG(amount) AS s FROM o",
+                  "SELECT TOTAL(amount) AS s FROM o",                 # rc12 (review recheck v11, SQL): MIN/MAX on text are allowed (lexical) "SELECT CAST(amount AS REAL) AS s FROM o",
                   "SELECT CAST(amount AS INTEGER) AS s FROM o", "SELECT printf('%.2f', amount) AS s FROM o",
                   "SELECT format('%d items', amount) AS s FROM o", "SELECT round(amount, 1) AS s FROM o",
                   "SELECT abs(amount) AS s FROM o"):
