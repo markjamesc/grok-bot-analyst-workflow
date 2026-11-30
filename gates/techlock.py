@@ -122,6 +122,47 @@ def _close_ok(root, ref, gid, before=None):
     return True, f"close of {gid} PASS"
 
 
+def _lp_counted(LP, c):
+    return (c.get("check") not in LP.NOT_COUNTED.get(c.get("gate"), {})) if c.get("gate") in LP.NOT_COUNTED else True
+
+
+def _packet_stage(root, p):
+    from gates.packet import parse_packet
+    full = safe_rel(root, p.get("path") or "") if text(p.get("path")) else None
+    try:
+        with open(full, encoding="utf-8") as fh:
+            st = (parse_packet(fh.read()).get("STAGE") or [""])[0].strip().upper()
+    except (OSError, TypeError, UnicodeDecodeError):
+        return None
+    return {"2F": 2}.get(st, int(st) if st.isdigit() else None)
+
+
+def _close_recheck(root, gid, stage):
+    """rc3 review B3: gates.close.close_check re-run now. Its gate-record checks must PASS on the current files; its packet
+    checks (no captured reply waiting, no sent packet unanswered) are applied to this stage's and earlier packets, so a
+    later stage's packet in flight does not undo an earlier stage's lock."""
+    from gates import close as C
+    cc = C.close_check(root, gid)
+    bad = [c["check"] for c in cc["checks"] if c["result"] != PASS and c["check"].endswith("PASS and current")]
+    idx, _ = load_json_strict(os.path.join(root, "artifacts/packets/index.json"))
+    pk = idx.get("packets") if isinstance(idx, dict) and isinstance(idx.get("packets"), list) else []
+    g0, _ = load_json_strict(os.path.join(root, "artifacts/gates/G0.json"))
+    cap = set(g0.get("captured") or []) if isinstance(g0, dict) and isinstance(g0.get("captured"), list) else set()
+    if not isinstance(g0, dict) or "result" not in g0:
+        bad.append("G0 record missing")
+    for p in pk:
+        if not isinstance(p, dict) or any(k in p for k in ("superseded_by", "superseded_reason", "superseded_at")):
+            continue
+        ps = _packet_stage(root, p)
+        if ps is not None and ps > int(stage):
+            continue
+        if p.get("status") == "sent":
+            bad.append(f"sent, not answered: {p.get('id')}")
+        if p.get("id") in cap:
+            bad.append(f"captured, not promoted: {p.get('id')}")
+    return (not bad), (f"close of {gid} re-run now FAILs: {bad[:5]}" if bad else f"close of {gid} re-run PASS")
+
+
 def _run_id(root, run):
     if text(run):
         return run
@@ -208,6 +249,10 @@ def lock(root, stage, expect=None, ledger=None, run=None):
         raise Refused(f"{rel} exists; a new lock is a new version (supersede it first)")
     if expect is not None:
         H.check_prefix(led, expect)
+    st, _ = load_json_strict(os.path.join(root, H.STATE))
+    declared = st.get("run") if isinstance(st, dict) and text(st.get("run")) else None
+    if declared is not None and text(run) and run != declared:
+        raise Refused(f"--run {run!r} is not this project's declared run {declared!r}")
     pre, rd = preconditions(root, stage)
     bad = [f"{n}: {d}" for n, ok, d in pre if not ok]
     if bad:
@@ -220,6 +265,12 @@ def lock(root, stage, expect=None, ledger=None, run=None):
         if cc["result"] != PASS:
             raise Refused(f"Stage {stage} technical lock refused; close of {gid} not PASS")
         closes.append(ref_of(root, C.record_close(root, cc)))
+    if declared is None:      # rc3: the first technical lock declares the project's run (identity is always required)
+        os.makedirs(os.path.join(root, os.path.dirname(H.STATE)), exist_ok=True)
+        st = dict(st) if isinstance(st, dict) else {}
+        st["run"] = _run_id(root, run)
+        with open(os.path.join(root, H.STATE), "w", encoding="utf-8") as fh:
+            json.dump(st, fh, indent=2)
     t = now_utc()
     stamp = t.replace(":", "").replace("-", "") + "_" + secrets.token_hex(3)
     rrec = {k: rd[k] for k in ("tool", "stage", "phase", "result", "counts", "checked_at_utc")}
@@ -425,16 +476,36 @@ def _recomputed(root, stage, rec, t):
         ok, det = _close_ok(root, refs[-1], gid, before=t)
         if not ok:
             probs.append(det)
+        # rc3 review B3: the close predicate is re-run now (gates.close.close_check), scoped to this stage's packets
+        okc, detc = _close_recheck(root, gid, stage)
+        if not okc:
+            probs.append(detc)
     if stage == "3":
+        from gates import lockprecheck as LP
         lpr = rec.get("lockprecheck") if isinstance(rec.get("lockprecheck"), dict) else {}
         lrec, _ = load_json_strict(os.path.join(root, lpr.get("path", ""))) if safe_rel(root, lpr.get("path", "") or "") else (None, "")
-        lchk = lrec.get("checks") if isinstance(lrec, dict) and isinstance(lrec.get("checks"), list) else []
-        lbad = [c.get("check") for c in lchk if isinstance(c, dict) and c.get("counted", True) and c.get("result") != PASS]
+        lchk = [c for c in (lrec.get("checks") if isinstance(lrec, dict) and isinstance(lrec.get("checks"), list) else [])
+                if isinstance(c, dict)]
+        # rc3 review B3: whether a check counts is decided by the tool's NOT_COUNTED list, never by the record's flag
+        lbad = [c.get("check") for c in lchk if _lp_counted(LP, c) and c.get("result") != PASS]
         if not isinstance(lrec, dict) or not lchk or lbad or lrec.get("failing") or (lrec.get("readiness") or {}).get("result") != PASS:
             probs.append(f"recorded lock precheck has failing counted checks or no checks ({lbad[:4]})")
+        # rc3 review B3: the fixture exercise is re-run now; the recorded check names must be exactly the required ones
+        now = LP.fixture_exercise(root)
+        if now.get("result") != PASS:
+            probs.append(f"lock precheck re-run now FAILs: {now.get('failing', [])[:4]}")
+        want = sorted((c["gate"], c["check"]) for c in now.get("checks", []))
+        have = sorted((c.get("gate"), c.get("check")) for c in lchk)
+        if want != have:
+            probs.append(f"recorded lock precheck does not list the required checks (missing {sorted(set(want) - set(have))[:3]}, "
+                         f"extra {sorted(set(have) - set(want))[:3]})")
+    # rc3 review: run identity is always required. The first technical lock declares the run in artifacts/handoff/state.json
+    # (when the project has none); every receipt must name exactly that run.
     st, _ = load_json_strict(os.path.join(root, H.STATE))
     declared = st.get("run") if isinstance(st, dict) and text(st.get("run")) else None
-    if declared is not None and rec.get("run") != declared:
+    if declared is None:
+        probs.append(f"run identity: no run declared in {H.STATE}")
+    elif rec.get("run") != declared:
         probs.append(f"run {rec.get('run')!r} is not this project's run {declared!r}")
     pobj, _ = load_json_strict(os.path.join(root, PIN))
     pin = rec.get("pin") if isinstance(rec.get("pin"), dict) else {}
