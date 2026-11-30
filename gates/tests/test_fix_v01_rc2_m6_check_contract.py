@@ -152,7 +152,8 @@ class CheckContractBehaviour(unittest.TestCase):
         _edit(r, DESIGN, lambda d: d["design_choices"][1].update(fixture_row={"customer_id": "c1"}))
         c = self.check(r, FIX)
         self.assertEqual(c["result"], "FAIL")
-        self.assertIn("chosen reading", c["detail"])
+        # rc3 review M6: actions are derived from each reading's rule, so on c1 the declared "hold" contradicts the rule
+        self.assertIn("its rule gives 'expand'", c["detail"])
 
 
 if __name__ == "__main__":

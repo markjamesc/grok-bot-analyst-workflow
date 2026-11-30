@@ -12,10 +12,14 @@ rc2 review M6: what is checked is what is done, not what is declared.
     schema) must include every declared column; any other producer must contain every declared column name. Every
     G3S source gate in artifacts/stage3/source_gates/manifest.json must be covered by a check whose producer is that
     gate's SQL (an omitted check is no longer invisible: the E7 lesson).
-  * Overbroad stops come from the actual fixture reach: every stop states a machine condition `when`; for a stop whose
-    scope reaches the fixtures the condition is evaluated on every fixture input; the declared hits_fixtures must equal
+  * Overbroad stops come from the actual fixture reach: every stop states a machine condition `when`, evaluated on every
+    fixture input whatever the declared scope (rc3: no scope "snapshot" bypass); the declared hits_fixtures must equal
     the computed reach, and the reach must not include a fixture expected to complete (one with a worked answer whose
     expected_outcome is not "stop"): the C17 lesson.
+  * rc3: a SQL producer is verified by its result: fixture_runs [{tables {name: fixtures/*.csv ref}, expected:
+    fixtures/*.csv ref}] are executed in memory under the SELECT-only rules (no snapshot, no database file); the result
+    must equal the expected rows, with one run that returns rows and one that returns none; a stop's `when` must agree
+    with whether its query returns rows.
   * Fixture negatives are verified by content (the named fixture really holds that case), and "not applicable" needs a
     valid reason: {reason, absent_columns} where the columns are absent from every fixture input and the Stage 2F
     structure, and (for the name categories) no name-like column exists at all. lost_or_duplicated_rows is never
@@ -119,6 +123,75 @@ def _all_columns(root, fx):
     return cols
 
 
+FIXTURE_DIR = "fixtures/"
+
+
+def _typed_str(v):
+    x = SP._typed(v)
+    if isinstance(x, (int, float)) and not isinstance(x, bool):
+        return repr(float(x))
+    return "" if x is None else str(x)
+
+
+def _fixture_table(root, ref):
+    """(header, rows) of a synthetic fixture table: a current CSV under fixtures/ only (never data/, never a database)."""
+    p = ref.get("path") if isinstance(ref, dict) else None
+    if not (text(p) and p.startswith(FIXTURE_DIR) and p.endswith(".csv") and ".." not in p):
+        return None, f"{p!r} is not a fixture CSV under {FIXTURE_DIR}"
+    from gates.common import ref_current
+    if not ref_current(root, ref):
+        return None, f"{p} missing or changed (hash)"
+    return _csv(root, ref), None
+
+
+def sql_result_problem(root, x, body, sql_path):
+    """rc3 review M6: a SQL producer is verified by its result on synthetic fixtures (in memory). Every SQL check carries
+    fixture_runs [{tables {name: fixture CSV ref}, expected: fixture CSV ref}]: the query must return exactly the expected
+    rows (columns and rows, order ignored), with at least one run where it returns rows (the check catches its case) and
+    one where it returns none. For a stop, the machine condition `when` evaluated on the run's tables must agree with
+    whether the query returns rows."""
+    runs = x.get("fixture_runs")
+    if not (isinstance(runs, list) and runs):
+        return f"{sql_path}: no fixture_runs (a SQL producer is verified by its result on synthetic fixtures)"
+    fired = []
+    for i, run in enumerate(runs):
+        run = run if isinstance(run, dict) else {}
+        tabs = run.get("tables") if isinstance(run.get("tables"), dict) else {}
+        loaded = {}
+        for name, ref in tabs.items():
+            tb, prob = _fixture_table(root, ref)
+            if prob or tb is None:
+                return f"{sql_path} run {i + 1}: table {name}: {prob or 'not readable'}"
+            loaded[name] = tb
+        exp, prob = _fixture_table(root, run.get("expected"))
+        if prob or exp is None or not loaded:
+            return f"{sql_path} run {i + 1}: expected result {prob or 'not readable'}" if (prob or exp is None) else \
+                f"{sql_path} run {i + 1}: no fixture tables"
+        header, rows = SP.run_on_fixture(body, loaded)
+        if header is None:
+            return f"{sql_path} run {i + 1}: {rows}"
+        if header != exp[0]:
+            return f"{sql_path} run {i + 1}: result columns {header} != expected {exp[0]}"
+        got = sorted(tuple(_typed_str(v) for v in r) for r in rows)
+        want = sorted(tuple(_typed_str(r.get(c)) for c in exp[0]) for r in exp[1])
+        if got != want:
+            return f"{sql_path} run {i + 1}: result ({len(got)} row(s)) differs from the expected result ({len(want)} row(s))"
+        fired.append(bool(rows))
+        if x.get("kind") == "stop":
+            w = x.get("when") if isinstance(x.get("when"), dict) else {}
+            col = w.get("column")
+            hit = [t for t in loaded.values() if col in t[0]]
+            if not hit:
+                return f"{sql_path} run {i + 1}: when column {col!r} is in no fixture table of the run"
+            by_when = any(_match(r.get(col), w.get("op"), w.get("value")) for t in hit for r in t[1])
+            if by_when != bool(rows):
+                return (f"{sql_path} run {i + 1}: the stop's condition `when` {'holds' if by_when else 'does not hold'} but the "
+                        f"query {'returns rows' if rows else 'returns none'} (when is not the producer's behaviour)")
+    if not (any(fired) and not all(fired)):
+        return f"{sql_path}: fixture_runs must include a run where the query returns rows and one where it returns none"
+    return None
+
+
 def _producer_problem(root, x, tables):
     prod = x.get("producer")
     p = prod.get("path") if isinstance(prod, dict) else None
@@ -133,7 +206,9 @@ def _producer_problem(root, x, tables):
         if prob:
             return f"{p}: result columns cannot be read ({prob})", p
         gone = [c for c in cols if c not in names]
-        return (f"{p} does not produce {gone} (result columns {names})" if gone else None), p
+        if gone:
+            return f"{p} does not produce {gone} (result columns {names})", p
+        return sql_result_problem(root, x, body, p), p
     gone = [c for c in cols if not re.search(r"(?<![A-Za-z0-9_])" + re.escape(c) + r"(?![A-Za-z0-9_])", body)]
     return (f"{p} never names {gone}" if gone else None), p
 
@@ -221,13 +296,21 @@ def contract_checks(g, d):
         if p:
             g.use(p)
             produced.add(p)
+        for run in x.get("fixture_runs") if isinstance(x.get("fixture_runs"), list) else []:
+            refs = list(((run or {}).get("tables") or {}).values()) + [(run or {}).get("expected")] if isinstance(run, dict) else []
+            for rf in refs:
+                rp = rf.get("path") if isinstance(rf, dict) else None
+                if text(rp) and rp.startswith(FIXTURE_DIR) and safe_rel(root, rp):
+                    g.use(rp)
         if x.get("scope") not in SCOPES:
             scope_bad.append(f"{cid}: scope {x.get('scope')!r}")
         if x.get("kind") == "stop":
             reach, rprob = stop_reach(root, x, fx)
             if rprob:
                 overbroad.append(f"{cid}: {rprob}")
-            elif x.get("scope") in ("fixtures", "both"):
+            else:
+                # rc3 review M6: the reach is computed whatever the declared scope (no scope:"snapshot" bypass); a fixture
+                # models the snapshot, so a stop that would fire on a completing fixture is overbroad on the snapshot too.
                 hits = x.get("hits_fixtures")
                 bad = [h for h in reach if _expected_complete(fx[h])]
                 if not isinstance(hits, list) or sorted(hits) != sorted(reach):
@@ -247,7 +330,7 @@ def contract_checks(g, d):
     g.add("Check contract: every producer exists", bool(checks) and not noprod and not uncovered,
           "; ".join(filter(None, [f"producer problems: {noprod[:5]}" if noprod else "",
                                   f"source gates with no contract check: {uncovered}" if uncovered else ""]))
-          or "every producer exists, produces its declared columns, and every source gate is covered")
+          or "every producer exists, produces its declared columns (SQL: and its expected result on synthetic fixtures), and every source gate is covered")
     g.add("Check contract: every scope stated", bool(checks) and not scope_bad, f"{scope_bad[:5]}" if scope_bad else f"scopes in {SCOPES}")
     g.add("Check contract: no stop rule reaches a fixture expected to complete", bool(checks) and not overbroad,
           f"overbroad stop: {overbroad[:5]}" if overbroad else "stop reach computed on the fixture inputs")

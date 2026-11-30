@@ -95,23 +95,23 @@ def stage3_checks(g, d):
 
 
 def _interpretation_problem(root, x, d):
-    """rc2 review M6: an interpretation-sensitive choice shows, on its fixture, that the readings give different actions.
-    x: {fixture, fixture_row {key: value}, action_column, interpretations [{reading, action, chosen?}] (two or more,
-    exactly one chosen)}. The fixture's worked answer row must hold the chosen reading's action, and at least one other
-    reading's action must differ from it."""
+    """rc2 review M6, rc3: an interpretation-sensitive choice shows, on its fixture, that the readings give different
+    actions, and the actions are DERIVED, not declared. x: {fixture, fixture_row {key: value}, action_column,
+    interpretations [{reading, rule {column, op, value, then, else}, action?, chosen?}] (two or more, exactly one chosen)}.
+    Each reading's action is computed by applying its rule to the fixture's worked-answer row; a declared action must
+    equal the derived one; at least two readings must derive different actions, and the worked answer must hold the
+    chosen reading's derived action."""
+    from gates.check_contract import OPS, _match
     fx = [f for f in d.get("fixtures", []) if isinstance(f, dict) and f.get("id") == x.get("fixture")]
     its = x.get("interpretations")
     row, col = x.get("fixture_row"), x.get("action_column")
-    if not (isinstance(its, list) and len(its) >= 2 and all(isinstance(i, dict) and text(i.get("reading")) and text(i.get("action"))
-                                                          for i in its)):
-        return "interpretations [{reading, action, chosen?}] (two or more) missing"
+    if not (isinstance(its, list) and len(its) >= 2 and all(isinstance(i, dict) and text(i.get("reading")) for i in its)):
+        return "interpretations [{reading, rule, chosen?}] (two or more) missing"
     chosen = [i for i in its if i.get("chosen") is True]
     if len(chosen) != 1:
         return "exactly one interpretation must be chosen"
     if not (isinstance(row, dict) and row and text(col)):
         return "fixture_row {key: value} and action_column missing"
-    if not any(i["action"] != chosen[0]["action"] for i in its):
-        return "the readings give the same action on this fixture (not interpretation-sensitive here)"
     wa = _table(root, fx[0].get("worked_answer")) if fx else None
     if wa is None:
         return "fixture worked answer not readable"
@@ -121,8 +121,23 @@ def _interpretation_problem(root, x, d):
     hit = [r for r in rows if all((r.get(k) or "").strip() == str(v).strip() for k, v in row.items())]
     if len(hit) != 1:
         return f"fixture_row matches {len(hit)} worked-answer rows (needs exactly one)"
-    if (hit[0].get(col) or "").strip() != chosen[0]["action"].strip():
-        return "the worked answer does not hold the chosen reading's action"
+    derived = []
+    for i in its:
+        ru = i.get("rule")
+        if not (isinstance(ru, dict) and text(ru.get("column")) and ru.get("op") in OPS and text(ru.get("then"))
+                and text(ru.get("else")) and ("value" in ru or ru.get("op") == "is_empty")):
+            return f"reading {i.get('reading')!r}: rule {{column, op, value, then, else}} missing (the action is derived, not declared)"
+        if ru["column"] not in header:
+            return f"reading {i.get('reading')!r}: rule column {ru['column']!r} not in the worked answer"
+        act = ru["then"] if _match(hit[0].get(ru["column"]), ru["op"], ru.get("value")) else ru["else"]
+        if "action" in i and str(i.get("action")).strip() != act:
+            return f"reading {i.get('reading')!r}: declared action {i.get('action')!r} but its rule gives {act!r}"
+        derived.append((i, act))
+    ch = [a for i, a in derived if i.get("chosen") is True][0]
+    if not any(a != ch for _, a in derived):
+        return "the readings derive the same action on this fixture (not interpretation-sensitive here)"
+    if (hit[0].get(col) or "").strip() != ch.strip():
+        return "the worked answer does not hold the chosen reading's derived action"
     return None
 
 

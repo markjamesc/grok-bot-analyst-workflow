@@ -171,8 +171,14 @@ class Package(unittest.TestCase):
         c = self.check(r, OVERBROAD)
         self.assertEqual(c["result"], "FAIL")
         self.assertIn("computed reach ['F1']", c["detail"])
-        # a stop bounded to the snapshot does not reach the fixtures
+        # rc3 review M6 (stricter): declaring the stop's scope as the snapshot no longer skips the reach; the fixtures model
+        # the snapshot, so the same condition is still overbroad
         _edit(r, CONTRACT, lambda c: c["checks"][-1].update(scope="snapshot"))
+        c = self.check(r, OVERBROAD)
+        self.assertEqual(c["result"], "FAIL")
+        self.assertIn("computed reach ['F1']", c["detail"])
+        # a stop whose condition reaches no completing fixture passes (whatever its scope)
+        _edit(r, CONTRACT, lambda c: c["checks"][-1].update(when={"column": "customer_id", "op": "==", "value": "c9"}))
         self.assertEqual(self.check(r, OVERBROAD)["result"], "PASS")
 
 

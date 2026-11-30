@@ -266,8 +266,10 @@ def add_stage3(root, sql_overrides=None, design_extra=None):
                   {"id": "DC2", "choice": "sum order amount per customer and expand only strictly above the threshold",
                    "basis": {"kind": "framing", "quote": "Order amount per customer"}, "interpretation_sensitive": True, "fixture": "F1",
                    "fixture_row": {"customer_id": "c3"}, "action_column": "decision",
-                   "interpretations": [{"reading": "strictly above TH1 (c3 totals exactly 10)", "action": "hold", "chosen": True},
-                                       {"reading": "at or above TH1", "action": "expand"}]}],
+                   "interpretations": [{"reading": "strictly above TH1 (c3 totals exactly 10)", "action": "hold", "chosen": True,
+                                        "rule": {"column": "total", "op": ">", "value": 10, "then": "expand", "else": "hold"}},
+                                       {"reading": "at or above TH1", "action": "expand",
+                                        "rule": {"column": "total", "op": ">=", "value": 10, "then": "expand", "else": "hold"}}]}],
               "review_subjects": ["artifacts/stage3_grok_design.json", "artifacts/stage3_locked_design.json"]}
     design.update(design_extra or {})
     wj(root, "artifacts/stage3_grok_design.json", design)
@@ -292,18 +294,53 @@ SQL_COLUMNS = {"completeness": ["problem"], "keys": ["id", "n"], "joins": ["id"]
 STOP_SQL = "SELECT id, amount FROM orders WHERE amount < 0"
 
 
+CUSTOMERS_OK = "id\nc1\nc2\nc3\n"
+# rc3 M6: synthetic fixture tables for running each SQL producer in memory: (tables, expected) per run; one run where the
+# query returns rows and one where it returns none.
+FIXTURE_TABLES = {
+    "fixtures/sql/orders_ok.csv": CSV_ORDERS,
+    "fixtures/sql/orders_dup.csv": CSV_ORDERS + "3,c2,7\n",
+    "fixtures/sql/orders_orphan.csv": CSV_ORDERS + "5,c9,1\n",
+    "fixtures/sql/orders_negative.csv": "id,customer_id,amount\n1,c1,10\n2,c1,5.5\n3,c2,7\n4,c3,-1\n",
+    "fixtures/sql/customers_ok.csv": CUSTOMERS_OK,
+    "fixtures/sql/customers_short.csv": "id\nc1\nc2\n",
+}
+SQL_RUNS = {   # producer id -> [(orders, customers, expected csv)]
+    "completeness": [("orders_ok", "customers_ok", "problem\n"), ("orders_dup", "customers_ok", "problem\norders short\n")],
+    "keys": [("orders_ok", "customers_ok", "id,n\n"), ("orders_dup", "customers_ok", "id,n\n3,2\n")],
+    "joins": [("orders_ok", "customers_ok", "id\n"), ("orders_orphan", "customers_ok", "id\n5\n")],
+    "counts": [("orders_ok", "customers_ok", "t\n"), ("orders_ok", "customers_short", "t\ncustomers\n")],
+    "STOP_negative_amount": [("orders_ok", "customers_ok", "id,amount\n"), ("orders_negative", "customers_ok", "id,amount\n4,-1\n")],
+}
+
+
+def fixture_runs(root, pid):
+    """rc3 M6: fixture_runs for one SQL producer (writes the synthetic fixture tables and expected results)."""
+    for rel, body in FIXTURE_TABLES.items():
+        if not os.path.exists(os.path.join(root, rel)):
+            wt(root, rel, body)
+    out = []
+    for i, (o, c, exp) in enumerate(SQL_RUNS[pid]):
+        e = wt(root, f"fixtures/sql/expected_{pid}_{i + 1}.csv", exp)
+        out.append({"tables": {"orders": ref(root, f"fixtures/sql/{o}.csv"), "customers": ref(root, f"fixtures/sql/{c}.csv")},
+                    "expected": e})
+    return out
+
+
 def add_check_contract(root, gates, extra=None, negatives=None):
     """Synthetic check contract (FIX_PLAN_v01 item 4): every rule names its producer, columns, consumer, stage, scope.
     rc2 M6: the declared columns are the ones each producer really returns; the stop has a machine condition; every
     negative is a fixture that holds the case or a verifiable not_applicable."""
     checks = [{"id": f"C_{g['id']}", "rule": f"{g['check']} check on the frozen snapshot", "producer": {"path": g["sql"]["path"]},
                "columns": SQL_COLUMNS.get(g["id"], ["violations"]), "consumer": "G3S", "stage": "3", "scope": "snapshot",
-               "failing_example": "one violating row makes the gate FAIL", "kind": "check"} for g in gates]
+               "failing_example": "one violating row makes the gate FAIL", "kind": "check",
+               **({"fixture_runs": fixture_runs(root, g["id"])} if g["id"] in SQL_RUNS else {})} for g in gates]
     stop = wt(root, "sql/stops/negative_amount.sql", STOP_SQL + "\n")
     checks.append({"id": "STOP_negative_amount", "rule": "stop when any amount is negative", "producer": {"path": stop["path"]},
                    "columns": ["id", "amount"], "consumer": "Stage 4 implementation", "stage": "4", "scope": "snapshot",
                    "failing_example": "an order with amount -1 stops the run", "kind": "stop",
-                   "when": {"column": "amount", "op": "<", "value": 0}})
+                   "when": {"column": "amount", "op": "<", "value": 0}, "hits_fixtures": [],
+                   "fixture_runs": fixture_runs(root, "STOP_negative_amount")})
     checks += list(extra or [])
     na = {"reason": "the synthetic schema has no name or free-text column", "absent_columns": ["customer_name"]}
     negatives = negatives if negatives is not None else [

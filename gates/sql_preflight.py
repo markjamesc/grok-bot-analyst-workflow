@@ -87,6 +87,46 @@ def output_columns(sql, tables):
         con.close()
 
 
+def _typed(v):
+    if v is None:
+        return None
+    t = str(v).strip()
+    if t == "":
+        return None
+    for conv in (int, float):
+        try:
+            return conv(t)
+        except ValueError:
+            pass
+    return t
+
+
+def run_on_fixture(sql, tables):
+    """rc3 review M6: run a query, under the pinned SELECT-only rules and read-only authorizer, on synthetic fixture tables
+    loaded into an in-memory database (tables: {name: (header, rows as dicts)}). Never opens a snapshot or any file.
+    Returns (header, rows as lists) or (None, problem)."""
+    probs = [f"pinned SELECT-only rule: {p}" for p in S.lint(sql)]
+    if probs:
+        return None, "; ".join(probs)
+    con = sqlite3.connect(":memory:")
+    try:
+        for t, (header, rows) in tables.items():
+            if not (NAME_RE.match(t) and header):
+                return None, f"fixture table {t!r} has no valid name or header"
+            con.execute(f"CREATE TABLE {_q(t)} ({', '.join(_q(c) for c in header)})")
+            con.executemany(f"INSERT INTO {_q(t)} VALUES ({', '.join('?' for _ in header)})",
+                            [[_typed(r.get(c)) for c in header] for r in rows])
+        con.execute("PRAGMA query_only = ON")
+        con.set_authorizer(S._authorizer)
+        cur = con.execute(sql)
+        out = cur.fetchall()
+        return [d[0] for d in cur.description or []], [list(r) for r in out]
+    except sqlite3.Error as e:
+        return None, f"engine: {e}"
+    finally:
+        con.close()
+
+
 def main(argv=None):
     a = list(sys.argv[1:] if argv is None else argv)
     schema = None
