@@ -358,6 +358,8 @@ rc13 answers the v12 review with the owner's decisions: explicit types, no infer
 
 ## Known limits (rc13)
 
+Superseded by the rc14 list below.
+
 These are logged, not fixed. Each entry says its class and what happens:
 
 - declared fail-closed refusals (each with a fix message, not a wrong result): everything in the rc11 list; a column
@@ -376,3 +378,44 @@ These are logged, not fixed. Each entry says its class and what happens:
   database connection, package behaviour) are not bound; inside the project, `.git`, bytecode caches and package libraries are
   ignored. The query runs with SQLite's own semantics on the declared types, as on the real database (for example unary
   `+` removes a column's affinity); the expected-result comparison judges the rows.
+
+## Review fixes (release candidate rc14)
+
+rc14 answers the v13 review and is the last build. Besides the v13 findings it adds a broad sweep: 97 ordinary SQLite
+query shapes (replace() excepted: the pinned guard refuses it) over typed fixtures must pass, 45 shapes that use a text column of number-like codes as a number must be
+refused, and 20 Python and R read forms (relative and absolute paths, helpers that load helpers) are tried on a taken
+branch, an untaken branch and declared.
+
+| Fix | Module | What changed | Tests |
+|---|---|---|---|
+| SQL text against text | `sql_tree`, `sql_preflight` | An operand's own result type comes first: `CAST(x AS TEXT)`, `a \|\| b` and a text function (`upper`, `substr`, `date`, `printf`, ...) are text whatever their origins, so `code > CAST(amount AS TEXT)` is text ordering and passes (N2). A subquery operand is judged by what its first result column returns. The repair for a numeric use names the text forms of the other side (a quoted literal, a text column, `CAST(n AS TEXT)`). | `test_fix_v01_rc14_findings.py`, `test_fix_v01_rc14_sql_corpus.py` |
+| SQL equality with a number column | `sql_tree` | Equality or `IN` between a declared text column and an operand SQLite gives NUMERIC affinity (a numeric-declared column, a `CAST` to a numeric type, a scalar subquery returning one) reads the text as a number (`'010' = 10`) and is refused. A literal number, arithmetic or a function has no affinity and compares as text, so `code = 10` stays a text comparison. | `test_fix_v01_rc14_findings.py`, `test_fix_v01_rc14_sql_corpus.py` |
+| SQL rows and joins | `sql_tree` | A row value compared with a scalar subquery is matched column by column with the subquery's columns (N3). A parenthesised join with an alias keeps the `USING`/`NATURAL` coalescing of its `*` (N4). | `test_fix_v01_rc14_findings.py`, `test_fix_v01_rc14_sql_corpus.py` |
+| SELECT-only lint | `sql_select_only` | A forbidden word gets a repair: if it is a column or table name, "write it in double quotes". `replace()` stays refused by the pinned guard (item 7, P6), now with the repair "do the text change in the R or Python build, or with substr() and instr()". | `test_fix_v01_rc14_findings.py` |
+| M6 helpers and joined literals | `check_contract` | Every code file named by a literal path, absolute or relative (`source('/project/x.R')`, `runpy.run_path(...)`, `exec(open(...).read())`), is scanned as a helper, so its own literal dependencies are found (N1). A path joined from literal parts only (`os.path.join('shared', 'limits.txt')`, `file.path(...)`) counts as a literal path. Writes are not reads: a project file the traced runs only opened for writing (a log) is not a literal-path refusal. | `test_fix_v01_rc14_findings.py`, `test_fix_v01_rc14_read_sweep.py` |
+| M6 every table declared | `check_contract` | Every data table (`.csv`, `.tsv`, `.parquet`, database file) the traced producer reads must be one of the run's tables, read through `GATE_TABLE_<name>`, so its columns are declared and typed; a table read directly (a lookup under `fixtures/` or `data/`, or anywhere in the project) is refused with that repair. | `test_fix_v01_rc14_findings.py` |
+| Cosmetic | `sql_preflight` | The superseded rc8-rc12 numeric probe and its helpers, constants and comments are removed (nothing on the rc13 path called them); three older unit tests of those helpers are removed with an rc14 note. | the changed test files |
+| Docs | `docs/gates.md`, role docs | The rc14 rules and known limits below; the Lead Designer reads every table through the run's tables. | `test_fix_v01_rc14_docs.py` |
+
+## Known limits (rc14)
+
+These are logged, not fixed. Each entry says its class and what happens:
+
+- declared fail-closed refusals (each with a repair, not a wrong result): everything in the rc13 list; a data table the
+  producer reads that is not one of the run's tables (add it to the run's tables and declare its columns); equality or
+  `IN` between a declared text column and a number column (declare the column numeric, or turn the number into text);
+- structural limits (stated plainly; outside what a gate can decide from the project alone):
+  - 4b, a path computed at run time on a branch the fixtures never take: it is neither hashed nor checked. Mitigated by
+    the fixture-coverage requirement (rows and no-rows runs, every stop and negative); a literal path, a path joined from
+    literal parts and a literally named helper on such a branch are refused;
+  - 4c (A2), an honest but wrong explicit type (for example a quantity declared text): the gate takes the declaration as
+    written. Mitigated by the independent R-A/R-B builds and the SQL Analyst's independent query, which would all need
+    to share the same misreading. Planned mitigation (future work, not built): a locked, trusted data dictionary,
+    maintained by the workflow's Data Dictionary role, as the type source; the gate would then compare each declaration
+    with the dictionary instead of trusting it;
+  - 4d, mutable external inputs off the fixture path (files outside the project root, a home-directory config, a network
+    or database connection, package behaviour): not bound; the gate's run binds only what the fixture runs read inside
+    the project;
+- residual gaps (stated plainly): inside the project, `.git`, bytecode caches and package libraries are ignored; the
+  query runs with SQLite's own semantics on the declared types, as on the real database; the expected-result comparison
+  judges the rows.
