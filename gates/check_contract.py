@@ -22,6 +22,9 @@ rc2 review M6: what is checked is what is done, not what is declared.
     with whether its query returns rows.
   * rc4: values are compared exactly (sql_preflight.canon_value): an empty cell is NULL, a canonical number is a number,
     anything else is the exact text, so "001" never equals 1 and edge spaces are never trimmed (inputs or results).
+    rc5: "3.0" and "1.50" are numbers (trailing zeros are ordinary numeric spelling), and fixture input columns are typed
+    per column (numeric only when every non-empty cell is a plain decimal number; an identifier such as "001" keeps the
+    column as text).
     An aggregate or count producer declares "aggregate": true and gives, instead of an empty-result run, a zero-count
     run (every input table has no data rows) and a run on non-empty tables with a different result; a stop is never
     an aggregate.

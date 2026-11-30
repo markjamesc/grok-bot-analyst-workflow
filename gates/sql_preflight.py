@@ -87,24 +87,37 @@ def output_columns(sql, tables):
         con.close()
 
 
-# rc4 (review recheck v03r2): fixture values are exact text. Only an empty cell is NULL; only a canonical number (no
-# leading zeros, no edge spaces, no trailing zeros after a decimal point, no exponent) becomes a number. "001", " 5",
-# "1.50" and " Alice " stay the exact text, so identifiers and edge spaces are never changed before the query runs.
+# rc4 (review recheck v03r2): fixture values are exact text. Only an empty cell is NULL; only a number written in plain
+# decimal form (no leading zeros, no edge spaces, no sign other than "-", no exponent) can be a number. "001", " 5" and
+# " Alice " stay the exact text, so identifiers and edge spaces are never changed before the query runs.
+# rc5 (review recheck v04): trailing zeros after a decimal point are ordinary numeric spelling ("3.0", "1.50" are numbers),
+# and fixture input columns are typed per column, like a database column: a column is numeric only when every non-empty
+# cell is a plain decimal number; one identifier such as "001" keeps the whole column as text.
 CANON_INT = re.compile(r"-?(?:0|[1-9][0-9]*)\Z")
-CANON_DEC = re.compile(r"-?(?:0|[1-9][0-9]*)\.[0-9]*[1-9]\Z")
+CANON_DEC = re.compile(r"-?(?:0|[1-9][0-9]*)\.[0-9]+\Z")
 
 
-def _typed(v):
+def _is_num_text(t):
+    return bool(CANON_INT.match(t) or CANON_DEC.match(t))
+
+
+def _typed(v, numeric=True):
     if v is None:
         return None
     t = str(v)
     if t == "":
         return None
-    if CANON_INT.match(t):
+    if numeric and CANON_INT.match(t):
         return int(t)
-    if CANON_DEC.match(t):
+    if numeric and CANON_DEC.match(t):
         return float(t)
     return t
+
+
+def numeric_columns(header, rows):
+    """rc5: the columns whose every non-empty cell is a plain decimal number (typed per column, like a database column)."""
+    return {c for c in header
+            if all(_is_num_text(str(r.get(c))) for r in rows if r.get(c) not in (None, ""))}
 
 
 def canon_value(v):
@@ -122,7 +135,7 @@ def canon_value(v):
     t = v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
     if t == "":
         return ("z", "")
-    if CANON_INT.match(t) or CANON_DEC.match(t):
+    if _is_num_text(t):
         return ("n", Decimal(t))
     return ("t", t)
 
@@ -140,8 +153,9 @@ def run_on_fixture(sql, tables):
             if not (NAME_RE.match(t) and header):
                 return None, f"fixture table {t!r} has no valid name or header"
             con.execute(f"CREATE TABLE {_q(t)} ({', '.join(_q(c) for c in header)})")
+            num = numeric_columns(header, rows)
             con.executemany(f"INSERT INTO {_q(t)} VALUES ({', '.join('?' for _ in header)})",
-                            [[_typed(r.get(c)) for c in header] for r in rows])
+                            [[_typed(r.get(c), c in num) for c in header] for r in rows])
         con.execute("PRAGMA query_only = ON")
         con.set_authorizer(S._authorizer)
         cur = con.execute(sql)
