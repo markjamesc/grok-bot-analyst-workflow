@@ -163,6 +163,19 @@ rc9 keeps the rc8 declarations and closes the gaps the v08 review found in them,
 | M6 declared or refused | `check_contract` | rc8 hashed only code files under `helper_roots` (the role docs allowed data there), and an undeclared helper outside the producer's folder was only a warning. rc9: every file, code or data, under the producer's folder tree and under each helper root is hashed (dot folders, `__pycache__` and `.pyc` skipped). The producer, its declared helpers and the files they load by a literal `source()`/import are read, and any project file they name (by a literal `source()`/import or a literal path string) outside the hashed files makes the check fail until it is declared in `producer.helpers` or put under `helper_roots`. Files under `fixtures/` and `data/` are inputs and are not hashed. Only the producer and what it loads are read, so an unrelated draft in its folder never blocks it. Missing and computed loads stay warnings. | `test_fix_v01_rc9_m6_declared_or_refused.py` |
 | Docs | `docs/gates.md`, role docs | The rc9 rules and known limits below; the SQL Analyst role names the `text_columns` exemption and quoted numbers, the Lead Designer role the full-folder hash and the refusal. | `test_fix_v01_rc9_docs.py` |
 
+## Review fixes (release candidate rc10)
+
+rc10 answers the v09 review by failing closed and simplifying; it adds no new inference.
+
+| Finding | Module | What changed | Test |
+|---|---|---|---|
+| M6 computed paths | `check_contract` | rc9 only warned about a computed `source()`/import and did not see a data file read through a path built at run time, so an honest omission kept stale outputs accepted. rc10: any load or file read whose path is not a quoted literal (a computed `source()`/`sys.source()`, `parse(text = ...)`, `exec`/`runpy`, a dynamic import, or a usual file-reading call such as `open`, `pandas.read_*`, `numpy.load*`, `Path(...).read_text()`, `read.csv`, `readLines`, `readRDS`, `fread`, `read_csv`, `fromJSON`, `read_yaml`) in the producer, its helpers or the files they load literally makes the check fail unless the producer declares `producer.reads`: every file or folder the path can reach, hashed (data tables under `fixtures/` and `data/` excepted). Writes (`open(path, "w")`, `write.csv`, `file(path, "w")`) are not reads. Only missing files remain warnings. `closure` takes `--reads PATH`. | `test_fix_v01_rc10_m6_fail_closed.py` |
+| M6 input folders | `check_contract` | rc9 exempted every file under `fixtures/` and `data/`. rc10: only data tables there (.csv, .tsv, .sqlite, .sqlite3, .db, .parquet) are inputs; code or config (`source("fixtures/helpers.R")`, `fixtures/limits.json`, `data/rules.yaml`) that the producer names or loads is refused until listed in `producer.helpers`, which hashes it. | `test_fix_v01_rc10_m6_fail_closed.py` |
+| SQL per column | `sql_preflight` | rc9 pooled the spellings of every undeclared column, so a quantity listed in `text_columns` became exact text when an unrelated column held "5.0". rc10: a `text_columns` entry takes effect only through a collision among declared text columns (the column itself, or both sides of an exact join); an undeclared column never exempts it. | `test_fix_v01_rc10_sql_declared_per_column.py` |
+| SQL names and case | `sql_preflight` | rc9 matched the column names a query uses case-sensitively in the forgiveness check (`AMOUNT >= '1.50'` was forgiven), and declarations had to match the header's case. rc10: names are matched without regard to case everywhere in the SQL checks, as SQLite matches them. | `test_fix_v01_rc10_sql_declared_per_column.py` |
+| SQL text functions | `sql_preflight` | rc9 refused `SELECT id ... WHERE LENGTH(code) = LENGTH('1.50')` whenever a numeric-looking id was named, and no declaration fixed it. rc10: a text function (fixed list: `LENGTH`, `SUBSTR`, `SUBSTRING`, `INSTR`, `REPLACE`, `UPPER`, `LOWER`, `TRIM`, `LTRIM`, `RTRIM`, `PRINTF`, `FORMAT`, `HEX`, `QUOTE`, `UNICODE`, `LIKE()`, `GLOB()`, ...) on an undeclared plain-number column is refused with a message to declare it in `text_columns` or `numeric_columns`; a declared text column does not block forgiving a quoted number used as text, and that forgiveness now applies only when every such literal (`'1.50'`) is an argument of a text function (a comparison with `'1.50'` is never forgiven); a declared text column mentioned only inside text functions is exact text in both runs. The v09 example passes once `c.id` is declared in `text_columns`. | `test_fix_v01_rc10_sql_declared_per_column.py` |
+| Docs | `docs/gates.md`, role docs | The rc10 rules and known limits below; the rc9 wording "even when the string is only a comment" corrected (a `#` comment is ignored); an unused path string refusing until declared is documented as by design. | `test_fix_v01_rc10_docs.py` |
+
 ## Known limits (rc5)
 
 Superseded by the rc6 list below (the rc5 entries are kept there, with the intro corrected).
@@ -214,6 +227,8 @@ These are logged, not fixed. Each entry says its class and what happens:
 
 ## Known limits (rc9)
 
+Superseded by the rc10 list below.
+
 These are logged, not fixed. Each entry says its class and what happens:
 - forged records (class b, adversarial only): recorded code-producer outputs; ledger forgery (as in rc8);
 - deliberate restrictions, which fail closed and never pass a wrong result: owner wording outside the fixed bound grammar
@@ -222,7 +237,7 @@ These are logged, not fixed. Each entry says its class and what happens:
   ("1", "1.0") are refused when the query's result depends on it, until they are listed in `text_columns`; a text
   function on an undeclared cell spelled with trailing zeros ("1.50") is refused (the probe reads it as 1.5); a code
   producer in the project root is refused; a literal reference to a project file outside the hashed files is refused until
-  declared, even when the string is only a comment or an unused name;
+  declared, even when the string is an unused name or a docstring (rc10 wording fix: a `#` comment is ignored);
 - residual gaps (stated plainly; deliberate concealment is class b, an honest slip here is not caught by the gate):
   a file loaded or read through a path built at run time, outside the producer's folder tree and `helper_roots`, and not
   in `producer.helpers` (a computed `source()`/import is warned about; a computed data path is not); a quantity column
@@ -241,3 +256,22 @@ These are logged, not fixed. Each entry says its class and what happens:
   only through a computed path is not seen (warning for computed code loads).
 
 (The rc4 known limits on non-SQL producers and pre-fix migration are fixed in rc5; the rc4 list is in the rc4 report.)
+
+## Known limits (rc10)
+
+These are logged, not fixed. Each entry says its class and what happens:
+- forged records (class b, adversarial only): recorded code-producer outputs; ledger forgery (as in rc8); a deliberately
+  false `producer.reads`, `text_columns` or `numeric_columns` declaration;
+- declared fail-closed refusals, each with a message naming the fix (not a wrong result): owner wording outside the fixed
+  bound grammar and bare measure names (escalate to the owner); a SQL query that reads undeclared text as numbers; two
+  spellings of one number until both columns are listed in `text_columns`; a text function on an undeclared plain-number
+  column until it is declared; a quoted number with trailing zeros (`'1.50'`) outside a text function; a code producer in
+  the project root; a literal reference to a project file outside the hashed files, including an unused path string or
+  docstring (by design: declare it or delete it; a `#` comment is ignored); a load or file read through a path built at
+  run time until `producer.reads` is declared; code or config under `fixtures/` or `data/` until it is listed in
+  `producer.helpers`;
+- residual gaps (stated plainly): the gate cannot follow a path built at run time, so `producer.reads` is the role's
+  statement of where it goes, and an honest `producer.reads` that misses a file the path reaches is not caught; file
+  reads through a call outside the fixed list of reading functions are not seen as reads (a literal path string in them
+  still is); a column listed in `text_columns` that is really a quantity is exact text only where it shares a spelling
+  with another declared text column or is used only inside text functions; elsewhere it is still probed.
