@@ -75,7 +75,7 @@ G3S and G3K are Stage 3 gates and must PASS before G3 locks the design. G3K is P
 
 | Finding | Module | What changed | Tests |
 |---|---|---|---|
-| B1 Stage 2F conditions | `feasibility_ruling`, `stage_gates.g2f`, `approval` | A term proceeds without escalation only when it lies within the owner's stated condition: a numeric `bound` {measure, max/min} checked on the measured value, or the limit equal to the condition's limit in his words. Accepted levels must be words of his quote; the limit and bound must be in his capture. `owner_decision: stop` is honoured in every branch. An escalated decision needs an owner capture (`python3 -m gates.approval capture --stage 2F`), speaker owner, text in the capture, time equal to it, after the Stage 2 lock, not in the future. | `test_fix_v01_rc2_b1_feasibility.py` |
+| B1 Stage 2F conditions | `feasibility_ruling`, `stage_gates.g2f`, `approval` | A term proceeds without escalation only when it lies within the owner's stated condition: a numeric `bound` {measure, max/min} checked on the measured value (rc7: a share/rate measurement is recorded as {count, of} and compared as a fraction of 1 with the owner's stated share), or the limit equal to the condition's limit in his words. Accepted levels must be words of his quote; the limit and bound must be in his capture. `owner_decision: stop` is honoured in every branch. An escalated decision needs an owner capture (`python3 -m gates.approval capture --stage 2F`), speaker owner, text in the capture, time equal to it, after the Stage 2 lock, not in the future. | `test_fix_v01_rc2_b1_feasibility.py` |
 | B2 Technical lock predicates | `techlock`, `close`, `attempt` | The lock refuses unless each gate has a PASS attempt record and a PASS close (`close_check`, then `record_close` by the lock), G0 is PASS and current, the workflow pin is present, and a present Stage 3 owner approval is valid. The validator reads every bound close record and its verdict. | `test_fix_v01_rc2_b2b3_techlock.py` |
 | B3 Receipt validation | `techlock.validate` | Readiness is recomputed at prelock (nothing pending, the recorded check names and counts equal), every readiness input is bound at its current hash, attempts and closes are re-checked, the Stage 3 lock-precheck record content is checked, run and pin identity. A complete forged bundle is refused. | `test_fix_v01_rc2_b2b3_techlock.py` |
 | M4 Runner resume | `handoff` | One transition at a time (exclusive lock). Resume rechecks the ledger (only this transaction's own line may follow its prefix) and re-runs every predicate step (preflight, G0, readiness). Attachment hashes are part of the send-record key. A failed intake is logged, never marked done; an identical retry stops again. | `test_fix_v01_rc2_m4_runner_resume.py` |
@@ -125,11 +125,21 @@ G3S and G3K are Stage 3 gates and must PASS before G3 locks the design. G3K is P
 
 | Finding | Module | What changed | Test |
 |---|---|---|---|
-| SQL join typing | `sql_preflight`, `check_contract` | rc5 typed each fixture table's columns separately, so a key that was a number in one table and text in another (because of one "001" there) no longer joined. rc6 types a column by its NAME across every fixture table of the run: numeric only when every non-empty cell under that name, in every table, is a plain decimal number. A run may also declare `text_columns` [names] to keep them as exact text. "001" is still not 1 and edge spaces are kept. | `test_fix_v01_rc6_sql_join_typing.py` |
+| SQL join typing | `sql_preflight`, `check_contract` | rc5 typed each fixture table's columns separately, so a key that was a number in one table and text in another (because of one "001" there) no longer joined. rc6 types a column by its NAME across every fixture table of the run: numeric only when every non-empty cell under that name, in every table, is a plain decimal number. A run may also declare `text_columns` [names] to keep them as exact text. "001" is still not 1 and edge spaces are kept. (rc7 narrows the pooling to identifier-like columns, see rc7.) | `test_fix_v01_rc6_sql_join_typing.py` |
 | B1 share/count both ways | `feasibility_ruling`, `stage_gates.g2f` | How the owner states the number decides the kind, both ways. A share/rate: a percentage (`10%`), a ratio (`3 out of 100`, `of every`, `in every`, `per`), or a decimal under 1 with a share/rate word (share, rate, ratio, percent, percentage, proportion, fraction). Then a count measure is refused. A plain number with no share/rate word is a count, and a share/rate measure is refused. A share/rate word with a plain number of 1 or more is ambiguous: the ruling is invalid and every partly/no limit escalates to the owner. | `test_fix_v01_rc6_b1_share_count.py` |
 | M6 code dependencies | `check_contract` | `producer_sha256` covers the producer and every local file it runs as code: R `source()`, `sys.source()`, `parse(file = ...)`; Python imports that resolve to a project file; any `producer.helpers` list; recursively. Get the value with `python3 -m gates.check_contract closure <root> <producer> [helper ...]`. A dependency that cannot be resolved (a computed path, a missing file, a relative import with no file, `exec`, a dynamic import of a computed name, `parse(text = ...)` of computed code) fails the check. With no local dependency the value is the file's own sha256. | `test_fix_v01_rc6_m6_dependency_hash.py` |
-| M9 superseded reservation | `handoff.preflight`, `handoff child-stopped` | A superseded packet keeps its output directories reserved until it is closed: its reply captured, or `python3 -m gates.handoff child-stopped <root> --packet-id OLD --reason TEXT --expect-ledger LINES:SHA256` recorded that its child is stopped (a superseded draft was never sent and is closed). A replacement packet always uses a fresh directory, never the old one's. | `test_fix_v01_rc6_m9_superseded_reservation.py` |
+| M9 superseded reservation | `handoff.preflight`, `handoff child-stopped` | A superseded packet keeps its output directories reserved until it is closed: its reply captured, or `python3 -m gates.handoff child-stopped <root> --packet-id OLD --reason TEXT --expect-ledger LINES:SHA256` recorded that its child is stopped (rc6 treated a superseded draft as closed; rc7 does not, see rc7). A replacement packet always uses a fresh directory, never the old one's. | `test_fix_v01_rc6_m9_superseded_reservation.py` |
 | Docs | `docs/gates.md`, `docs/handoff.md`, role docs | The known-limits intro says which limits need forged records and which are deliberate restrictions that escalate; the role docs name the rc6 rules. | `test_fix_v01_rc6_docs.py` |
+
+## Review fixes (release candidate rc7)
+
+| Finding | Module | What changed | Test |
+|---|---|---|---|
+| SQL typing collision | `sql_preflight`, `check_contract` | rc6 pooled every column name across tables, so a descriptive text column (`labels.value` = "red") turned another table's amounts (`orders.value`) into text. rc7 types each table's column on its own (rc5) and pools a name as text across tables only when some table holds it as an identifier-like MIXED column (plain numbers next to other text, such as "001" next to "1"), so id joins keep matching. `text_columns` and `numeric_columns` accept `table.column`; a declared numeric column must hold only plain numbers; a result mismatch names any numeric column typed as text by pooling. | `test_fix_v01_rc7_sql_typing.py` |
+| B1 share scale | `feasibility_ruling` | The owner's share is converted to a fraction of 1 (10% -> 0.10; 3 out of 100 -> 0.03; a decimal under 1 with a share word -> itself) and a share measurement is recorded as `{"count": n, "of": d}`, compared as n/d. A bare number for a share measure, or a malformed {count, of}, does not proceed (the limit escalates). Counts are unchanged. | `test_fix_v01_rc7_b1_share_scale.py` |
+| M6 package and folder lookups | `check_contract` | Package `__init__.py` files are hashed; a module or relative path found both from the producer's folder and from the project root is hashed in both places; a computed dependency is accepted when `producer.helpers` lists the files it loads, and then every code file (.R, .Rmd, .py, .sql) under the producer's folder is hashed too. Without helpers a computed dependency still fails; a missing literal dependency always fails. | `test_fix_v01_rc7_m6_closure.py` |
+| M9 superseded drafts | `handoff.packet_closed`, `handoff child-stopped` | A superseded draft is not closed (a packet is delivered before its send is recorded): it reserves its directories until `child-stopped` records that its child is stopped or never started, or its reply is captured. | `test_fix_v01_rc7_m9_draft_reservation.py` |
+| Docs | `docs/gates.md`, `docs/handoff.md`, role docs | The known-limits intro states each limit's class and effect (rc6 said all non-forgery limits escalate). | `test_fix_v01_rc7_docs.py` |
 
 ## Known limits (rc5)
 
@@ -137,7 +147,19 @@ Superseded by the rc6 list below (the rc5 entries are kept there, with the intro
 
 ## Known limits (rc6)
 
-These are logged, not fixed. The first two need forged records (adversarial only). The others are deliberate restrictions: they never pass a wrong result; the ruling is invalid and the limit escalates to the owner, whose captured decision then governs.
+Superseded by the rc7 list below; the rc6 intro called every non-forgery limit a restriction that escalates, which was not
+accurate for the dependency and typing limits.
+
+## Known limits (rc7)
+
+These are logged, not fixed. Each entry says what it needs and what happens:
+- forged records (adversarial only): recorded code-producer outputs; ledger forgery;
+- deliberate restrictions that never pass a wrong result: unrecognised bound wording, ambiguous share wording and bare
+  measure names make the ruling invalid, so the limit escalates to the owner, whose captured decision then governs;
+- declaration duties, where an omitted declaration could leave a stale or mistyped fixture result: code loaded other than
+  by the literal calls the reader follows, outside the producer's folder and not listed in `producer.helpers`; a column
+  name pooled as an identifier that is a number in another table (the mismatch message names it; declare
+  `numeric_columns`).
 - **Recorded code-producer outputs.** G3 does not run R or Python itself; it compares the output a code producer recorded on
   the fixture (bound to the producer's hash) with the expected result. A hand-written output would be a forged record.
   The producer's real behaviour is also tested where it runs: G4a (fixtures with worked answers) and G4b (independent
@@ -150,9 +172,12 @@ These are logged, not fixed. The first two need forged records (adversarial only
   counted (`missing_customers`, `row_count`).
 
 - **Code dependencies the reader cannot see.** The dependency reader follows literal R `source()` / `sys.source()` /
-  `parse(file = ...)` calls and Python imports; data or code loaded in other ways (for example `load()` of an `.RData`
-  file, an R Markdown `child =` chunk) must be listed in `producer.helpers` to be covered by the hash.
-- **Join keys under different names.** Fixture typing is by column name. A key held under two different names, with "001"
-  under one name only, needs `text_columns` (or consistent spelling) to join.
+  `parse(file = ...)` calls and Python imports (with package `__init__.py` files); data or code loaded in other ways (for
+  example `load()` of an `.RData` file, an R Markdown `child =` chunk) must be listed in `producer.helpers`. With a
+  computed dependency and helpers listed, the producer's folder is hashed as well; a file outside it must be listed.
+- **Join keys under different names.** A key held under two different names, one of them identifier-like ("001" next to
+  "1") and the other all plain numbers, needs `text_columns` (name or `table.column`) to join.
+- **Pooled identifier names.** A name pooled as an identifier is text in every table; if another table holds real numbers
+  under that name, declare `numeric_columns` [`table.column`] (the result mismatch names the column).
 
 (The rc4 known limits on non-SQL producers and pre-fix migration are fixed in rc5; the rc4 list is in the rc4 report.)
