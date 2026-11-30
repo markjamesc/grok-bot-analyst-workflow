@@ -1,5 +1,5 @@
-"""rc3 review NEW-2 (m11 residual): pre_fix_history never overrides binding in a bound run, and it needs proof that the
-packet predates the fix: a ledger line naming the packet before the Gate Runner's write-once END_REPLY fix pin.
+"""rc3 review NEW-2 (m11 residual): pre_fix_history needs proof that the packet predates the fix (rc3 also refused it in
+any bound run; rc5 lets the proof decide, so a migrated run keeps its genuine pre-fix packets): a ledger line naming the packet before the Gate Runner's write-once END_REPLY fix pin.
 
 Synthetic projects only. Tests marked rc2-fail fail on rc2 (f5c2108) and pass on rc3."""
 from __future__ import annotations
@@ -56,12 +56,15 @@ class PreFixProof(unittest.TestCase):
         self.assertEqual(r[HIST.format("L-2")], "FAIL")
         self.assertEqual(r[BIND.format("L-2")], "FAIL", "an unproven flag never exempts the packet from binding")
 
-    def test_flag_in_a_bound_run_fails_even_with_proof(self):                           # rc2-fail
+    def test_flag_in_a_bound_run_passes_with_ledger_proof(self):
+        # rc5 (review recheck v04, migration): rc3 refused the flag in any bound run, so the first prepare after a
+        # migration made genuine pre-fix packets fail G0. The ledger proof now decides; without it the flag still fails
+        # (test_fix_v01_rc5_pre_fix_migration).
         self.add("L-3", bound_run=True)
         F.pre_fix_pin(self.root, ["L-3"])
         r = self.res()
-        self.assertEqual(r[HIST.format("L-3")], "FAIL")
-        self.assertEqual(r[BIND.format("L-3")], "FAIL")
+        self.assertEqual(r[HIST.format("L-3")], "PASS")
+        self.assertNotIn(BIND.format("L-3"), r)
 
     def test_packet_named_only_after_the_pin_fails(self):                               # rc2-fail
         self.add("L-4")

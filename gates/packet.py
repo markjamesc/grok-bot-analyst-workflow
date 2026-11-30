@@ -290,12 +290,15 @@ def _check_packet(g, root, p, all_ids, forbidden_strings, forbidden_prefixes, bo
     legacy = p.get("pre_fix_history") is True
     legacy_ok = False
     if legacy:
-        # rc3 review NEW-2: the flag never overrides a bound run, and it needs proof that the packet predates the fix
-        prf, prd = RB.pre_fix_proof(root, pid) if not bound_run else (False, "the index declares a bound run")
-        legacy_ok = status in ("answered",) and not (sid or nonce) and not bound_run and prf
+        # rc3 review NEW-2: the flag needs proof that the packet predates the fix (a ledger line naming it before the
+        # write-once fix pin). rc5 (review recheck v04, migration): the proof, not the run's bound flag, decides; the
+        # first prepare after a migration binds the index, and genuine pre-fix packets with ledger proof stay exempt.
+        # A packet prepared by the runner carries binding fields, so it can never qualify.
+        prf, prd = RB.pre_fix_proof(root, pid)
+        legacy_ok = status in ("answered",) and not (sid or nonce) and prf
         g.add(f"{lab} pre-fix history packet", legacy_ok,
-              "pre_fix_history is allowed only for an answered packet from before END_REPLY (no binding fields), outside a "
-              f"bound run, with a ledger line naming it before the fix pin: {prd}")
+              "pre_fix_history is allowed only for an answered packet from before END_REPLY (no binding fields), with a "
+              f"ledger line naming it before the fix pin: {prd}")
     need = not legacy_ok
     if need or sid or nonce:
         okb, detb = RB.contract_ok(f)
