@@ -43,14 +43,14 @@ MISSING INPUT: <item>
 
 ## Parent duties
 Gate runs (G0 included), captures, promotes, seals and closes are done by the Gate Runner; SQL is executed by the Database Connector; stage advancement is the Coordinator's (docs/roles/). Every `gates.handoff` command (request, prepare, send-record, intake, resume, close) and `gates.techlock lock` are run by the Gate Runner, never by the parent. The parent's own duties:
-- List every packet in `artifacts/packets/index.json` (id, path, status draft/sent/answered, sealed sha256, and the sealed reply once answered) and have the Gate Runner run G0 before each send and after each capture.
+- Write each packet's text and hand it to the Gate Runner; the Gate Runner's `gates.handoff prepare` lists it in `artifacts/packets/index.json` (id, path, status draft/sent/answered, sealed sha256, and the sealed reply once answered) and runs G0 before each send and after each capture. You never edit the index by hand.
 - Build each sent packet from the template as a new file; never send the template. G0 rejects `TEMPLATE` text, `{{placeholders}}` and the format's `<...>` placeholders.
 - A packet is answered only when the child's reply arrives and ends with `ANSWERED <PACKET_ID>` then `END_REPLY <SEND_ID> <nonce>`, and the Gate Runner's `gates.handoff intake` promotes it on a G0 PASS. A file appearing on disk is not a completed send.
-- Record send time, the packet hash, and the captured reply hash in the run ledger.
-- Name the output paths in each packet under EXPECTED OUTPUT, in a directory of their own that does not exist yet or is empty (for example `work/risk_reviewer/<PACKET_ID>/`). `prepare` and `send-record` refuse a packet whose output directory already holds a file. The child writes only to those paths.
+- The runner records the send time, the packet hash and the captured reply hash in the run ledger (`send-record`, `intake`); your own ledger lines are only your decisions (`parent_notes`), which the runner names in its next request. You never write a clerical ledger line by hand.
+- Name the output paths in each packet under EXPECTED OUTPUT, in a directory of their own that does not exist yet or is empty (for example `work/risk_reviewer/<PACKET_ID>/`). `prepare` refuses a packet whose output directory already holds a file (rc4: checked at prepare only; at `send-record` the child may already be writing). The child writes only to those paths.
 - Check the reply against EXPECTED OUTPUT before the Gate Runner seals it.
 - A correction is a new packet with a `-vN` suffix that names what it supersedes.
-- When a packet is replaced (for example a sent packet that failed G0), mark the old row in `artifacts/packets/index.json` with `superseded_by` (the newer packet id), `superseded_reason` and `superseded_at` (ISO timestamp with zone). Never edit or reseal the old packet.
+- When a packet is replaced (for example a sent packet that failed G0), give the Gate Runner the new version and the reason; its `gates.handoff prepare --supersedes <old id>` marks the old row in `artifacts/packets/index.json` with `superseded_by` (the newer packet id), `superseded_reason` and `superseded_at` (ISO timestamp with zone). Never edit or reseal the old packet, and never edit the index yourself.
 - List the public schema, brief and bundle files as inputs in every packet that might need them, so a child can derive a value meaning or a mapping instead of stopping.
 - Never attach a template JSON (`*.example.json`) or any JSON with placeholder references as an input. Attach the adapted, real file or a prose summary (G0).
 
