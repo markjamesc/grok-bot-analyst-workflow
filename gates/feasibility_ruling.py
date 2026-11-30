@@ -7,7 +7,8 @@ artifacts/stage2_feasibility_ruling.json
    "quote": "<the owner's words, found in that capture>",
    "conditions": [{"term": "<term name as G2F records it>", "accept": ["partly"] | ["no"] | ["partly", "no"],
                    "limit": "<the owner's words for the limit, found in the capture>",
-                   "bound": {"measure": "<name>", "max": <number> | "min": <number>}   (optional)}]}
+                   "bound": {"measure": "<name>", "max" | "max_exclusive" | "min" | "min_exclusive": <number>}
+                            (optional; exactly one bound key)}]}
 
 Validity (rc2, review B1): the Stage 2 lock exists; the capture is the owner's, in the Stage 2 record, not later than the
 lock capture; the quote is in it; every condition names a term that appears in the quote, accepts only partly/no, and
@@ -18,6 +19,11 @@ lock capture; the quote is in it; every condition names a term that appears in t
   rc3: the level word must be in the clause of the quote that names the term (term_clauses), and the bound's direction
   must be the one the owner's words state next to the number ("at most 10" -> max, "at least 10" -> min; none or both
   -> invalid).
+  rc4: the phrase right before (or after) the number decides the bound key, longest phrase first, so "no more than 10"
+  and "not more than 10" are max, "no less than 10" and "not less than 10" are min; "less than / fewer than / under /
+  below 10" are max_exclusive (10 itself is outside), "more than / over / above / greater than 10" are min_exclusive.
+  The bound's measure must be named in the owner's words: every distinctive word of the measure name (split on _ - and
+  spaces; generic words such as share, rate, pct, count are ignored) appears in the limit or in the term's clause.
 Within (checked against the stated limit): a term confirmed partly/no is within only when a condition for that term
 accepts that level AND the term records the limit: with a bound, `measured: {<measure>: number}` inside the bound; without
 one, `limit` equal to the owner's stated limit. A question answered partly/no is within only when its answer equals its
@@ -51,10 +57,35 @@ def _n(s):
 # rc3 review B1: a level word counts only in the clause that names the term (never anywhere in the whole quote), and a
 # bound's direction (max vs min) must be the one the owner's words state next to the number.
 CLAUSE_SPLIT = re.compile(r"[.;:!?,\n]|\b(?:but|whereas|while|however)\b", re.IGNORECASE)
-MAX_PRE = re.compile(r"(at most|no more than|not more than|up to|maximum(?: of)?|max\.?|under|below|less than|fewer than|<=|\u2264|<)\s*$")
-MAX_POST = re.compile(r"^\s*%?\s*(?:of [a-z ]+? )?(or less|or fewer|or below|at most|at the most|maximum)\b")
-MIN_PRE = re.compile(r"(at least|no less than|not less than|no fewer than|minimum(?: of)?|min\.?|more than|over|above|greater than|>=|\u2265|>)\s*$")
-MIN_POST = re.compile(r"^\s*%?\s*(?:of [a-z ]+? )?(or more|or above|or greater|at least|minimum)\b")
+# rc4: phrase -> bound key. Matched longest first against the words right before the number (PRE) or right after it
+# (POST), so "no more than" never also reads as "more than".
+PRE_PHRASES = {
+    "max": ("at most", "no more than", "not more than", "no greater than", "not greater than", "not above", "not over",
+            "not exceeding", "up to", "maximum of", "maximum", "max.", "max", "<=", "\u2264"),
+    "max_exclusive": ("less than", "fewer than", "under", "below", "<"),
+    "min": ("at least", "no less than", "not less than", "no fewer than", "not fewer than", "not below", "not under",
+            "minimum of", "minimum", "min.", "min", ">=", "\u2265"),
+    "min_exclusive": ("more than", "greater than", "over", "above", ">"),
+}
+POST_PHRASES = {
+    "max": ("or less", "or fewer", "or below", "at most", "at the most", "maximum"),
+    "min": ("or more", "or above", "or greater", "at least", "minimum"),
+}
+BOUND_KEYS = ("max", "max_exclusive", "min", "min_exclusive")
+MEASURE_GENERIC = {"share", "rate", "ratio", "pct", "percent", "percentage", "proportion", "fraction", "count", "number",
+                   "num", "n", "total", "value", "amount_of", "of", "the", "a", "an", "in", "per", "and", "or", "level"}
+
+
+def _phrase_re(ph, at_end):
+    body = re.escape(ph)
+    left = r"(?:^|(?<=[^a-z0-9]))" if ph[0].isalnum() else ""
+    right = r"(?=[^a-z0-9]|$)" if ph[-1].isalnum() else ""
+    return re.compile(left + body + (r"\s*$" if at_end else right))
+
+
+_PRE = sorted(((k, ph, _phrase_re(ph, True)) for k, v in PRE_PHRASES.items() for ph in v), key=lambda x: -len(x[1]))
+_POST = sorted(((k, ph, re.compile(r"^\s*%?\s*(?:of [a-z ]+? )?" + re.escape(ph) + r"(?=[^a-z0-9]|$)"))
+                for k, v in POST_PHRASES.items() for ph in v), key=lambda x: -len(x[1]))
 
 
 def term_clauses(quote, term):
@@ -64,7 +95,8 @@ def term_clauses(quote, term):
 
 
 def bound_direction(limit, value):
-    """{'max'} / {'min'} / set() / both: the direction(s) the owner's words state next to this number."""
+    """The bound key(s) the owner's words state next to this number: {'max'}, {'max_exclusive'}, {'min'},
+    {'min_exclusive'}, set() (no direction) or several (contradictory). The longest matching phrase wins on each side."""
     s = SH.norm(limit or "").lower()
     out = set()
     for m in SH.NUM_RE.finditer(s):
@@ -75,11 +107,22 @@ def bound_direction(limit, value):
         except ValueError:
             continue
         pre, post = s[max(0, m.start() - 30):m.start()], s[m.end():m.end() + 40]
-        if MAX_PRE.search(pre) or MAX_POST.search(post):
-            out.add("max")
-        if MIN_PRE.search(pre) or MIN_POST.search(post):
-            out.add("min")
+        hit = next((k for k, _, rx in _PRE if rx.search(pre)), None)
+        if hit:
+            out.add(hit)
+        hit = next((k for k, _, rx in _POST if rx.search(post)), None)
+        if hit:
+            out.add(hit)
     return out
+
+
+def measure_named(measure, words):
+    """(ok, missing): every distinctive word of the measure name appears in the owner's words."""
+    toks = [t for t in re.split(r"[_\-\s]+", str(measure or "").lower()) if t]
+    need = [t for t in toks if t not in MEASURE_GENERIC and len(t) > 1]
+    w = _n(words or "")
+    missing = [t for t in need if not re.search(r"(?<![a-z0-9])" + re.escape(t) + r"(?![a-z0-9])", w)]
+    return bool(need) and not missing, (missing if need else ["(no distinctive word in the measure name)"])
 
 
 def load(g):
@@ -130,20 +173,27 @@ def load(g):
                 probs.append(f"condition {x['term']!r} limit is not the owner's words (not found in the capture)")
             b = x.get("bound")
             if b is not None:
-                ok_b = (isinstance(b, dict) and text(b.get("measure")) and (("max" in b) ^ ("min" in b))
-                        and isinstance(b.get("max", b.get("min")), (int, float)) and not isinstance(b.get("max", b.get("min")), bool))
+                keys = [k for k in BOUND_KEYS if k in b] if isinstance(b, dict) else []
+                v = b.get(keys[0]) if len(keys) == 1 else None
+                ok_b = (isinstance(b, dict) and text(b.get("measure")) and len(keys) == 1
+                        and isinstance(v, (int, float)) and not isinstance(v, bool))
                 nums = SH.numbers(x["limit"]) if ok_b else []
-                v = b.get("max", b.get("min")) if ok_b else None
                 if not ok_b:
-                    probs.append(f"condition {x['term']!r} bound malformed ({{measure, max | min: number}})")
+                    probs.append(f"condition {x['term']!r} bound malformed ({{measure, exactly one of {list(BOUND_KEYS)}: number}})")
                 elif not any(abs(float(n) - float(v)) < 1e-12 for n in nums):
                     probs.append(f"condition {x['term']!r} bound {v} is not a number the owner's limit states")
                 else:
-                    key = "max" if "max" in b else "min"
+                    key = keys[0]
                     dirs = bound_direction(x["limit"], v)
                     if dirs != {key}:
                         probs.append(f"condition {x['term']!r} bound {key} {v}: the owner's words state "
-                                     f"{sorted(dirs) or 'no direction'} for that number (at most -> max, at least -> min)")
+                                     f"{sorted(dirs) or 'no direction'} for that number (at most / no more than -> max, "
+                                     f"less than / under -> max_exclusive, at least / no less than -> min, more than / "
+                                     f"over -> min_exclusive)")
+                    okm, miss = measure_named(b.get("measure"), " ".join([x["limit"]] + cl))
+                    if not okm:
+                        probs.append(f"condition {x['term']!r} bound measure {b.get('measure')!r} is not named in the "
+                                     f"owner's words (missing {miss})")
     return True, not probs, (conds if not probs else []), ("valid: " + ", ".join(f"{x['term']} {x['accept']}" for x in conds)
                                                         if not probs else "; ".join(probs))
 
@@ -162,8 +212,12 @@ def _term_within(t, cond):
             return False, f"no measured {b.get('measure')!r} recorded to check against the owner's bound"
         if "max" in b and v > b["max"]:
             return False, f"measured {b.get('measure')} {v} is above the owner's limit {b['max']}"
+        if "max_exclusive" in b and v >= b["max_exclusive"]:
+            return False, f"measured {b.get('measure')} {v} is not below the owner's limit {b['max_exclusive']} (less than)"
         if "min" in b and v < b["min"]:
             return False, f"measured {b.get('measure')} {v} is below the owner's limit {b['min']}"
+        if "min_exclusive" in b and v <= b["min_exclusive"]:
+            return False, f"measured {b.get('measure')} {v} is not above the owner's limit {b['min_exclusive']} (more than)"
         return True, "within the bound"
     if not (text(t.get("limit")) and _n(t["limit"]) == _n(cond["limit"])):
         return False, f"recorded limit {t.get('limit')!r} is not the owner's stated limit {cond['limit']!r}"
