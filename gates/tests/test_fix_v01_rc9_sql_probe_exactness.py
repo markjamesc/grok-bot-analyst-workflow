@@ -54,13 +54,22 @@ class StillFailClosed(unittest.TestCase):
             self.assertIsNone(SP.run_on_fixture(q, self.O, (), ["o.amount"])[0], q)
 
     def test_odd_quoted_number_on_an_undeclared_column_is_refused(self):
-        for q in ("SELECT id FROM o WHERE amount BETWEEN '1.50' AND '20'", "SELECT id FROM o WHERE amount >= '1.50'"):
-            header, prob = SP.run_on_fixture(q, self.O)
-            self.assertIsNone(header, q)
-            self.assertIn("o.amount", prob)
+        header, prob = SP.run_on_fixture("SELECT id FROM o WHERE amount BETWEEN '1.50' AND '20'", self.O)
+        self.assertIsNone(header)
+        self.assertIn("o.amount", prob)
+        # the text order of "1.5" and '1.50' differs from the number order; the second probe never forgives it
+        t = {"o": T(["id", "amount"], [["1", "1.5"], ["2", "20"]])}
+        header, prob = SP.run_on_fixture("SELECT id FROM o WHERE amount >= '1.50' AND amount < '3'", t)
+        self.assertIsNone(header)
+        self.assertIn("'1.5'", prob)
+
+    def test_text_codes_compared_with_a_quoted_number_keep_rc8_behaviour(self):
+        t = {"c": T(["code"], [["1.50"], ["2.00"]])}
+        self.assertEqual(SP.run_on_fixture("SELECT code FROM c WHERE code = '1.50'", t), (["code"], [["1.50"]]))
 
     def test_second_probe_reads_odd_quoted_numbers_as_numbers(self):                   # rc8-fail (no round-trip rule)
         self.assertEqual(SP._numeric_literals("SELECT '5', '1.50', '1.0' FROM t"), "SELECT 5, '1.50', 1.0 FROM t")
+        self.assertEqual(SP._numeric_literals("SELECT 'a''5', '7' FROM t -- '9'"), "SELECT 'a''5', 7 FROM t -- '9'")
         self.assertEqual(SP._numeric_literals("SELECT '5', '1.50' FROM t", round_trip_only=False), "SELECT 5, 1.50 FROM t")
 
     def test_declared_numeric_column_compares_quoted_numbers_as_numbers(self):           # rc8-fail

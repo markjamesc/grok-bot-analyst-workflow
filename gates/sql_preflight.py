@@ -266,9 +266,9 @@ def _quoted_numbers(sql):
 
 def _numeric_literals(sql, round_trip_only=True):
     """The query with quoted plain-number literals written as numbers, for the numeric probe only (so a text comparison
-    such as code = '5' reads the same both ways). rc9 (review recheck v08, SQL): by default only a literal SQLite writes
-    back exactly ('5', '1.5') is rewritten, so a text use of the literal (LENGTH('1.50'), concatenation) keeps its text;
-    round_trip_only=False also rewrites the others ('1.50'), for the second probe only."""
+    such as code = '5' reads the same both ways). rc9 (review recheck v08, SQL): round_trip_only=True rewrites only a
+    literal SQLite writes back exactly ('5', '1.5', '1.0'), so a text use of '1.50' keeps its text (the second probe);
+    round_trip_only=False rewrites every quoted plain number (the main probe, as in rc8)."""
     out, last = [], 0
     for a, b, lit in _quoted_numbers(sql):
         if round_trip_only and not _round_trips(lit):
@@ -293,38 +293,39 @@ def _named_number_columns(sql, tables, skip):
 
 def reads_digits_as_numbers(sql, tables, typing, base=None, text=None, declared_text=None):
     """rc8/rc9: (columns, problem, hint). The query's result on the fixture is compared with a numeric probe in which every
-    undeclared cell written as a plain number is a number (and quoted literals SQLite writes back exactly are numbers).
-    Declared numeric columns and effective text columns (text_exempt) read the same in both runs. A difference means the
-    query reads undeclared text as numbers (a numeric comparison, range, MIN/MAX, numeric literal or ordering on it), or
-    joins two spellings of one number ("1" and "1.0", which then needs text_columns). rc9 (review recheck v08, SQL): when
-    the query also holds a quoted number SQLite would write differently ('1.50') and names an undeclared plain-number
-    column, a second probe also reads that literal as a number; a difference there is refused too (fail closed)."""
+    undeclared cell written as a plain number is a number and every quoted plain number is a number (the rc8 probe).
+    Declared numeric columns and effective text columns (text_exempt) read the same in both runs. If the probe agrees,
+    reading the undeclared cells as numbers does not change the result on this fixture: no refusal. A difference means
+    the query reads undeclared text as numbers (a numeric comparison, range, MIN/MAX, numeric literal or ordering on it),
+    or joins two spellings of one number ("1" and "1.0", which then needs text_columns): refused.
+    rc9 (review recheck v08, SQL): one exception, so a quoted number used as text is not refused. When the query holds a
+    quoted number SQLite writes differently ('1.50' becomes 1.5), a second probe rewrites only the quoted numbers SQLite
+    writes back exactly; if that probe agrees with the query as written and the query names no undeclared plain-number
+    column, the difference came only from rewriting the literal's text (LENGTH('1.50')) and is not refused. If the query
+    names an undeclared plain-number column it is still refused (fail closed)."""
     text = text or {t: set() for t in tables}
     declared_text = declared_text or text
     base = base or _execute(sql, tables, typing, text=text)
     if base[0] is None:
         return [], base[1], ""
     skip = {t: typing[t] | text[t] for t in tables}
-    coll = spelling_collisions(tables, typing)
-    probe = _execute(_numeric_literals(sql), tables, typing, probe=True, text=text)
-    if _result_key(probe) != _result_key(base):
-        cols = _named_number_columns(sql, tables, skip)
-        both = [x for x in cols if x.split(".")[1] in coll[x.split(".")[0]]]
-        hint = (f"; {both} hold one number spelled two ways (e.g. \"1\" and \"1.0\"): if they are identifiers compared "
-                f"exactly, declare them in text_columns") if both else ""
-        return cols or ["(columns not named directly)"], None, hint
+    probe = _execute(_numeric_literals(sql, round_trip_only=False), tables, typing, probe=True, text=text)
+    if _result_key(probe) == _result_key(base):
+        return [], None, ""
+    cols = _named_number_columns(sql, tables, skip)
     odd = [lit for _a, _b, lit in _quoted_numbers(sql) if not _round_trips(lit)]
+    if odd and not cols:
+        rt = _execute(_numeric_literals(sql), tables, typing, probe=True, text=text)
+        if _result_key(rt) == _result_key(base):
+            return [], None, ""
+    coll = spelling_collisions(tables, typing)
+    both = [x for x in cols if x.split(".")[1] in coll[x.split(".")[0]]]
+    hint = (f"; {both} hold one number spelled two ways (e.g. \"1\" and \"1.0\"): if they are identifiers compared "
+            f"exactly, declare them in text_columns") if both else ""
     if odd:
-        skip2 = {t: typing[t] | declared_text[t] for t in tables}
-        cols = _named_number_columns(sql, tables, skip2)
-        if cols:
-            text2 = {t: text[t] | declared_text[t] for t in tables}
-            base2 = _execute(sql, tables, typing, text=text2)
-            probe2 = _execute(_numeric_literals(sql, round_trip_only=False), tables, typing, probe=True, text=text2)
-            if _result_key(probe2) != _result_key(base2):
-                return cols, None, (f"; the quoted number(s) {odd} change meaning when read as numbers: write them as "
-                                    f"SQLite writes the number (e.g. '1.5') or unquoted")
-    return [], None, ""
+        hint += (f"; the quoted number(s) {odd} change their text when read as numbers: write them as SQLite writes the "
+                 f"number (e.g. '1.5') or unquoted")
+    return cols or ["(columns not named directly)"], None, hint
 
 
 def canon_value(v):
@@ -355,7 +356,8 @@ def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
     cells are read as numbers (a numeric comparison, range, MIN/MAX or numeric literal on them), the run is refused.
     rc9 (review recheck v08, SQL): `text_columns` exempts a column from the probe only where one number is spelled two
     ways in the run ("1" and "1.0"); such a column is exact text (TEXT affinity) in both runs. Quoted literals are read as
-    numbers in the probe only when SQLite writes them back exactly; see reads_digits_as_numbers.
+    numbers in the probe; a difference caused only by rewriting a quoted number's text ('1.50') is not refused when the
+    query names no undeclared plain-number column; see reads_digits_as_numbers.
     Returns (header, rows as lists) or (None, problem)."""
     probs = [f"pinned SELECT-only rule: {p}" for p in S.lint(sql)]
     if probs:
