@@ -598,6 +598,10 @@ def lock_completeness_checks(g, d, outs):
           and isinstance(do.get("hold_values"), list) and do["hold_values"] and all(text(v) for v in do["hold_values"])
           and isinstance(holds, list) and holds
           and all(isinstance(h, dict) and text(h.get("id")) and text(h.get("owner_source")) and text(h.get("statement")) for h in holds))
+    if ok:
+        from gates import decision_fit as DF
+        _t, tprob = DF.hold_triggers(oh)
+        ok = tprob is None          # rc2 review M5: more than one hold -> each names its trigger {field, value}
     g.add("Owner holds declared with source", ok,
           "owner_holds: {decision_output {output (a reconciled output), final_action_field, rule_action_fields[], hold_values[]}, "
           "holds [{id, owner_source, statement}]}: a hold comes from an owner decision and the output keeps the rule's action beside it")

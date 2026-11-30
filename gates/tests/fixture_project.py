@@ -233,7 +233,9 @@ def make_snapshot(path, dup_order=False):
 SNAPSHOT_ID = "snap-A"
 
 
-def add_stage3(root, sql_overrides=None):
+def add_stage3(root, sql_overrides=None, design_extra=None):
+    """design_extra: fields merged into the Grok design before the reviews are written (rc2 M5: a design with owner
+    holds declared before the lock, so no locked file is edited afterwards)."""
     make_snapshot(os.path.join(root, "data/snapshot.sqlite"))
     gates = []
     for name, (kind, q) in SQL.items():
@@ -261,6 +263,7 @@ def add_stage3(root, sql_overrides=None):
                   {"id": "DC2", "choice": "sum order amount per customer and expand only strictly above the threshold",
                    "basis": {"kind": "framing", "quote": "Order amount per customer"}, "interpretation_sensitive": True, "fixture": "F1"}],
               "review_subjects": ["artifacts/stage3_grok_design.json", "artifacts/stage3_locked_design.json"]}
+    design.update(design_extra or {})
     wj(root, "artifacts/stage3_grok_design.json", design)
     add_check_contract(root, gates)
     subj = design["review_subjects"]

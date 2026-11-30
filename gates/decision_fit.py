@@ -11,7 +11,9 @@ Stage 4 (in G4c and the Stage 4 readiness checks, due at final review; so a fail
   * no owner hold is suppressed in a reconciled output: for the design's owner_holds.decision_output, no row of any
     implementation's output has a rule action field holding a hold value while the final action field does not;
   * the Risk Reviewer's G4c review carries decision_fit {rule_ids [the design's decision threshold ids], same_rule true,
-    holds_exposed [hold ids], triggered_rows <int>} and exposes every triggered hold (counts only, no values).
+    holds_exposed [hold ids], triggered_rows <int>} and exposes exactly the triggered holds (counts only, no values).
+    rc2 review M5: the triggered hold-id set is computed for every implementation from each hold's trigger {field, value}
+    (one hold may omit it); implementations must agree; a configured column missing from an output FAILs.
 """
 from __future__ import annotations
 
@@ -87,39 +89,87 @@ def stage3_checks(g, d):
           f"no declared fixture for: {nofx}" if nofx else "ok")
 
 
-def _rows(root, ref):
+def _table(root, ref):
+    """(header, rows) of a CSV output, or None when it cannot be read."""
     full = safe_rel(root, ref.get("path")) if isinstance(ref, dict) and text(ref.get("path")) else None
     if full is None or not os.path.isfile(full):
         return None
     with open(full, encoding="utf-8", newline="") as fh:
-        return list(csv.DictReader(io.StringIO(fh.read())))
+        rd = csv.DictReader(io.StringIO(fh.read()))
+        rows = list(rd)
+        return list(rd.fieldnames or []), rows
+
+
+def _rows(root, ref):
+    t = _table(root, ref)
+    return None if t is None else t[1]
+
+
+def hold_triggers(oh):
+    """{hold id: trigger} from owner_holds. A hold's trigger {field, value} names the output column and value that
+    trigger it; one hold without a trigger is triggered by any hold value in a rule action field (rc2 review M5).
+    Returns (triggers, problem)."""
+    do = oh.get("decision_output") if isinstance(oh.get("decision_output"), dict) else {}
+    holds = [h for h in oh.get("holds") or [] if isinstance(h, dict) and text(h.get("id"))]
+    out = {}
+    for h in holds:
+        t = h.get("trigger")
+        if t is None:
+            if len(holds) > 1:
+                return None, f"hold {h['id']} has no trigger {{field, value}}; with more than one hold each must name its trigger"
+            out[h["id"]] = None
+        elif isinstance(t, dict) and text(t.get("field")) and text(t.get("value")):
+            out[h["id"]] = (t["field"], t["value"])
+        else:
+            return None, f"hold {h['id']}: trigger must be {{field, value}}"
+    if not out:
+        return None, "owner_holds.holds is empty"
+    return out, None
 
 
 def stage4_checks(g, d, o):
     """d: Grok design, o: Stage 4 outputs record."""
     root = g.root
     oh = d.get("owner_holds") if isinstance(d.get("owner_holds"), dict) else None
-    suppressed, by_impl = 0, {}
+    suppressed, by_impl, sets, missing_cols, unread = 0, {}, {}, {}, []
+    trig, tprob = (hold_triggers(oh) if oh else ({}, None))
     if oh:
         do = oh.get("decision_output") if isinstance(oh.get("decision_output"), dict) else {}
         name, fin = do.get("output"), do.get("final_action_field")
         rfs = [f for f in do.get("rule_action_fields") or [] if text(f)]
         hv = {v for v in do.get("hold_values") or [] if text(v)}
+        need = [c for c in [fin] + rfs + [t[0] for t in (trig or {}).values() if t] if text(c)]
         for impl, outs in sorted((o.get("outputs") or {}).items()) if isinstance(o.get("outputs"), dict) else []:
             ref = (outs or {}).get(name) if isinstance(outs, dict) else None
-            rows = _rows(root, ref)
-            if rows is None:
+            tb = _table(root, ref)
+            if tb is None:
+                unread.append(impl)
+                continue
+            header, rows = tb
+            gone = [c for c in dict.fromkeys(need) if c not in header]
+            if gone:
+                missing_cols[impl] = gone        # rc2 review M5: a configured column that is absent is a FAIL, never ""
                 continue
             by_impl[impl] = 0
+            sets[impl] = set()
             for row in rows:
                 rule_hold = any((row.get(f) or "").strip() in hv for f in rfs)
                 fin_hold = (row.get(fin) or "").strip() in hv
                 by_impl[impl] += 1 if (rule_hold or fin_hold) else 0
                 suppressed += 1 if (rule_hold and not fin_hold) else 0
+                for hid, t in (trig or {}).items():
+                    if (t is None and (rule_hold or fin_hold)) or (t is not None and (row.get(t[0]) or "").strip() == t[1]):
+                        sets[impl].add(hid)
         read = sorted(by_impl)
-        g.add("Decision fit: no owner hold suppressed in the reconciled outputs", bool(read) and suppressed == 0,
-              f"{suppressed} row(s) where a rule action field holds a hold value but the final action does not (implementations read: {read})"
-              if suppressed or not read else f"holds kept in every implementation output ({read})")
+        ok = bool(read) and suppressed == 0 and not missing_cols and not unread
+        detail = (f"{suppressed} row(s) where a rule action field holds a hold value but the final action does not "
+                  f"(implementations read: {read})")
+        if missing_cols:
+            detail += f"; configured column(s) missing from the output: {missing_cols}"
+        if unread:
+            detail += f"; decision output not readable for: {unread}"
+        g.add("Decision fit: no owner hold suppressed in the reconciled outputs", ok,
+              detail if not ok else f"holds kept in every implementation output ({read})")
     else:
         g.add("Decision fit: no owner hold suppressed in the reconciled outputs", True, "no owner hold in the design")
     triggered = max(by_impl.values(), default=0)
@@ -130,10 +180,28 @@ def stage4_checks(g, d, o):
     same = isinstance(df, dict) and df.get("same_rule") is True and sorted(df.get("rule_ids") or []) == th and bool(th)
     g.add("Decision fit: Risk Reviewer confirms the reconciled decision applies the locked rule", same,
           f"{G4C_REVIEW} decision_fit {{rule_ids {th}, same_rule true}}")
-    hold_ids = {h.get("id") for h in (oh or {}).get("holds", []) if isinstance(h, dict)}
     exp = df.get("holds_exposed") if isinstance(df, dict) else None
     tr = df.get("triggered_rows") if isinstance(df, dict) else None
-    ok = (isinstance(exp, list) and set(exp) <= hold_ids and isinstance(tr, int) and not isinstance(tr, bool)
-          and tr == triggered and (bool(exp) if triggered else not exp))
-    g.add("Decision fit: Risk Reviewer exposes every triggered owner hold", ok,
-          f"decision_fit holds_exposed (ids from owner_holds) and triggered_rows must match the outputs: {triggered} triggered row(s)")
+    # rc2 review M5: the exact set of triggered hold ids, computed independently for every implementation; they must
+    # agree, and the review must expose exactly that set (a subset no longer passes).
+    distinct = {frozenset(v) for v in sets.values()}
+    want = set(next(iter(distinct))) if len(distinct) == 1 else None
+    problems = []
+    if oh and tprob:
+        problems.append(tprob)
+    if oh and (missing_cols or unread):
+        problems.append("the decision output could not be read with every configured column")
+    if len(distinct) > 1:
+        problems.append(f"implementations trigger different holds: { {k: sorted(v) for k, v in sorted(sets.items())} }")
+    if not (isinstance(exp, list) and all(isinstance(x, str) for x in exp) and isinstance(tr, int) and not isinstance(tr, bool)):
+        problems.append("decision_fit {holds_exposed [ids], triggered_rows <int>} missing or malformed")
+    else:
+        if tr != triggered:
+            problems.append(f"triggered_rows {tr} != {triggered} counted in the outputs")
+        if want is not None and set(exp) != want:
+            problems.append(f"holds_exposed {sorted(exp)} != triggered holds {sorted(want)}")
+        if not oh and exp:
+            problems.append("holds exposed but the design has no owner hold")
+    g.add("Decision fit: Risk Reviewer exposes every triggered owner hold", not problems,
+          "; ".join(problems) if problems else
+          f"exactly the triggered hold ids exposed ({sorted(want or [])}); {triggered} triggered row(s)")
