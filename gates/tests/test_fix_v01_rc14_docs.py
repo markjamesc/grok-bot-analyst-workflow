@@ -40,7 +40,7 @@ class DocsAgreeRc14(unittest.TestCase):
         self.assertIn("Every table declared (rc14)", read("docs/roles/lead-designer.md"))
         self.assertIn("equality or `IN` with a number column", read("docs/roles/sql-analyst.md"))
 
-    def test_rc14_docs_name_roles_only(self):
+    def test_rc14_docs_name_roles_only(self):                                           # rc13-fail (needs the rc14 sections)
         t = section(read("docs/gates.md"), "## Review fixes (release candidate rc14)") + \
             section(read("docs/gates.md"), "## Known limits (rc14)")
         self.assertIsNone(re.search(r"(?i)\b(codex|grok|claude|gpt|openai|anthropic|cursor)\b", t))
