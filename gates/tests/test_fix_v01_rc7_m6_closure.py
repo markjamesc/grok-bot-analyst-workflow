@@ -42,15 +42,14 @@ class Closure(unittest.TestCase):
         F.wt(self.r, PROD, "import helpers\nrows = helpers.neg(orders)\n")
         F.wt(self.r, "helpers.py", "def neg(d):\n    return d\n")
         F.wt(self.r, "analysis/checks/helpers.py", "def neg(d):\n    return []\n")
-        sha, files, prob = self.closure()
+        # rc8: a root module is hashed when declared; rc9 (review recheck v08, M6): undeclared, it is refused
+        self.assertIn("names helpers.py", self.closure()[2] or "")
+        sha, files, prob = self.closure(helpers=["helpers.py"])
         self.assertIsNone(prob)
         self.assertIn("analysis/checks/helpers.py", files)
-        # rc8: a root module is hashed when declared; undeclared, it is named in a warning (never traced into the hash)
-        self.assertNotIn("helpers.py", files)
-        self.assertIn("loads helpers.py", " ".join(CC.closure_warnings(self.r, PROD, None, files)))
-        self.assertIn("helpers.py", self.closure(helpers=["helpers.py"])[1])
+        self.assertIn("helpers.py", files)
         F.wt(self.r, "analysis/checks/helpers.py", "def neg(d):\n    return [1]\n")
-        self.assertNotEqual(self.closure()[0], sha)
+        self.assertNotEqual(self.closure(helpers=["helpers.py"])[0], sha)
 
     def test_r_source_found_in_both_places_hashes_both(self):                            # rc6-fail
         rp = "analysis/checks/flag.R"

@@ -101,9 +101,12 @@ class FolderHash(unittest.TestCase):
         prod = "analysis/checks/flag.R"
         F.wt(self.r, prod, "source('../../shared.R')\nsource(file.path(d, 'x.R'))\nsource('gone.R')\n")
         F.wt(self.r, "shared.R", "s <- 1\n")
-        sha, files, prob = CC.producer_closure(self.r, prod)
+        # rc9 (review recheck v08, M6): a literal load outside the hashed files is refused unless declared; missing and
+        # computed loads still only warn
+        self.assertIn("shared.R", CC.producer_closure(self.r, prod)[2] or "")
+        sha, files, prob = CC.producer_closure(self.r, prod, ["shared.R"])
         self.assertIsNone(prob)
-        w = " ".join(CC.closure_warnings(self.r, prod, None, files))
+        w = " ".join(CC.closure_warnings(self.r, prod, ["shared.R"], files))
         self.assertIn("computed path", w)
         self.assertIn("not found", w)
 

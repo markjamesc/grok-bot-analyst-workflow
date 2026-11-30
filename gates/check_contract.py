@@ -31,10 +31,14 @@ rc2 review M6: what is checked is what is done, not what is declared.
     changes a numeric column of another table; `text_columns` / `numeric_columns` accept `table.column`.
     rc8: no inference at all: every fixture column is text unless the run declares it in `numeric_columns` as
     "table.column"; a query whose result changes when undeclared plain-number cells are read as numbers is refused.
+    rc9: `text_columns` exempts a column where one number is spelled two ways ("1" / "1.0"); quoted literals are read as
+    numbers by the probe only when SQLite writes them back exactly; declared numeric columns have NUMERIC affinity.
   * rc6: producer_sha256 covers the producer and every local file it runs as code (R source(), Python local imports,
     producer.helpers), recursively; an unresolvable dependency fails the check (`python3 -m gates.check_contract closure`).
     rc8: declared, not traced: the hash covers the producer, every code file under its folder tree, producer.helpers and
     the contract's helper_roots; source()/import tracing only warns (a stray draft changes the hash, never blocks).
+    rc9: every file (code or data) under the folder tree and helper_roots is hashed; a project file the producer or what
+    it loads names literally (source()/import or a path string) outside the hashed files is refused unless declared.
   * rc5: a code producer (R or Python script) is verified by its recorded result on synthetic fixtures (fixture_outputs:
     output equals the expected result, produced by the current producer hash; rows and no-rows runs; a stop's `when`
     agrees with its output). Data-file producers keep the column check.
@@ -423,6 +427,12 @@ CODE_FILE_EXT = (".r", ".rmd", ".py", ".sql")
 
 def _folder_code_files(root, folder):
     """Every code file under a folder (recursive; dot folders and __pycache__ skipped), as project-relative paths."""
+    return [f for f in _folder_files(root, folder) if os.path.splitext(f)[1].lower() in CODE_FILE_EXT]
+
+
+def _folder_files(root, folder):
+    """rc9 (review recheck v08, M6): EVERY file under a folder, code or data (recursive; dot folders, __pycache__ and
+    compiled .pyc files skipped), as project-relative paths."""
     out = []
     base = safe_rel(root, folder or ".")
     if not base or not os.path.isdir(base):
@@ -430,29 +440,86 @@ def _folder_code_files(root, folder):
     for dp, dns, fns in os.walk(base):
         dns[:] = sorted(d for d in dns if not d.startswith(".") and d != "__pycache__")
         for fn in sorted(fns):
-            if os.path.splitext(fn)[1].lower() in CODE_FILE_EXT:
+            if not fn.endswith(".pyc"):
                 out.append(os.path.relpath(os.path.join(dp, fn), root))
     return out
+
+
+# rc9 (review recheck v08, M6): input folders a producer may name without hashing them: its synthetic fixture tables and
+# outputs (verified by G3 against the expected results) and the frozen data (never opened or hashed by the gate).
+INPUT_DIRS = ("fixtures/", "data/")
+_R_STR = re.compile(r"""(['"])((?:\\.|(?!\1).)*?)\1""")
+
+
+def _literal_strings(f, text_):
+    ext = os.path.splitext(f)[1].lower()
+    if ext == ".py":
+        import ast
+        try:
+            tree = ast.parse(text_)
+        except SyntaxError:
+            return []
+        return [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]
+    if ext in (".r", ".rmd"):
+        return [m.group(2) for m in _R_STR.finditer(_strip_r_comments(text_))]
+    return []
+
+
+def outside_references(root, rel, helpers=None, hashed=()):
+    """rc9 (review recheck v08, M6): refusals (fail closed). The producer, its declared helpers and every file they load by
+    a literal source()/import are read; any project file they name - by a literal source()/import or by a literal path
+    string (a lookup table, a config file, another script) - that is outside the hashed files is refused unless declared
+    (in producer.helpers, or under helper_roots, which hashes it). Files under fixtures/ and data/ are inputs and are not
+    hashed. Only the producer and what it loads are read, so an unrelated draft in its folder never blocks it. A load whose
+    path is computed at run time cannot be checked and stays a warning (closure_warnings)."""
+    hashed = set(hashed)
+    out, seen, todo = [], set(), [rel] + [h for h in helpers or [] if isinstance(h, str)]
+    while todo:
+        f = os.path.normpath(todo.pop(0))
+        if f in seen:
+            continue
+        seen.add(f)
+        full = safe_rel(root, f)
+        if not (full and os.path.isfile(full)):
+            continue
+        ext = os.path.splitext(f)[1].lower()
+        if ext not in (".r", ".rmd", ".py"):
+            continue
+        with open(full, encoding="utf-8", errors="replace") as fh:
+            text_ = fh.read()
+        d, _pr = (_r_deps(root, f, text_) if ext in (".r", ".rmd") else _py_deps(root, f, text_))
+        named = list(d)
+        for s_ in _literal_strings(f, text_):
+            if s_ and len(s_) < 300 and "\n" not in s_ and not os.path.isabs(s_):
+                named += _resolve_local(root, os.path.dirname(f), s_)
+        for x in dict.fromkeys(os.path.normpath(n) for n in named):
+            if x.replace(os.sep, "/").startswith(INPUT_DIRS):
+                continue
+            if x not in hashed:
+                out.append(f"{f} names {x}, which is outside the hashed files (declare it in producer.helpers or put it "
+                           f"under helper_roots)")
+            elif x in d:
+                todo.append(x)
+    return list(dict.fromkeys(out))
 
 
 def producer_closure(root, rel, helpers=None, helper_roots=None):
     """(sha256, files, problem): the hash recorded as producer_sha256 for a code producer (rc8, review recheck v07, M6).
 
-    Declared, not traced: the hash covers the producer, EVERY code file (.r .rmd .py .sql) under the producer's folder tree,
-    every file listed in `producer.helpers`, and every code file under the project's declared `helper_roots` folders.
-    source()/import calls are never parsed for the hash (closure_warnings only warns). So an edit to any code file the
-    producer can load from its own folder (whatever import path reaches it) makes recorded outputs stale, and a stray or
-    unfinished script in that folder only changes the hash; it never blocks. Problems (fail closed): a producer in the
+    Declared, not traced: the hash covers the producer, every file under the producer's folder tree, every file listed in
+    `producer.helpers`, and every file under the project's declared `helper_roots` folders (rc9: code AND data files, not
+    only code). So an edit to any file the producer can load from these places makes recorded outputs stale, and a stray
+    or unfinished script in its folder only changes the hash; it never blocks. Problems (fail closed): a producer in the
     project root (its folder tree would be the whole project: put it in its own folder), a declared helper that is not a
-    file, a declared helper root that is not a folder. A file outside these locations that the producer loads and that is
-    not declared is a declaration duty (logged known limit)."""
+    file, a declared helper root that is not a folder, and (rc9, review recheck v08, M6) any project file the producer or
+    what it loads names literally that is outside the hashed files and not declared (outside_references)."""
     probs = []
     folder = os.path.dirname(rel)
     if not folder:
         probs.append(f"code producer {rel!r} is in the project root; put it in its own folder (its folder tree is hashed)")
-    files = [rel]
+    files = [os.path.normpath(rel)]
     if folder:
-        files += _folder_code_files(root, folder)
+        files += _folder_files(root, folder)
     for h in helpers or []:
         if not (isinstance(h, str) and safe_rel(root, h) and os.path.isfile(safe_rel(root, h))):
             probs.append(f"declared helper {h!r} not found")
@@ -462,8 +529,10 @@ def producer_closure(root, rel, helpers=None, helper_roots=None):
         if not (isinstance(d, str) and d.strip("./") and safe_rel(root, d) and os.path.isdir(safe_rel(root, d))):
             probs.append(f"declared helper root {d!r} is not a folder of the project")
         else:
-            files += _folder_code_files(root, d)
+            files += _folder_files(root, d)
     files = sorted(dict.fromkeys(files))
+    if not probs:
+        probs += outside_references(root, rel, helpers, files)
     if probs:
         return None, files, "; ".join(dict.fromkeys(probs))
     import hashlib
@@ -472,9 +541,9 @@ def producer_closure(root, rel, helpers=None, helper_roots=None):
 
 
 def closure_warnings(root, rel, helpers=None, hashed=()):
-    """rc8: warnings only, never a refusal. The literal source()/import calls of the producer and its declared helpers are
-    followed; a local file they name that is outside the hashed set, a named file that does not exist, or a load whose
-    path is computed at run time is reported so the role can declare it (producer.helpers or helper_roots)."""
+    """rc8: warnings only. The literal source()/import calls of the producer and its declared helpers are followed; a
+    named file that does not exist, or a load whose path is computed at run time, is reported so the role can declare
+    what it loads. rc9: a named file outside the hashed set is a refusal (outside_references), not a warning."""
     hashed, out, seen, todo = set(hashed), [], set(), [rel] + [h for h in helpers or [] if isinstance(h, str)]
     while todo:
         f = todo.pop(0)
@@ -490,11 +559,7 @@ def closure_warnings(root, rel, helpers=None, hashed=()):
         d, pr = (_r_deps(root, f, text_) if ext in (".r", ".rmd") else _py_deps(root, f, text_) if ext == ".py"
                  else ([], []))
         out += [why for _kind, why in pr]
-        for x in d:
-            if x not in hashed:
-                out.append(f"{f}: loads {x}, which is outside the hashed files (declare it in producer.helpers or under "
-                           f"helper_roots)")
-            todo.append(x)
+        todo += [x for x in d if x in hashed]
     return list(dict.fromkeys(out))
 
 
@@ -545,7 +610,7 @@ def code_result_problem(root, x, full, p, helper_roots=None):
         run = run if isinstance(run, dict) else {}
         lab = f"{p} fixture output {i + 1}"
         if run.get("producer_sha256") != cur:
-            return (f"{lab}: stale (producer_sha256 is not the current hash {cur[:12]} of the producer, its folder's code files, "
+            return (f"{lab}: stale (producer_sha256 is not the current hash {cur[:12]} of the producer, its folder's files, "
                     f"declared helpers and helper roots: {len(files)} file(s): {files[:6]}; rerun it on the fixture)")
         out, prob = _fixture_table(root, run.get("output"))
         if prob or out is None:
@@ -723,7 +788,8 @@ def contract_checks(g, d):
                                   f"source gates with no contract check: {uncovered}" if uncovered else ""]))
           or "every producer exists, produces its declared columns (SQL: and its expected result on synthetic fixtures), and every source gate is covered")
     if warns:
-        # rc8: dependency tracing only warns (never refuses); the hash already covers the producer's folder tree
+        # rc8: missing or computed loads only warn; rc9: a literal load or path outside the hashed files is refused
+        # (outside_references, through producer_closure)
         g.add("Check contract: code producer loads outside the hashed files (warning only)", True, "; ".join(warns[:8]))
     g.add("Check contract: every scope stated", bool(checks) and not scope_bad, f"{scope_bad[:5]}" if scope_bad else f"scopes in {SCOPES}")
     g.add("Check contract: no stop rule reaches a fixture expected to complete", bool(checks) and not overbroad,
