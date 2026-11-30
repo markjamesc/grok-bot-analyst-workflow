@@ -149,9 +149,19 @@ closed.
 | Finding | Module | What changed | Test |
 |---|---|---|---|
 | B1 fixed bound grammar | `feasibility_ruling` | rc7 read "3 out of a million" as a share but could not read "a million", so the bound fell back to 3 and 20 of 100 passed. rc8 reads the owner's bound with one fixed grammar: a comparator phrase from the supported list next to digits with an optional `%` (`10%`, `10`, `1,000`), or `N out of M` with both in digits. The limit holds exactly that one numeric expression. Anything else (a number word such as `a million`, `ten`, `half` or `dozen`; `percent` spelled out; `per`, `of every` or `in every` ratios; a second number; a number glued to letters such as `10k`) makes the ruling invalid, so every partly/no limit escalates to the owner and his captured decision governs. `10%` is the share 0.10 and `3 out of 100` the share 0.03; a plain number is a count or amount; a plain number next to a share word (share, rate, percent, ...) is ambiguous and invalid (rc6/rc7 read a decimal next to a share word as a share; rc8 does not). | `test_fix_v01_rc8_b1_fixed_grammar.py` |
-| SQL declared types | `sql_preflight`, `check_contract` | No inference within or across tables: every fixture column is text unless the run declares it in `numeric_columns` as `"table.column"` (a bare name is refused; the column must exist in the run's tables and hold only plain numbers). Text is compared exactly ("001" is not "1", no trim). A query whose result on the fixture changes when the undeclared plain-number cells are read as numbers (a numeric comparison, range, `MIN`/`MAX`, numeric literal, or the same on a wrapped column such as `COALESCE(x, 0) > 10`) is refused, naming the columns: declare them or compare them as text. Equality reads the same both ways, so joins and text comparisons need no declaration. `text_columns` is still accepted and changes nothing. | `test_fix_v01_rc8_sql_declared_types.py` |
-| M6 folder-tree hash | `check_contract` | `producer_sha256` is declared, not traced: the producer, every code file (.R, .Rmd, .py, .sql) under the producer's folder tree, every file in `producer.helpers`, and every code file under the contract's `helper_roots` folders (top-level `helper_roots` [folders] in `check_contract.json`). `source()`/import calls are parsed only to warn (a PASS check "code producer loads outside the hashed files (warning only)" lists a local file named outside the hashed set, a named file that does not exist, or a computed load); parsing never refuses. A stray or unfinished script in the folder only changes the hash. A producer in the project root is refused (put it in its own folder). Get the value with `python3 -m gates.check_contract closure <root> <producer> [helper ...] [--helper-root DIR ...]`. | `test_fix_v01_rc8_m6_folder_hash.py` |
+| SQL declared types | `sql_preflight`, `check_contract` | No inference within or across tables: every fixture column is text unless the run declares it in `numeric_columns` as `"table.column"` (a bare name is refused; the column must exist in the run's tables and hold only plain numbers). Text is compared exactly ("001" is not "1", no trim). A query whose result on the fixture changes when the undeclared plain-number cells are read as numbers (a numeric comparison, range, `MIN`/`MAX`, numeric literal, or the same on a wrapped column such as `COALESCE(x, 0) > 10`) is refused, naming the columns: declare them or compare them as text. Equality reads the same both ways, so joins and text comparisons need no declaration. `text_columns` is still accepted and changes nothing. (rc9: equality agrees only while each number has one spelling; see rc9.) | `test_fix_v01_rc8_sql_declared_types.py` |
+| M6 folder-tree hash | `check_contract` | `producer_sha256` is declared, not traced: the producer, every code file (.R, .Rmd, .py, .sql) under the producer's folder tree, every file in `producer.helpers`, and every code file under the contract's `helper_roots` folders (top-level `helper_roots` [folders] in `check_contract.json`). `source()`/import calls are parsed only to warn (a PASS check "code producer loads outside the hashed files (warning only)" lists a local file named outside the hashed set, a named file that does not exist, or a computed load); parsing never refuses. A stray or unfinished script in the folder only changes the hash. A producer in the project root is refused (put it in its own folder). (rc9: data files hashed too, and a named file outside the hashed set is refused; see rc9.) Get the value with `python3 -m gates.check_contract closure <root> <producer> [helper ...] [--helper-root DIR ...]`. | `test_fix_v01_rc8_m6_folder_hash.py` |
 | Docs | `docs/gates.md`, role docs | The rc8 rules and known limits below; the role docs name the bound grammar, `numeric_columns` with `table.column`, and the folder-tree hash. | `test_fix_v01_rc8_docs.py` |
+
+## Review fixes (release candidate rc9)
+
+rc9 keeps the rc8 declarations and closes the gaps the v08 review found in them, failing closed again.
+
+| Finding | Module | What changed | Test |
+|---|---|---|---|
+| SQL probe exactness | `sql_preflight` | rc8's numeric probe read text ids "1" and "1.0" as the same number, so a correct exact join was refused and `text_columns` could not help; and it rewrote every quoted number, so `LENGTH(code) = LENGTH('1.50')` was refused. rc9: a `text_columns` entry (`"table.column"`, or a bare name for every table holding it, and a column of the run) exempts a column where one number is spelled two ways in the run ("1" and "1.0"): that column is exact text (TEXT affinity) in both runs. On any other column the entry has no effect (equality agrees both ways there), so a quantity declared as text is still probed. The probe rewrites only quoted numbers that SQLite writes back exactly (`'5'`, `'1.5'`, `'1.0'`); when the query holds another quoted number (`'1.50'`) and names an undeclared plain-number column, a second probe also reads that literal as a number and a difference is refused. A declared numeric column has NUMERIC affinity in both runs (`amount = '5'` matches 5). Undeclared text stays exact ("001" is not "1"). | `test_fix_v01_rc9_sql_probe_exactness.py` |
+| M6 declared or refused | `check_contract` | rc8 hashed only code files under `helper_roots` (the role docs allowed data there), and an undeclared helper outside the producer's folder was only a warning. rc9: every file, code or data, under the producer's folder tree and under each helper root is hashed (dot folders, `__pycache__` and `.pyc` skipped). The producer, its declared helpers and the files they load by a literal `source()`/import are read, and any project file they name (by a literal `source()`/import or a literal path string) outside the hashed files makes the check fail until it is declared in `producer.helpers` or put under `helper_roots`. Files under `fixtures/` and `data/` are inputs and are not hashed. Only the producer and what it loads are read, so an unrelated draft in its folder never blocks it. Missing and computed loads stay warnings. | `test_fix_v01_rc9_m6_declared_or_refused.py` |
+| Docs | `docs/gates.md`, role docs | The rc9 rules and known limits below; the SQL Analyst role names the `text_columns` exemption and quoted numbers, the Lead Designer role the full-folder hash and the refusal. | `test_fix_v01_rc9_docs.py` |
 
 ## Known limits (rc5)
 
@@ -168,6 +178,8 @@ Superseded by the rc8 list below. rc7 said unrecognised bound wording always esc
 with a wrong scale; and its typing and dependency limits relied on name pooling and call tracing, which rc8 removes.
 
 ## Known limits (rc8)
+
+Superseded by the rc9 list below.
 
 These are logged, not fixed. Each entry says its class and what happens:
 - forged records (class b, adversarial only): recorded code-producer outputs; ledger forgery;
@@ -197,5 +209,35 @@ These are logged, not fixed. Each entry says its class and what happens:
   `helper_roots`. A file loaded from elsewhere that is not declared is not hashed, so an edit to it does not make the
   recorded outputs stale. A literal `source()`/import that names such a file is reported as a warning; a computed load
   is reported as a warning too. Declaring the file is the role's duty.
+
+(The rc4 known limits on non-SQL producers and pre-fix migration are fixed in rc5; the rc4 list is in the rc4 report.)
+
+## Known limits (rc9)
+
+These are logged, not fixed. Each entry says its class and what happens:
+- forged records (class b, adversarial only): recorded code-producer outputs; ledger forgery (as in rc8);
+- deliberate restrictions, which fail closed and never pass a wrong result: owner wording outside the fixed bound grammar
+  and bare measure names make the 2F ruling invalid, so the limit escalates to the owner, whose captured decision then
+  governs; a SQL query that reads undeclared text as numbers is refused; undeclared columns spelling one number two ways
+  ("1", "1.0") are refused when the query's result depends on it, until they are listed in `text_columns`; a text
+  function on an undeclared cell spelled with trailing zeros ("1.50") is refused (the probe reads it as 1.5); a code
+  producer in the project root is refused; a literal reference to a project file outside the hashed files is refused until
+  declared, even when the string is only a comment or an unused name;
+- residual gaps (stated plainly; deliberate concealment is class b, an honest slip here is not caught by the gate):
+  a file loaded or read through a path built at run time, outside the producer's folder tree and `helper_roots`, and not
+  in `producer.helpers` (a computed `source()`/import is warned about; a computed data path is not); a quantity column
+  listed in `text_columns` whose fixture spells one of its numbers two ways ("5" and "5.0") is exact text and not probed.
+- **Recorded code-producer outputs** and **Ledger forgery**: unchanged from rc8.
+- **Fixed bound grammar** and **Bare measure names**: unchanged from rc8.
+- **Undeclared numeric SQL columns.** Every fixture column is text unless declared in `numeric_columns`. A query whose
+  fixture result changes when undeclared plain-number cells are read as numbers is refused. When the fixture does not
+  show a difference, the result on that fixture is the same either way, so that run's verdict is unaffected; a fixture
+  meant to test a numeric rule should hold values where text and number order differ (for example 5 and 20).
+- **Two spellings of one number.** `text_columns` takes effect only on a column where one number is spelled two ways in
+  the run, and makes it exact text in both runs; elsewhere it has no effect, so it cannot silence a numeric comparison on
+  a quantity whose numbers each have one spelling.
+- **Code or data outside the hashed locations.** The hash covers every file under the producer's folder tree and
+  `helper_roots`, plus `producer.helpers`. A file named literally outside them is refused until declared; a file reached
+  only through a computed path is not seen (warning for computed code loads).
 
 (The rc4 known limits on non-SQL producers and pre-fix migration are fixed in rc5; the rc4 list is in the rc4 report.)
