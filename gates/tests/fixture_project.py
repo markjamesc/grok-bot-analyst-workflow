@@ -642,3 +642,19 @@ def add_packets(root, packets=None):
         rows.append(row)
     return wj(root, "artifacts/packets/index.json", {"packets": rows, "forbidden_strings": ["do-not-ship-marker"],
                                                      "forbidden_path_prefixes": ["keys/"]})
+
+
+def traced_sha(root, prod, tables, helpers=None, helper_roots=None, reads=None):
+    """rc11 (review recheck v10, M6): the producer_sha256 a traced run records: run the producer under file tracing on
+    {table name: fixture ref or path} and hash its static files plus the project files it read."""
+    from gates import check_contract as CC
+    paths = {k: (v["path"] if isinstance(v, dict) else v) for k, v in tables.items()}
+    tr = CC.traced_closure(root, prod, paths, helpers, helper_roots, reads)
+    return tr["sha"]
+
+
+def traced(root, prod, tables, helpers=None, helper_roots=None, reads=None):
+    """rc11: the full traced_closure result for {table name: fixture ref or path}."""
+    from gates import check_contract as CC
+    paths = {k: (v["path"] if isinstance(v, dict) else v) for k, v in tables.items()}
+    return CC.traced_closure(root, prod, paths, helpers, helper_roots, reads)

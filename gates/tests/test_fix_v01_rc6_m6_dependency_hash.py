@@ -18,11 +18,19 @@ from gates.tests import fixture_project as F
 
 HELPER_R = "analysis/checks/helpers.R"
 HBODY = "neg <- function(d) subset(d, amount < 0)[, c('order_id', 'amount')]\n"
-PBODY_R = ("source('analysis/checks/helpers.R')\nflags <- neg(orders)\n"
-           "write.csv(flags, out, row.names = FALSE)  # order_id amount\n")
+# rc11 (review recheck v10, M6): runnable producers (the gate runs them under file tracing): the table comes from
+# GATE_TABLE_orders and the output goes to GATE_OUTPUT; producer_sha256 is the traced hash of each run.
+R_IN = "orders <- read.csv(Sys.getenv('GATE_TABLE_orders'))\n"
+R_OUT = "write.csv(flags, Sys.getenv('GATE_OUTPUT'), row.names = FALSE)  # order_id amount\n"
+PBODY_R = "source('analysis/checks/helpers.R')\n" + R_IN + "flags <- neg(orders)\n" + R_OUT
 PROD_R = "analysis/checks/flag_negative.R"
 PROD_PY = "analysis/checks/flag_negative.py"
-PBODY_PY = ("from helpers_py import neg\nimport csv, os\nrows = neg(orders)  # order_id amount\n")
+PY_IO = ("orders = list(csv.DictReader(open(os.environ['GATE_TABLE_orders'], newline='')))\n"
+         "rows = neg(orders)  # order_id amount\n"
+         "with open(os.environ['GATE_OUTPUT'], 'w', newline='') as fh:\n"
+         "    w = csv.DictWriter(fh, ['order_id', 'amount']); w.writeheader(); w.writerows(rows)\n")
+PBODY_PY = "from helpers_py import neg\nimport csv, os\n" + PY_IO
+PY_HELPER = "def neg(d):\n    return [r for r in d if float(r['amount']) < 0]\n"
 
 
 class _Base(unittest.TestCase):
@@ -31,7 +39,7 @@ class _Base(unittest.TestCase):
     def setUp(self):
         self.r = tempfile.mkdtemp(prefix="rc6m6-")
         F.wt(self.r, HELPER_R, HBODY)
-        F.wt(self.r, "analysis/checks/helpers_py.py", "def neg(d):\n    return [r for r in d if r['amount'] < 0]\n")
+        F.wt(self.r, "analysis/checks/helpers_py.py", PY_HELPER)
         F.wt(self.r, self.PROD, self.BODY)
         self.t_rows = F.wt(self.r, "fixtures/neg_in.csv", "order_id,amount\no1,-5\no2,10\n")
         self.t_none = F.wt(self.r, "fixtures/pos_in.csv", "order_id,amount\no1,5\n")
@@ -52,15 +60,21 @@ class _Base(unittest.TestCase):
         self.assertIsNone(prob)
         return " ".join(CC.closure_warnings(self.r, self.PROD, helpers, files))
 
+    def recorded(self, helpers=None):
+        """rc11: the producer_sha256 of each run, as trace-run records it (rows run, no-rows run)."""
+        return [F.traced_sha(self.r, self.PROD, {"orders": t}, helpers) for t in (self.t_rows, self.t_none)]
+
     def check(self, sha, helpers=None):
+        """sha: one value for both runs, or a list per run (rc11: recorded())."""
         prod = {"path": self.PROD}
         if helpers is not None:
             prod["helpers"] = helpers
         runs = []
-        for tab, out, exp, n in ((self.t_rows, "order_id,amount\no1,-5\n", self.e_rows, "rows"),
-                                 (self.t_none, "order_id,amount\n", self.e_none, "none")):
+        shas = sha if isinstance(sha, list) else [sha, sha]
+        for (tab, out, exp, n), s_ in zip(((self.t_rows, "order_id,amount\no1,-5\n", self.e_rows, "rows"),
+                                           (self.t_none, "order_id,amount\n", self.e_none, "none")), shas):
             o = F.wt(self.r, f"fixtures/outputs/{n}.csv", out)
-            runs.append({"tables": {"orders": tab}, "output": o, "expected": exp, "producer_sha256": sha})
+            runs.append({"tables": {"orders": tab}, "output": o, "expected": exp, "producer_sha256": s_})
         x = {"id": "C_neg", "rule": "flag negative amounts", "producer": prod, "columns": ["order_id", "amount"],
              "kind": "check", "fixture_outputs": runs}
         return CC._producer_problem(self.r, x, None)[0]
@@ -68,10 +82,10 @@ class _Base(unittest.TestCase):
 
 class RSource(_Base):
     def test_closure_hash_passes(self):
-        self.assertIsNone(self.check(self.closure()))
+        self.assertIsNone(self.check(self.recorded()))                                  # rc11: traced hashes
 
     def test_edited_sourced_helper_makes_the_output_stale(self):                         # rc5-fail
-        sha = self.closure()
+        sha = self.recorded()
         F.wt(self.r, HELPER_R, HBODY.replace("amount < 0", "amount <= 0"))
         p = self.check(sha)
         self.assertIsNotNone(p)
@@ -84,21 +98,27 @@ class RSource(_Base):
 
     # rc8 (review recheck v07, M6): a missing or computed dependency is a WARNING, never a refusal (the hash covers the
     # producer's folder tree, declared helpers and helper roots)
+    # rc11 (review recheck v10, M6): the gate runs the producer, so a missing sourced file makes the run fail
     def test_missing_sourced_file_warns(self):
         os.remove(os.path.join(self.r, HELPER_R))
         self.assertIn("not found", self.warnings())
-        self.assertIsNone(self.check(self.closure()))
+        self.assertIn("failed when the gate ran it", self.check(self.recorded()) or "")
 
-    # rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared
-    def test_computed_source_path_is_refused_unless_reads_declared(self):
-        F.wt(self.r, self.PROD, PBODY_R.replace("source('analysis/checks/helpers.R')", "source(file.path(d, 'helpers.R'))"))
-        self.assertIn("computed path", CC.producer_closure(self.r, self.PROD)[2] or "")
-        self.assertIsNone(CC.producer_closure(self.r, self.PROD, None, None, ["analysis/checks"])[2])
+    # rc11 (review recheck v10, M6): supersedes the rc10 refusal: a computed load is an advisory hint and the traced
+    # run hashes the file it really loaded
+    def test_computed_source_path_is_traced(self):
+        F.wt(self.r, self.PROD, "d <- 'analysis/checks'\n" +
+             PBODY_R.replace("source('analysis/checks/helpers.R')", "source(file.path(d, 'helpers.R'))"))
+        self.assertIsNone(CC.producer_closure(self.r, self.PROD)[2])
+        self.assertIn("advisory", self.warnings())
+        self.assertIn(HELPER_R, F.traced(self.r, self.PROD, {"orders": self.t_rows})["reads"])
+        self.assertIsNone(self.check(self.recorded()))
 
-    def test_parse_text_of_read_code_is_refused_unless_reads_declared(self):
-        F.wt(self.r, self.PROD, "eval(parse(text = readLines('analysis/checks/helpers.R')))\nflags <- neg(orders)  # order_id amount\n")
-        self.assertIn("computed code", CC.producer_closure(self.r, self.PROD)[2] or "")
-        self.assertIsNone(CC.producer_closure(self.r, self.PROD, None, None, ["analysis/checks/helpers.R"])[2])
+    def test_parse_text_of_read_code_is_traced(self):
+        F.wt(self.r, self.PROD, "eval(parse(text = readLines('analysis/checks/helpers.R')))\n" + R_IN +
+             "flags <- neg(orders)\n" + R_OUT)
+        self.assertIsNone(CC.producer_closure(self.r, self.PROD)[2])
+        self.assertIn(HELPER_R, F.traced(self.r, self.PROD, {"orders": self.t_rows})["reads"])
 
     def test_source_relative_to_the_producer_folder_resolves(self):
         F.wt(self.r, self.PROD, PBODY_R.replace("analysis/checks/helpers.R", "helpers.R"))
@@ -115,8 +135,8 @@ class PythonImport(_Base):
     PROD, BODY = PROD_PY, PBODY_PY
 
     def test_edited_imported_module_makes_the_output_stale(self):                        # rc5-fail
-        sha = self.closure()
-        F.wt(self.r, "analysis/checks/helpers_py.py", "def neg(d):\n    return [r for r in d if r['amount'] <= 0]\n")
+        sha = self.recorded()                                                            # rc11: traced hashes
+        F.wt(self.r, "analysis/checks/helpers_py.py", PY_HELPER.replace("< 0", "<= 0"))
         p = self.check(sha)
         self.assertIsNotNone(p)
         self.assertIn("stale", p)
@@ -128,21 +148,25 @@ class PythonImport(_Base):
         self.assertEqual(self.warnings(), "")                                            # csv, os: no warning
 
     def test_unresolvable_relative_import_warns(self):                                   # rc8: warning only
-        F.wt(self.r, self.PROD, "from .missing import neg\nrows = neg(orders)  # order_id amount\n")
+        F.wt(self.r, self.PROD, "from .missing import neg\nimport csv, os\n" + PY_IO)
         self.assertIn("relative import", self.warnings())
 
-    def test_dynamic_import_is_refused_unless_reads_declared(self):                      # rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared
-        F.wt(self.r, self.PROD, "import importlib\nm = importlib.import_module(name)\nrows = m.neg(orders)  # order_id amount\n")
-        self.assertIn("computed module name", CC.producer_closure(self.r, self.PROD)[2] or "")
-        self.assertIsNone(CC.producer_closure(self.r, self.PROD, None, None, ["analysis/checks"])[2])
+    # rc11 (review recheck v10, M6): supersedes the rc10 refusal: an advisory hint, and tracing hashes the module
+    def test_dynamic_import_is_traced(self):
+        F.wt(self.r, self.PROD, "import importlib, csv, os\nname = 'helpers' + '_py'\nneg = importlib.import_module(name).neg\n"
+             + PY_IO)
+        self.assertIsNone(CC.producer_closure(self.r, self.PROD)[2])
+        self.assertIn("computed module name", self.warnings())
+        self.assertIn("analysis/checks/helpers_py.py", F.traced(self.r, self.PROD, {"orders": self.t_rows})["reads"])
+        self.assertIsNone(self.check(self.recorded()))
 
 
 class DeclaredHelpers(_Base):
-    BODY = "flags <- subset(orders, amount < 0)  # order_id amount\n"
+    BODY = R_IN + "flags <- subset(orders, amount < 0)[, c('order_id', 'amount')]\n" + R_OUT
 
     def test_declared_helper_is_hashed(self):                                            # rc5-fail
         F.wt(self.r, "analysis/checks/lookup.csv", "k,v\na,1\n")
-        sha = self.closure(["analysis/checks/lookup.csv"])
+        sha = self.recorded(["analysis/checks/lookup.csv"])                              # rc11: traced hashes
         self.assertIsNone(self.check(sha, ["analysis/checks/lookup.csv"]))
         F.wt(self.r, "analysis/checks/lookup.csv", "k,v\na,2\n")
         self.assertIn("stale", self.check(sha, ["analysis/checks/lookup.csv"]) or "")

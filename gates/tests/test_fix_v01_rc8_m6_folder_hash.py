@@ -19,6 +19,15 @@ from gates import check_contract as CC
 from gates.tests import fixture_project as F
 
 
+# rc11 (review recheck v10, M6): the gate runs producers under file tracing, so the producers below that are checked are
+# runnable (table from GATE_TABLE_orders, output to GATE_OUTPUT) and producer_sha256 is the traced hash of each run.
+PY_IO = ("import csv, os\norders = list(csv.DictReader(open(os.environ['GATE_TABLE_orders'], newline='')))\n"
+         "with open(os.environ['GATE_OUTPUT'], 'w', newline='') as fh:\n"
+         "    w = csv.DictWriter(fh, ['order_id', 'amount']); w.writeheader(); w.writerows(rows(orders))\n")
+R_IO = ("orders <- read.csv(Sys.getenv('GATE_TABLE_orders'))\n"
+        "write.csv(neg(orders)[, c('order_id', 'amount')], Sys.getenv('GATE_OUTPUT'), row.names = FALSE)\n")
+
+
 class FolderHash(unittest.TestCase):
     def setUp(self):
         self.r = tempfile.mkdtemp(prefix="rc8m6-")
@@ -26,14 +35,21 @@ class FolderHash(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.r, ignore_errors=True)
 
+    def recorded(self, prod, helpers=None):
+        """rc11: the traced producer_sha256 of each run (rows run, no-rows run)."""
+        w = lambda n, t: F.wt(self.r, "fixtures/" + n, t)
+        t_rows, t_none = w("neg_in.csv", "order_id,amount\no1,-5\no2,10\n"), w("pos_in.csv", "order_id,amount\no1,5\n")
+        return [F.traced_sha(self.r, prod, {"orders": t}, helpers) for t in (t_rows, t_none)]
+
     def check(self, prod, sha, helpers=None):
         w = lambda n, t: F.wt(self.r, "fixtures/" + n, t)
+        sha = sha if isinstance(sha, list) else [sha, sha]
         t_rows, t_none = w("neg_in.csv", "order_id,amount\no1,-5\no2,10\n"), w("pos_in.csv", "order_id,amount\no1,5\n")
         e_rows, e_none = w("neg_exp.csv", "order_id,amount\no1,-5\n"), w("pos_exp.csv", "order_id,amount\n")
         runs = [{"tables": {"orders": t_rows}, "output": w("out/rows.csv", "order_id,amount\no1,-5\n"), "expected": e_rows,
-                 "producer_sha256": sha},
+                 "producer_sha256": sha[0]},
                 {"tables": {"orders": t_none}, "output": w("out/none.csv", "order_id,amount\n"), "expected": e_none,
-                 "producer_sha256": sha}]
+                 "producer_sha256": sha[1]}]
         p = {"path": prod}
         if helpers is not None:
             p["helpers"] = helpers
@@ -43,26 +59,29 @@ class FolderHash(unittest.TestCase):
 
     def test_v07_reproduction_helper_beside_the_script_imported_from_a_package(self):   # rc7-fail
         prod = "analysis/checks/flag.py"
-        F.wt(self.r, prod, "import pkg.rules\nrows = pkg.rules.check(orders)  # order_id amount\n")
+        F.wt(self.r, prod, "import pkg.rules\nrows = pkg.rules.check\n" + PY_IO)
         F.wt(self.r, "analysis/checks/pkg/__init__.py", "")
         F.wt(self.r, "analysis/checks/pkg/rules.py", "import helpers\ndef check(d):\n    return helpers.neg(d)\n")
-        F.wt(self.r, "analysis/checks/helpers.py", "def neg(d):\n    return [r for r in d if r['amount'] < 0]\n")
-        sha, files, prob = CC.producer_closure(self.r, prod)
+        F.wt(self.r, "analysis/checks/helpers.py", "def neg(d):\n    return [r for r in d if float(r['amount']) < 0]\n")
+        _s, files, prob = CC.producer_closure(self.r, prod)
         self.assertIsNone(prob)
         self.assertIn("analysis/checks/helpers.py", files)
+        sha = self.recorded(prod)                                                        # rc11: traced hashes
         self.assertIsNone(self.check(prod, sha))
-        F.wt(self.r, "analysis/checks/helpers.py", "def neg(d):\n    return [r for r in d if r['amount'] <= 0]\n")
+        F.wt(self.r, "analysis/checks/helpers.py", "def neg(d):\n    return [r for r in d if float(r['amount']) <= 0]\n")
         self.assertIn("stale", self.check(prod, sha) or "")
 
     def test_v07_reproduction_unrelated_draft_does_not_block(self):                      # rc7-fail
         prod = "analysis/prod.R"
         # rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared; this test is about the unrelated draft, so the load is written literally
-        F.wt(self.r, prod, "source('h.R')\nflags <- neg(orders)  # order_id amount\n")
+        # rc11: runnable; R resolves source() against the working directory (the project root when the gate runs it)
+        F.wt(self.r, prod, "source('analysis/h.R')\n" + R_IO)
         F.wt(self.r, "analysis/h.R", "neg <- function(d) subset(d, amount < 0)\n")
         F.wt(self.r, "analysis/old_draft.R", "source('retired.R')\n")
-        sha, files, prob = CC.producer_closure(self.r, prod, ["analysis/h.R"])
+        _s, files, prob = CC.producer_closure(self.r, prod, ["analysis/h.R"])
         self.assertIsNone(prob)
         self.assertIn("analysis/old_draft.R", files)
+        sha = self.recorded(prod, ["analysis/h.R"])                                      # rc11: traced hashes
         self.assertIsNone(self.check(prod, sha, ["analysis/h.R"]))
         F.wt(self.r, "analysis/old_draft.R", "source('retired.R')\nx <- 2\n")       # the draft only changes the hash
         self.assertIn("stale", self.check(prod, sha, ["analysis/h.R"]) or "")
@@ -104,12 +123,13 @@ class FolderHash(unittest.TestCase):
         F.wt(self.r, "shared.R", "s <- 1\n")
         # rc9 (review recheck v08, M6): a literal load outside the hashed files is refused unless declared; missing loads
         # only warn. rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared.
-        self.assertIn("shared.R", CC.producer_closure(self.r, prod)[2] or "")
-        self.assertIn("computed path", CC.producer_closure(self.r, prod, ["shared.R"])[2] or "")
-        sha, files, prob = CC.producer_closure(self.r, prod, ["shared.R"], None, ["analysis/checks"])
+        # rc11 (review recheck v10, M6): both are advisory hints only; tracing decides what is read
+        sha, files, prob = CC.producer_closure(self.r, prod)
         self.assertIsNone(prob)
-        w = " ".join(CC.closure_warnings(self.r, prod, ["shared.R"], files))
-        self.assertNotIn("computed path", w)
+        w = " ".join(CC.closure_warnings(self.r, prod, None, files))
+        self.assertIn("advisory", w)
+        self.assertIn("shared.R", w)
+        self.assertIn("computed path", w)
         self.assertIn("not found", w)
 
 

@@ -32,50 +32,49 @@ class ComputedPaths(unittest.TestCase):
         shutil.rmtree(self.r, ignore_errors=True)
 
     def test_v09_reproduction_computed_python_path_is_refused_until_declared(self):     # rc9-fail
+        # rc11 (review recheck v10, M6): supersedes the rc10 static refusal; the producer runs under file tracing
         F.wt(self.r, PROD, "from pathlib import Path\nimport json\nT = json.load(open(Path('shared') / 'limits.json'))\n")
         F.wt(self.r, "shared/limits.json", '{"t": 0}')
-        sha, files, prob = CC.producer_closure(self.r, PROD)
-        self.assertIsNone(sha)
-        self.assertIn("computed at run time", prob)
-        self.assertIn("producer.reads", prob)
-        sha, files, prob = CC.producer_closure(self.r, PROD, None, None, ["shared"])
-        self.assertIsNone(prob)
-        self.assertIn("shared/limits.json", files)
+        self.assertEqual(F.traced(self.r, PROD, {})["outside"], ["shared/limits.json"])
+        tr = F.traced(self.r, PROD, {}, None, None, ["shared"])
+        self.assertEqual(tr["outside"], [])
+        self.assertIn("shared/limits.json", tr["files"])
         F.wt(self.r, "shared/limits.json", '{"t": 5}')
-        self.assertNotEqual(CC.producer_closure(self.r, PROD, None, None, ["shared"])[0], sha)
-
+        self.assertNotEqual(F.traced_sha(self.r, PROD, {}, None, None, ["shared"]), tr["sha"])
     def test_computed_r_reads_are_refused_until_declared(self):                         # rc9-fail
+        # rc11 (review recheck v10, M6): supersedes the rc10 static refusal; the producer runs under file tracing
         F.wt(self.r, "config/limits.csv", "t\n0\n")
         for body in ("lim <- read.csv(file.path('config', 'limits.csv'))\n",
-                     "lim <- readLines(paste0(dir, '/limits.csv'))\n",
-                     "lim <- jsonlite::fromJSON(p)\n"):
+                     "dir <- 'config'\nlim <- readLines(paste0(dir, '/limits.csv'))\n",
+                     "p <- 'config/limits.csv'\nlim <- scan(p, what = '', quiet = TRUE)\n"):
             F.wt(self.r, RPROD, body)
-            self.assertIn("computed at run time", CC.producer_closure(self.r, RPROD)[2] or "", body)
-            self.assertIsNone(CC.producer_closure(self.r, RPROD, None, None, ["config"])[2], body)
-
+            self.assertEqual(F.traced(self.r, RPROD, {})["outside"], ["config/limits.csv"], body)
+            self.assertEqual(F.traced(self.r, RPROD, {}, None, None, ["config"])["outside"], [], body)
     def test_path_object_reads_are_checked(self):                                       # rc9-fail
+        # rc11 (review recheck v10, M6): supersedes the rc10 static refusal; the producer runs under file tracing
         F.wt(self.r, "shared/t.txt", "x")
-        F.wt(self.r, PROD, "from pathlib import Path\nT = Path(base, 't.txt').read_text()\n")
-        self.assertIn("read_text", CC.producer_closure(self.r, PROD)[2] or "")
+        F.wt(self.r, PROD, "from pathlib import Path\nbase = 'shared'\nT = Path(base, 't.txt').read_text()\n")
+        self.assertEqual(F.traced(self.r, PROD, {})["outside"], ["shared/t.txt"])
         F.wt(self.r, PROD, "from pathlib import Path\nT = Path('shared/t.txt').read_text()\n")
-        self.assertIn("names shared/t.txt", CC.producer_closure(self.r, PROD)[2] or "")   # literal: refused until declared
-        self.assertIsNone(CC.producer_closure(self.r, PROD, ["shared/t.txt"])[2])
-
+        self.assertEqual(F.traced(self.r, PROD, {})["outside"], ["shared/t.txt"])
+        self.assertEqual(F.traced(self.r, PROD, {}, ["shared/t.txt"])["outside"], [])
     def test_computed_input_tables_need_reads_and_stay_unhashed(self):                  # rc9-fail
+        # rc11 (review recheck v10, M6): supersedes rc10: input tables and lookups under fixtures/ are allowed without a
+        # declaration and every one the producer reads is hashed (no input exemption)
         F.wt(self.r, "fixtures/in.csv", "order_id,amount\n")
         F.wt(self.r, "fixtures/limits.json", "{}")
-        F.wt(self.r, PROD, "import sys, csv\nrows = list(csv.reader(open(sys.argv[1])))  # order_id amount\n")
-        self.assertIn("computed at run time", CC.producer_closure(self.r, PROD)[2] or "")
-        sha, files, prob = CC.producer_closure(self.r, PROD, None, None, ["fixtures"])
-        self.assertIsNone(prob)
-        self.assertNotIn("fixtures/in.csv", files)                                        # a data table: an input
-        self.assertIn("fixtures/limits.json", files)                                      # config under fixtures: hashed
-
+        F.wt(self.r, PROD, "import os, csv, json\nrows = list(csv.reader(open(os.environ['GATE_TABLE_orders'])))\n"
+                           "L = json.load(open(os.path.join('fixtures', 'limits.json')))\n")
+        tr = F.traced(self.r, PROD, {"orders": "fixtures/in.csv"})
+        self.assertEqual(tr["outside"], [])
+        self.assertIn("fixtures/in.csv", tr["files"])
+        self.assertIn("fixtures/limits.json", tr["files"])
     def test_followed_helper_computed_read_is_refused(self):                            # rc9-fail
-        F.wt(self.r, PROD, "import shared_util\n")
-        F.wt(self.r, "shared_util.py", "import pandas as pd\nT = pd.read_csv(where)\n")
-        self.assertIn("read_csv", CC.producer_closure(self.r, PROD, ["shared_util.py"])[2] or "")
-
+        # rc11 (review recheck v10, M6): supersedes the rc10 static refusal; the producer runs under file tracing
+        F.wt(self.r, PROD, "import os, sys\nsys.path.insert(0, os.getcwd())\nimport shared_util\n")
+        F.wt(self.r, "shared_util.py", "where = 'more/' + 't.csv'\nT = open(where).read()\n")
+        F.wt(self.r, "more/t.csv", "t\n")
+        self.assertEqual(F.traced(self.r, PROD, {}, ["shared_util.py"])["outside"], ["more/t.csv"])
     def test_writes_and_literal_input_reads_are_not_refused(self):
         F.wt(self.r, "fixtures/in.csv", "order_id,amount\n")
         F.wt(self.r, PROD, "import csv\nrows = open('fixtures/in.csv')\nwith open(out, 'w') as fh:\n    fh.write('x')\n"
@@ -86,14 +85,14 @@ class ComputedPaths(unittest.TestCase):
         self.assertIsNone(CC.producer_closure(self.r, RPROD)[2])
 
     def test_missing_loads_still_only_warn_and_computed_is_no_longer_a_warning(self):   # rc9-fail
+        # rc11 (review recheck v10, M6): supersedes rc10: a computed load is an advisory hint again (it switches nothing)
         F.wt(self.r, RPROD, "source('gone.R')\nsource(file.path(d, 'x.R'))\n")
         F.wt(self.r, "analysis/checks/x.R", "x <- 1\n")
         sha, files, prob = CC.producer_closure(self.r, RPROD, None, None, ["analysis/checks"])
         self.assertIsNone(prob)
         w = " ".join(CC.closure_warnings(self.r, RPROD, None, files))
         self.assertIn("not found", w)
-        self.assertNotIn("computed", w)
-
+        self.assertIn("advisory", w)
     def test_declared_read_must_exist(self):                                            # rc9-fail
         F.wt(self.r, PROD, "x = 1\n")
         self.assertIn("declared read 'nope'", CC.producer_closure(self.r, PROD, None, None, ["nope"])[2] or "")
@@ -116,24 +115,23 @@ class InputFolders(unittest.TestCase):
         shutil.rmtree(self.r, ignore_errors=True)
 
     def test_v09_reproduction_config_under_fixtures_is_refused_until_declared(self):    # rc9-fail
+        # rc11 (review recheck v10, M6): supersedes rc10: fixtures/ is an allowed place, and a file read there is hashed
         F.wt(self.r, "fixtures/limits.json", '{"t": 0}')
         F.wt(self.r, PROD, "import json\nT = json.load(open('fixtures/limits.json'))\n")
-        self.assertIn("names fixtures/limits.json", CC.producer_closure(self.r, PROD)[2] or "")
-        sha, files, prob = CC.producer_closure(self.r, PROD, ["fixtures/limits.json"])
-        self.assertIsNone(prob)
-        self.assertIn("fixtures/limits.json", files)
+        tr = F.traced(self.r, PROD, {})
+        self.assertEqual(tr["outside"], [])
+        self.assertIn("fixtures/limits.json", tr["files"])
         F.wt(self.r, "fixtures/limits.json", '{"t": 5}')
-        self.assertNotEqual(CC.producer_closure(self.r, PROD, ["fixtures/limits.json"])[0], sha)
-
+        self.assertNotEqual(F.traced_sha(self.r, PROD, {}), tr["sha"])
     def test_v09_reproduction_code_under_fixtures_or_data_is_refused_until_declared(self):   # rc9-fail
+        # rc11 (review recheck v10, M6): supersedes rc10: code and config read under fixtures/ and data/ are hashed
         F.wt(self.r, "fixtures/helpers.R", "neg <- function(d) d\n")
         F.wt(self.r, "data/rules.yaml", "t: 0\n")
-        F.wt(self.r, RPROD, "source(\"fixtures/helpers.R\")\nr <- yaml::read_yaml('data/rules.yaml')\n")
-        prob = CC.producer_closure(self.r, RPROD)[2] or ""
-        self.assertIn("names fixtures/helpers.R", prob)
-        self.assertIn("names data/rules.yaml", prob)
-        self.assertIsNone(CC.producer_closure(self.r, RPROD, ["fixtures/helpers.R", "data/rules.yaml"])[2])
-
+        F.wt(self.r, RPROD, "source(\"fixtures/helpers.R\")\nr <- readLines('data/rules.yaml')\n")
+        tr = F.traced(self.r, RPROD, {})
+        self.assertEqual(tr["outside"], [])
+        self.assertIn("fixtures/helpers.R", tr["files"])
+        self.assertIn("data/rules.yaml", tr["files"])
     def test_data_tables_under_input_folders_stay_inputs(self):
         F.wt(self.r, "fixtures/neg_in.csv", "order_id,amount\n")
         F.wt(self.r, "data/frozen.csv", "x\n")
@@ -144,13 +142,14 @@ class InputFolders(unittest.TestCase):
         self.assertNotIn("fixtures/neg_in.csv", files)
 
     def test_unused_literal_path_string_refuses_until_declared_by_design(self):
+        # rc11 (review recheck v10, M6): supersedes rc10: an unused path string is only an advisory hint; it is never
+        # read, so it is neither refused nor hashed
         F.wt(self.r, "config/limits.csv", "t\n0\n")
         F.wt(self.r, PROD, 'OLD = "config/limits.csv"  # no longer read\nx = 1\n')
-        self.assertIn("names config/limits.csv", CC.producer_closure(self.r, PROD)[2] or "")
-        self.assertIsNone(CC.producer_closure(self.r, PROD, ["config/limits.csv"])[2])
-        F.wt(self.r, PROD, "# was config/limits.csv\nx = 1\n")                        # a '#' comment is ignored
         self.assertIsNone(CC.producer_closure(self.r, PROD)[2])
-
+        tr = F.traced(self.r, PROD, {})
+        self.assertEqual(tr["outside"], [])
+        self.assertNotIn("config/limits.csv", tr["files"])
 
 class ContractUsesReads(unittest.TestCase):
     def setUp(self):
@@ -159,13 +158,20 @@ class ContractUsesReads(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.r, ignore_errors=True)
 
+    def recorded(self, reads=None):
+        """rc11: the traced producer_sha256 of each run."""
+        w = lambda n, t: F.wt(self.r, "fixtures/" + n, t)
+        tabs = w("neg_in.csv", "order_id,amount\no1,-5\no2,10\n"), w("pos_in.csv", "order_id,amount\no1,5\n")
+        return [F.traced_sha(self.r, PROD, {"orders": t}, None, None, reads) for t in tabs]
+
     def check(self, sha, reads=None):
         w = lambda n, t: F.wt(self.r, "fixtures/" + n, t)
+        sha = sha if isinstance(sha, list) else [sha, sha]
         t_rows, t_none = w("neg_in.csv", "order_id,amount\no1,-5\no2,10\n"), w("pos_in.csv", "order_id,amount\no1,5\n")
         runs = [{"tables": {"orders": t_rows}, "output": w("out/rows.csv", "order_id,amount\no1,-5\n"),
-                 "expected": w("neg_exp.csv", "order_id,amount\no1,-5\n"), "producer_sha256": sha},
+                 "expected": w("neg_exp.csv", "order_id,amount\no1,-5\n"), "producer_sha256": sha[0]},
                 {"tables": {"orders": t_none}, "output": w("out/none.csv", "order_id,amount\n"),
-                 "expected": w("pos_exp.csv", "order_id,amount\n"), "producer_sha256": sha}]
+                 "expected": w("pos_exp.csv", "order_id,amount\n"), "producer_sha256": sha[1]}]
         p = {"path": PROD}
         if reads is not None:
             p["reads"] = reads
@@ -174,14 +180,17 @@ class ContractUsesReads(unittest.TestCase):
         return CC._producer_problem(self.r, x, None)[0]
 
     def test_producer_reads_flows_into_the_contract_check(self):                        # rc9-fail
+        # rc11 (review recheck v10, M6): supersedes the rc10 static refusal; the producer runs under file tracing
         F.wt(self.r, "shared/limits.json", '{"t": 0}')
-        F.wt(self.r, PROD, "import json, sys\nT = json.load(open(sys.argv[2]))  # order_id amount\n")
-        self.assertIn("producer.reads", self.check("0" * 64) or "")
-        sha = CC.producer_closure(self.r, PROD, None, None, ["shared"])[0]
+        F.wt(self.r, PROD, "import json, os, csv\nT = json.load(open(os.path.join('shared', 'limits.json')))['t']\n"
+             "rows = [r for r in csv.DictReader(open(os.environ['GATE_TABLE_orders'])) if float(r['amount']) < T]\n"
+             "with open(os.environ['GATE_OUTPUT'], 'w', newline='') as fh:\n"
+             "    w = csv.DictWriter(fh, ['order_id', 'amount']); w.writeheader(); w.writerows(rows)\n")
+        self.assertIn("producer.reads", self.check(self.recorded()) or "")
+        sha = self.recorded(["shared"])
         self.assertIsNone(self.check(sha, ["shared"]))
         F.wt(self.r, "shared/limits.json", '{"t": 5}')
         self.assertIn("stale", self.check(sha, ["shared"]) or "")
-
 
 if __name__ == "__main__":
     unittest.main()

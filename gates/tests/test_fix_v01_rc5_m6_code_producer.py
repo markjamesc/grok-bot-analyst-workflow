@@ -17,7 +17,11 @@ from gates import check_contract as CC
 from gates.tests import fixture_project as F
 
 PROD = "analysis/checks/flag_negative.R"
-BODY = "flags <- subset(orders, amount < 0)[, c('order_id', 'amount')]\nwrite.csv(flags, out, row.names = FALSE)\n"
+# rc11 (review recheck v10, M6): the gate runs the producer under file tracing, so the producer is a runnable script that
+# reads its table from GATE_TABLE_<name> and writes GATE_OUTPUT; producer_sha256 is the traced hash of each run.
+BODY = ("orders <- read.csv(Sys.getenv('GATE_TABLE_orders'))\n"
+        "flags <- subset(orders, amount < 0)[, c('order_id', 'amount')]\n"
+        "write.csv(flags, Sys.getenv('GATE_OUTPUT'), row.names = FALSE)\n")
 
 
 class CodeProducer(unittest.TestCase):
@@ -43,7 +47,8 @@ class CodeProducer(unittest.TestCase):
 
     def run_(self, tab, out_text, exp, name, sha=None):
         out = F.wt(self.r, f"fixtures/outputs/{name}.csv", out_text)
-        return {"tables": {"orders": tab}, "output": out, "expected": exp, "producer_sha256": sha or self.sha}
+        sha = sha or F.traced_sha(self.r, PROD, {"orders": tab})                          # rc11: traced per run
+        return {"tables": {"orders": tab}, "output": out, "expected": exp, "producer_sha256": sha}
 
     def good(self):
         return [self.run_(self.t_rows, "order_id,amount\no1,-5\n", self.e_rows, "rows"),
@@ -58,6 +63,8 @@ class CodeProducer(unittest.TestCase):
         self.assertIn("no fixture_outputs", p)
 
     def test_wrong_calculation_shows_as_a_mismatch(self):                                # rc4-fail
+        # rc11: the producer really has the wrong calculation (the gate reruns it, so the recorded output is its output)
+        F.wt(self.r, PROD, BODY.replace("amount < 0", "amount < 100"))
         runs = [self.run_(self.t_rows, "order_id,amount\no1,-5\no2,10\n", self.e_rows, "rows_wrong"),
                 self.run_(self.t_none, "order_id,amount\n", self.e_none, "none")]
         p = self.check(runs)

@@ -78,6 +78,15 @@ OPS = ("<", "<=", ">", ">=", "==", "!=", "is_empty")
 MANIFEST = "artifacts/stage3/source_gates/manifest.json"
 
 
+def _csv_text(t):
+    """rc11: (header, rows) of CSV text written by a traced producer run, or None."""
+    if t is None:
+        return None
+    rd = csv.DictReader(io.StringIO(t))
+    rows = list(rd)
+    return list(rd.fieldnames or []), rows
+
+
 def _csv(root, ref):
     """(header, rows) of a fixture CSV ref, or None."""
     p = ref.get("path") if isinstance(ref, dict) else None
@@ -520,102 +529,8 @@ def outside_references(root, rel, helpers=None, hashed=()):
     return list(dict.fromkeys(out))
 
 
-# rc10 (review recheck v09, M6): a file read whose path is computed at run time. Fixed lists of the usual file-reading
-# calls; a call whose path argument is not a quoted literal is a computed read. Writes (open(..., "w"), write.csv) are not
-# reads. Literal paths are handled by outside_references.
-_PY_READ_NAMES = {"open", "io.open", "codecs.open", "np.load", "numpy.load", "np.loadtxt", "numpy.loadtxt",
-                  "np.genfromtxt", "numpy.genfromtxt", "sqlite3.connect"}
-_PY_READ_ATTRS = {"read_csv", "read_table", "read_excel", "read_json", "read_parquet", "read_feather", "read_fwf",
-                  "read_pickle", "read_orc", "read_stata", "read_spss", "read_sas", "read_xml", "read_hdf"}
-_PY_PATH_KW = ("file", "filepath_or_buffer", "path", "fname", "path_or_buf", "io", "database", "name")
-_R_READ = re.compile(r"(?<![A-Za-z0-9_.])(?:[A-Za-z][A-Za-z0-9.]*::)?(read\.csv2?|read\.table|read\.delim2?|readLines|"
-                     r"readRDS|read_rds|load|scan|file|fread|read_csv2?|read_tsv|read_delim|read_excel|read_xlsx?|"
-                     r"fromJSON|read_json|read_yaml|yaml\.load_file|read_parquet|vroom|read\.dcf)\s*\(")
-_R_ARG_LIT = re.compile(r"""\s*(?:[A-Za-z_.]+\s*=\s*)?(['"])[^'"]*\1\s*[,)]""")
-_WRITE_MODES = ("w", "wt", "wb", "a", "at", "ab", "x", "xb", "xt")
-
-
-def _py_computed_reads(rel, text_):
-    import ast
-    try:
-        tree = ast.parse(text_)
-    except SyntaxError:
-        return []
-    out = []
-    lit = lambda n: isinstance(n, ast.Constant) and isinstance(n.value, str)
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call):
-            continue
-        f = node.func
-        name = f.id if isinstance(f, ast.Name) else (f"{getattr(f.value, 'id', '')}.{f.attr}" if isinstance(f, ast.Attribute) else "")
-        attr = f.attr if isinstance(f, ast.Attribute) else ""
-        if attr in ("read_text", "read_bytes", "open") and isinstance(f.value, ast.Call):
-            rc = f.value                          # Path(...).read_text() / .open()
-            rn = rc.func.id if isinstance(rc.func, ast.Name) else getattr(rc.func, "attr", "")
-            if rn in ("Path", "PurePath", "PosixPath") and not (len(rc.args) == 1 and lit(rc.args[0]) and not rc.keywords):
-                out.append(f"{rel}: {rn}(...).{attr}() reads a path computed at run time")
-            continue
-        if name not in _PY_READ_NAMES and attr not in _PY_READ_ATTRS:
-            continue
-        arg = node.args[0] if node.args else next((k.value for k in node.keywords if k.arg in _PY_PATH_KW), None)
-        if arg is None or lit(arg):
-            continue
-        if name in ("open", "io.open", "codecs.open"):
-            mode = node.args[1] if len(node.args) > 1 else next((k.value for k in node.keywords if k.arg == "mode"), None)
-            if lit(mode) and mode.value.replace("+", "") in _WRITE_MODES and "+" not in mode.value:
-                continue                          # a write, not a read
-        out.append(f"{rel}: {name or attr}() reads a path computed at run time")
-    return out
-
-
-def _r_call_args(body, start):
-    depth, i = 1, start
-    while i < len(body) and depth:
-        depth += {"(": 1, ")": -1}.get(body[i], 0)
-        i += 1
-    return body[start:i - 1]
-
-
-def _r_computed_reads(rel, text_):
-    body, out = _strip_r_comments(text_), []
-    for m in _R_READ.finditer(body):
-        if _R_ARG_LIT.match(body[m.end():]):
-            continue
-        args = _r_call_args(body, m.end())
-        if m.group(1) == "file" and re.search(r"""(['"])(%s)\1""" % "|".join(_WRITE_MODES), args):
-            continue                              # file(out, "w"): a write connection
-        out.append(f"{rel}: {m.group(1)}() reads a path computed at run time")
-    return out
-
-
-def computed_paths(root, rel, helpers=None, hashed=()):
-    """rc10 (review recheck v09, M6): every load or file read in the producer, its declared helpers and the files they
-    load literally whose path is computed at run time (computed source()/import/exec/parse(text=), and the usual file
-    reading calls with a non-literal path). The gate cannot see where such a path goes, so producer_closure refuses it
-    unless the producer declares in producer.reads every file or folder it can reach."""
-    hashed, out, seen, todo = set(hashed), [], set(), [rel] + [h for h in helpers or [] if isinstance(h, str)]
-    while todo:
-        f = os.path.normpath(todo.pop(0))
-        if f in seen:
-            continue
-        seen.add(f)
-        full = safe_rel(root, f)
-        if not (full and os.path.isfile(full)):
-            continue
-        ext = os.path.splitext(f)[1].lower()
-        if ext not in (".r", ".rmd", ".py"):
-            continue
-        with open(full, encoding="utf-8", errors="replace") as fh:
-            text_ = fh.read()
-        if ext == ".py":
-            d, pr = _py_deps(root, f, text_)
-            out += _py_computed_reads(f, text_)
-        else:
-            d, pr = _r_deps(root, f, text_)
-            out += _r_computed_reads(f, text_)
-        out += [why for kind, why in pr if kind == COMPUTED]
-        todo += [x for x in d if os.path.normpath(x) in hashed]
-    return list(dict.fromkeys(out))
+# rc11 (review recheck v10, M6): the rc10 fixed lists of file-reading calls (_PY_READ_NAMES, _PY_READ_ATTRS, _R_READ)
+# and computed_paths are removed. What the producer reads is found by running it under file tracing (traced_closure).
 
 
 def _read_files(root, reads, probs):
@@ -645,7 +560,10 @@ def producer_closure(root, rel, helpers=None, helper_roots=None, reads=None):
     what it loads names literally that is outside the hashed files and not declared (outside_references).
     rc10 (review recheck v09, M6): also refused, unless the producer declares `producer.reads` (files or folders, hashed
     except data tables under fixtures/ and data/): any load or file read whose path is computed at run time
-    (computed_paths); and code or config under fixtures/ or data/ that is not declared."""
+    (computed_paths); and code or config under fixtures/ or data/ that is not declared.
+    rc11 (review recheck v10, M6): superseded: this is the static part of the hash only (no refusal for outside or
+    computed references, which are advisory hints in closure_warnings). The recorded producer_sha256 is traced_closure:
+    these files plus every project file the producer opened for reading when run under file tracing."""
     probs = []
     folder = os.path.dirname(rel)
     if not folder:
@@ -668,12 +586,8 @@ def producer_closure(root, rel, helpers=None, helper_roots=None, reads=None):
         reads = None
     files += _read_files(root, reads, probs)
     files = sorted(dict.fromkeys(files))
-    if not probs:
-        probs += outside_references(root, rel, helpers, files)
-        if not reads:
-            probs += [f"{c}; the gate cannot see where it goes: declare every file or folder it can reach in producer.reads "
-                      f"(hashed; fixture and data tables are inputs), or write the path literally"
-                      for c in computed_paths(root, rel, helpers, files)]
+    # rc11 (review recheck v10, M6): outside_references and computed_paths are advisory hints only (closure_warnings);
+    # what the producer really reads is found by running it under file tracing (traced_closure).
     if probs:
         return None, files, "; ".join(dict.fromkeys(probs))
     import hashlib
@@ -701,17 +615,70 @@ def closure_warnings(root, rel, helpers=None, hashed=()):
         d, pr = (_r_deps(root, f, text_) if ext in (".r", ".rmd") else _py_deps(root, f, text_) if ext == ".py"
                  else ([], []))
         out += [why for kind, why in pr if kind != COMPUTED]
+        out += [f"advisory: {why} (the gate traces what it really loads)" for kind, why in pr if kind == COMPUTED]
         todo += [x for x in d if x in hashed]
+    # rc11 (review recheck v10, M6): the rc9/rc10 static refusals are advisory hints; tracing decides
+    out += [f"advisory: {w}" for w in outside_references(root, rel, helpers, hashed)]
     return list(dict.fromkeys(out))
+
+
+# rc11 (review recheck v10, M6): runtime tracing. The gate runs the producer on each fixture run under strace
+# (gates.producer_trace) and hashes every project file it opened for reading, together with the static files of
+# producer_closure. A read outside the producer's folder tree, helper_roots, fixtures/, data/, producer.helpers and
+# producer.reads is refused. Tracing unavailable at gate time: refused.
+TRACE_FREE_DIRS = ("fixtures/", "data/")
+
+
+def _read_allowed(rel, producer, helpers, helper_roots, reads):
+    folder = os.path.dirname(producer)
+    under = lambda d: bool(d) and (rel == d.rstrip("/") or rel.startswith(d.rstrip("/") + "/"))
+    norm = lambda q: os.path.normpath(q).replace(os.sep, "/") if isinstance(q, str) else ""
+    return (rel == norm(producer) or under(folder) or rel.startswith(TRACE_FREE_DIRS)
+            or rel in {norm(h) for h in helpers or []}
+            or any(under(norm(d)) for d in helper_roots or []) or any(under(norm(r)) for r in reads or []))
+
+
+def traced_hash(root, files):
+    import hashlib
+    lines = "\n".join(f"{f}  {sha256_file(safe_rel(root, f))}" for f in sorted(dict.fromkeys(files)))
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest()
+
+
+def traced_closure(root, rel, tables, helpers=None, helper_roots=None, reads=None):
+    """rc11: run the producer on one fixture run's tables ({name: project-relative CSV path}) under file tracing.
+    Returns a dict: sha (the producer_sha256 to record: static files plus traced reads), files (the hashed files), reads
+    (traced project reads), outside (reads outside the allowed places), output (CSV text the producer wrote), problem
+    (static or tracing problem), failed (non-zero exit, with stderr)."""
+    from gates import producer_trace as PT
+    out = {"sha": None, "files": [], "reads": [], "outside": [], "output": None, "problem": None, "failed": None}
+    _s, files, prob = producer_closure(root, rel, helpers, helper_roots, reads)
+    if prob:
+        out["problem"] = prob
+        return out
+    r = PT.run_traced(root, rel, tables)
+    if r["problem"]:
+        out["problem"] = r["problem"]
+        return out
+    out["reads"] = r["reads"]
+    out["outside"] = [f for f in r["reads"] if not _read_allowed(f, rel, helpers, helper_roots, reads)]
+    out["files"] = sorted(dict.fromkeys(files + r["reads"]))
+    out["sha"] = traced_hash(root, out["files"])
+    out["output"] = r["output"]
+    if r["exit"] != 0:
+        out["failed"] = f"exit {r['exit']}: {r['stderr']}"
+    return out
 
 
 def main(argv=None):
     """python3 -m gates.check_contract closure <root> <producer> [helper ...] [--helper-root DIR ...] [--reads PATH ...]:
-    the producer_sha256 to record, the hashed files, and any warnings (rc8; rc10: --reads as producer.reads)."""
+    the static hashed files and any warnings (rc8; rc10: --reads as producer.reads).
+    rc11: python3 -m gates.check_contract trace-run <root> <producer> [helper ...] --table NAME=fixtures/x.csv ...
+    [--helper-root DIR ...] [--reads PATH ...] [--out OUTPUT.csv]: runs the producer under file tracing and prints the
+    producer_sha256 to record for that run (the static files plus every project file it read)."""
     import sys
     a = list(sys.argv[1:] if argv is None else argv)
-    roots, reads = [], []
-    for opt, acc in (("--helper-root", roots), ("--reads", reads)):
+    roots, reads, tabs, outp = [], [], [], []
+    for opt, acc in (("--helper-root", roots), ("--reads", reads), ("--table", tabs), ("--out", outp)):
         while opt in a:
             i = a.index(opt)
             if i + 1 >= len(a):
@@ -719,6 +686,29 @@ def main(argv=None):
                 break
             acc.append(a[i + 1])
             a = a[:i] + a[i + 2:]
+    if len(a) >= 3 and a[0] == "trace-run":
+        # rc11 (review recheck v10, M6): run the producer on one fixture run's tables under file tracing; print the
+        # producer_sha256 to record (static files plus traced reads) and write the output CSV to --out.
+        tables = dict(t.split("=", 1) for t in tabs if "=" in t)
+        tr = traced_closure(a[1], a[2], tables, a[3:], roots, reads or None)
+        if tr["problem"]:
+            print(f"REFUSED: {tr['problem']}")
+            return 1
+        if tr["failed"]:
+            print(f"FAILED: {tr['failed']}")
+            return 1
+        if tr["outside"]:
+            print(f"REFUSED: read outside the allowed places, declare in --reads: {tr['outside']}")
+            return 1
+        if outp and tr["output"] is not None:
+            with open(outp[-1], "w", encoding="utf-8", newline="") as fh:
+                fh.write(tr["output"])
+        print(tr["sha"])
+        for f in tr["files"]:
+            print(f"  {f}")
+        for w in closure_warnings(a[1], a[2], a[3:], tr["files"]):
+            print(f"HINT: {w}")
+        return 0
     if len(a) < 3 or a[0] != "closure":
         print("usage: python3 -m gates.check_contract closure <root> <producer> [helper ...] [--helper-root DIR ...] "
               "[--reads PATH ...]")
@@ -753,12 +743,35 @@ def code_result_problem(root, x, full, p, helper_roots=None):
     for i, run in enumerate(runs):
         run = run if isinstance(run, dict) else {}
         lab = f"{p} fixture output {i + 1}"
-        if run.get("producer_sha256") != cur:
-            return (f"{lab}: stale (producer_sha256 is not the current hash {cur[:12]} of the producer, its folder's files, "
-                    f"declared helpers, helper roots and reads: {len(files)} file(s): {files[:6]}; rerun it on the fixture)")
+        # rc11 (review recheck v10, M6): the gate runs the producer on this run's tables under file tracing; the hash
+        # covers the static files and every project file it opened for reading, re-hashed now.
+        tabs_ = run.get("tables") if isinstance(run.get("tables"), dict) else {}
+        tpaths = {}
+        for name, ref in tabs_.items():
+            tb, prob = _fixture_table(root, ref)
+            if prob or tb is None:
+                return f"{lab}: table {name}: {prob or 'not readable'}"
+            tpaths[name] = ref["path"]
+        tr = traced_closure(root, p, tpaths, prod.get("helpers"), helper_roots, prod.get("reads"))
+        if tr["problem"]:
+            return f"{lab}: {tr['problem']}"
+        if tr["outside"]:
+            return (f"{lab}: the producer read {tr['outside']} outside its folder, helper_roots, fixtures/ and data/; "
+                    f"declare them in producer.reads (or producer.helpers)")
+        if run.get("producer_sha256") != tr["sha"]:
+            return (f"{lab}: stale (producer_sha256 is not the current hash {tr['sha'][:12]} of the producer, its folder's "
+                    f"files, declared helpers, helper roots, reads and the files it read when traced: "
+                    f"{len(tr['files'])} file(s): {tr['files'][:6]}; rerun it with `trace-run` and record the new hash)")
+        if tr["failed"]:
+            return f"{lab}: the producer failed when the gate ran it on the run's tables ({tr['failed']})"
         out, prob = _fixture_table(root, run.get("output"))
         if prob or out is None:
             return f"{lab}: output {prob or 'not readable'}"
+        g = _csv_text(tr["output"])
+        if g is None or g[0] != out[0] or sorted(tuple(_typed_str(r.get(c)) for c in g[0]) for r in g[1]) != \
+                sorted(tuple(_typed_str(r.get(c)) for c in out[0]) for r in out[1]):
+            return (f"{lab}: the producer's output when the gate ran it differs from the recorded output (rerun it with "
+                    f"`trace-run` and record the output)")
         exp, prob = _fixture_table(root, run.get("expected"))
         if prob or exp is None:
             return f"{lab}: expected result {prob or 'not readable'}"

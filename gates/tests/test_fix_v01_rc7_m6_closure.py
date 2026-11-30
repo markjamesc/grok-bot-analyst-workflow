@@ -43,7 +43,9 @@ class Closure(unittest.TestCase):
         F.wt(self.r, "helpers.py", "def neg(d):\n    return d\n")
         F.wt(self.r, "analysis/checks/helpers.py", "def neg(d):\n    return []\n")
         # rc8: a root module is hashed when declared; rc9 (review recheck v08, M6): undeclared, it is refused
-        self.assertIn("names helpers.py", self.closure()[2] or "")
+        # rc11 (review recheck v10, M6): an advisory hint only; the traced run decides what is read
+        self.assertIsNone(self.closure()[2])
+        self.assertIn("names helpers.py", " ".join(CC.closure_warnings(self.r, PROD, None, self.closure()[1])))
         sha, files, prob = self.closure(helpers=["helpers.py"])
         self.assertIsNone(prob)
         self.assertIn("analysis/checks/helpers.py", files)
@@ -66,7 +68,8 @@ class Closure(unittest.TestCase):
         F.wt(self.r, "analysis/checks/rules.R", "neg <- function(d) d\n")
         F.wt(self.r, "analysis/checks/other.R", "x <- 1\n")
         # rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared
-        self.assertIn("computed path", self.closure(rp, ["analysis/checks/rules.R"])[2] or "")
+        # rc11 (review recheck v10, M6): no longer refused statically; the traced run hashes what it loads
+        self.assertIsNone(self.closure(rp, ["analysis/checks/rules.R"])[2])
         rd = lambda: CC.producer_closure(self.r, rp, ["analysis/checks/rules.R"], None, ["analysis/checks/rules.R"])
         sha, files, prob = rd()
         self.assertIsNone(prob)
@@ -75,13 +78,13 @@ class Closure(unittest.TestCase):
         self.assertNotEqual(rd()[0], sha)
 
     # rc8 (review recheck v07, M6): parsing only warns; the hash always forms over the folder tree
-    def test_computed_source_without_reads_is_refused(self):                             # rc10 (review recheck v09, M6): a computed load or read is refused unless producer.reads is declared
+    # rc11 (review recheck v10, M6): supersedes the rc10 refusal: an advisory hint; tracing decides
+    def test_computed_source_without_reads_is_only_a_hint(self):
         rp = "analysis/checks/flag.R"
         F.wt(self.r, rp, "source(file.path(here, 'rules.R'))\n")
         sha, files, prob = self.closure(rp)
-        self.assertIsNone(sha)
-        self.assertIn("computed path", prob)
-        self.assertIn("producer.reads", prob)
+        self.assertIsNone(prob)
+        self.assertIn("advisory", " ".join(CC.closure_warnings(self.r, rp, None, files)))
 
     def test_missing_literal_dependency_warns(self):
         rp = "analysis/checks/flag.R"
