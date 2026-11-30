@@ -37,7 +37,7 @@ class PerColumn(unittest.TestCase):
         self.assertEqual(SP.run_on_fixture(JOIN, t, (), ["a.id", "b.id"]), (["id"], [["001"]]))
         self.assertEqual(SP.run_on_fixture(JOIN, t, (), ["id"]), (["id"], [["001"]]))
 
-    def test_one_declared_side_alone_is_not_exempt(self):                               # rc9-fail
+    def test_one_declared_side_alone_is_not_exempt(self):                               # control (rc9 also refuses)
         t = {"a": T(["id"], [["1"], ["2"]]), "b": T(["id"], [["1.0"], ["2"]])}
         self.assertIsNone(SP.run_on_fixture(JOIN, t, (), ["a.id"])[0])
 
@@ -82,7 +82,7 @@ class TextFunctions(unittest.TestCase):
         self.assertEqual(SP.run_on_fixture(q, t, ["o.amount"]), (["id"], []))                 # numeric: stored as 1.5
         self.assertIsNone(SP.run_on_fixture(q + " AND amount > 10", t, (), ["o.amount"])[0])  # compared too: probed
 
-    def test_declared_text_quantity_compared_with_trailing_zero_literal_is_refused(self):    # rc9-fail
+    def test_declared_text_quantity_compared_with_trailing_zero_literal_is_refused(self):    # control (rc9 also refuses)
         t = {"o": T(["id", "amount"], [["x", "1.5"]])}
         header, prob = SP.run_on_fixture("SELECT COUNT(*) AS n FROM o WHERE amount >= '1.50'", t, (), ["o.amount"])
         self.assertIsNone(header)
