@@ -535,12 +535,24 @@ TABLE_EXT = DATA_EXT + (".tab", ".psv", ".dat", ".jsonl", ".ndjson", ".feather",
                         ".pickle", ".dta", ".sav", ".zsav", ".por", ".sas7bdat", ".xpt", ".h5", ".hdf5", ".npy", ".npz",
                         ".mat", ".dbf", ".sqlite-wal", ".db-journal", ".fst", ".qs")
 COMPRESSED_EXT = (".gz", ".bz2", ".xz", ".zip", ".zst", ".7z", ".tar", ".tgz", ".lz4", ".br")
-CONFIG_EXT = (".json", ".txt", ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".xml", ".properties", ".env")
+# rc16 (review recheck v15, M6 N5): there is no list of settings extensions any more. Every non-code file the producer
+# reads (traced, or named by a literal path) that is not one of the run's typed tables must be declared in
+# producer.reads or producer.helpers, whatever its extension or lack of one. TABLE_EXT, COMPRESSED_EXT and fixtures/ /
+# data/ only add refusals: such a file is refused even when declared (it holds rows, so it must be a typed run table).
+CODE_FILE_EXT = (".py", ".r", ".rmd")
+
+
+def table_like(f):
+    """rc16: a file that holds rows (a table, data or compressed format, or any file under fixtures/ or data/)."""
+    f = os.path.normpath(f).replace(os.sep, "/")
+    ext = os.path.splitext(f)[1].lower()
+    return ext in TABLE_EXT or ext in COMPRESSED_EXT or f.startswith(INPUT_DIRS)
 
 
 def untyped_reads(reads, table_paths, helpers=None, reads_decl=None):
     """rc15: (tables, configs): traced reads that are data files outside the run's typed tables, and configuration
-    files that are not declared."""
+    files that are not declared. rc16 (N5): configs is every other non-code file read and not declared, whatever its
+    extension or lack of one."""
     norm = lambda q: os.path.normpath(q).replace(os.sep, "/")
     runs = {norm(v) for v in table_paths}
     decl = [norm(d) for d in (helpers or []) + (reads_decl or []) if isinstance(d, str)]
@@ -549,11 +561,11 @@ def untyped_reads(reads, table_paths, helpers=None, reads_decl=None):
     for f in reads:
         f = norm(f)
         ext = os.path.splitext(f)[1].lower()
-        if f in runs or ext in (".py", ".r", ".rmd"):
+        if f in runs or ext in CODE_FILE_EXT:
             continue
-        if ext in TABLE_EXT or ext in COMPRESSED_EXT or f.startswith(INPUT_DIRS):
+        if table_like(f):
             tables.append(f)
-        elif ext in CONFIG_EXT and not any(under(f, d) for d in decl):
+        elif not any(under(f, d) for d in decl):
             configs.append(f)
     return tables, configs
 
@@ -618,14 +630,14 @@ def outside_references(root, rel, helpers=None, hashed=()):
     return list(dict.fromkeys(out))
 
 
-def unseen_literal_paths(root, rel, helpers, code_files, seen, reads):
+def unseen_literal_paths(root, rel, helpers, code_files, seen, reads, run_tables=None):
     """rc12 (review recheck v11, M6): refusals. Every project file named by a literal path string (or a literal source()/import) in the producer,
     its declared helpers and the code files the traced runs loaded, that the traced runs never opened and that is not
     hashed (seen: the static hashed files plus every traced read over all runs) and not declared in producer.reads or
     producer.helpers. A file used only on a branch the fixtures never take is then declared, and so hashed. A path
     computed at run time on such a branch stays a known limit (fixture coverage)."""
     from gates import producer_trace as PT
-    from gates.path_literals import literal_paths
+    from gates.path_literals import literal_paths, unresolved_paths
     norm = lambda q: os.path.normpath(q).replace(os.sep, "/") if isinstance(q, str) else ""
     seen = {norm(f) for f in seen}
     declared = [norm(r) for r in reads or []] + [norm(h) for h in helpers or []]
@@ -657,6 +669,12 @@ def unseen_literal_paths(root, rel, helpers, code_files, seen, reads):
         if lp is None:
             out.append(f"{f} cannot be parsed for its literal paths: fix its syntax")
             continue
+        # rc16 (review recheck v15, M6 N4): a path built at run time that the scanner cannot resolve, on any branch
+        for u in unresolved_paths(f, text_) or []:
+            out.append(f"{f} builds a file path the gate cannot resolve ({u}): build it from string literals only "
+                       f"(os.path.join('shared', 'limits.txt'), file.path('shared', 'limits.txt'), no variables, named "
+                       f"arguments or collapse), one literal path per file; a file chosen at run time must be one of the "
+                       f"run's tables, read through GATE_TABLE_<name>")
         for s_ in [v for v, c in lp if c == "read"]:
             if s_ and len(s_) < 300 and "\n" not in s_ and os.path.isabs(s_):
                 ab = os.path.realpath(s_)
@@ -668,7 +686,17 @@ def unseen_literal_paths(root, rel, helpers, code_files, seen, reads):
         # runpy.run_path('x.py')) is a helper load and is scanned too, so its own literal dependencies are found
         todo += [norm(q) for q in named if norm(q).lower().endswith((".r", ".rmd", ".py")) and norm(q) not in done]
         for x in dict.fromkeys(norm(n) for n in named):
-            if x in seen or any(under(x, dd) for dd in declared) or PT.ignored(x):
+            if PT.ignored(x):
+                continue
+            # rc16 (review recheck v15, M6 N5): a literal file that holds rows and is not one of the run's typed tables is
+            # refused even when declared (and so hashed): it must be one of the run's typed tables
+            if (table_like(x) and not x.lower().endswith(CODE_FILE_EXT)
+                    and (x not in (run_tables or set()) if run_tables is not None else x not in seen)):
+                out.append(f"{f} names {x}, a file of rows that is not one of the run's typed tables: convert it to a CSV "
+                           f"under fixtures/, add it to the run's tables (read it through GATE_TABLE_<name>) and declare "
+                           f"its columns")
+                continue
+            if x in seen or any(under(x, dd) for dd in declared):
                 continue                         # PT.ignored: .git, bytecode caches, package libraries (never hashed)
             out.append(f"{f} names {x}, which the gate's traced runs never read and which is not hashed (a branch the "
                        f"fixtures never take?): declare it in producer.reads (hashed) or producer.helpers")
@@ -893,6 +921,7 @@ def code_result_problem(root, x, full, p, helper_roots=None):
     cols = [c for c in x.get("columns") or [] if isinstance(c, str)]
     fired, empty_in, results = [], [], []
     seen_all, code_seen = set(files), []
+    run_tables = set()                                   # rc16: every run's typed tables
     for i, run in enumerate(runs):
         run = run if isinstance(run, dict) else {}
         lab = f"{p} fixture output {i + 1}"
@@ -911,6 +940,7 @@ def code_result_problem(root, x, full, p, helper_roots=None):
         _typ, tprob = (None, dprob) if dprob else SP.column_typing(loaded_, nc, tc)
         if tprob:
             return f"{lab}: {tprob}"
+        run_tables |= {os.path.normpath(v).replace(os.sep, '/') for v in tpaths.values() if isinstance(v, str)}
         tr = traced_closure(root, p, tpaths, prod.get("helpers"), helper_roots, prod.get("reads"))
         if tr["problem"]:
             return f"{lab}: {tr['problem']}"
@@ -985,7 +1015,7 @@ def code_result_problem(root, x, full, p, helper_roots=None):
                 return (f"{lab}: the stop's condition `when` {'holds' if by_when else 'does not hold'} but the output "
                         f"{'has rows' if out[1] else 'has none'} (when is not the producer's behaviour)")
     # rc12 (review recheck v11, M6): a literal project path in the producer, its helpers or the code it loaded that no traced run opened
-    unseen = unseen_literal_paths(root, p, prod.get("helpers"), code_seen, seen_all, prod.get("reads"))
+    unseen = unseen_literal_paths(root, p, prod.get("helpers"), code_seen, seen_all, prod.get("reads"), run_tables)
     if unseen:
         return f"{p}: {unseen[0]}" + (f" (and {len(unseen) - 1} more)" if len(unseen) > 1 else "")
     if agg:

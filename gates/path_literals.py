@@ -17,8 +17,24 @@ to_excel / to_feather / to_pickle, savefig, numpy save / savetxt, the destinatio
 os.replace, os.makedirs / os.mkdir; R write.csv / write.table / readr write_* / saveRDS / save(file=) / writeLines /
 write / cat(file=) / sink / png / pdf / jpeg / svg / ggsave / arrow write_* / fwrite / write.xlsx / write_xlsx /
 file(open = "w"/"a") / dir.create). Everything else, including an unknown call or a computed mode, is "read" (fail
-closed): a file named in a read context that the traced runs never read is refused by the gate."""
+closed): a file named in a read context that the traced runs never read is refused by the gate.
+
+rc16 (review recheck v15, M6):
+- N3: only the exact write destination is a write. A literal is "write" only when every expression between it and the
+  destination is part of the path itself (a join, Path(), /, a wrapper); a literal inside any other call nested in the
+  destination (open(Path('a').read_text(), 'w'), to_csv(open('a')), writeLines(con = readLines('a'))) is a read.
+- N4: unresolved_paths(filename, text) lists every path-building expression the scanner cannot resolve to a literal:
+  a join or Path() call (Python os.path.join / pathlib Path / joinpath / the / operator; R file.path / here / fs::path /
+  normalizePath / path.expand) with any part that is not a literal (a variable, an unknown function, a named argument
+  other than fsep / sep, collapse), and string building (Python +, f-strings, %, .format; R paste / paste0 / sprintf /
+  glue / str_c) when a literal part looks like a path (a slash between non-blank characters, or a file extension).
+  The run's own paths (os.environ['GATE_...'], os.getenv('GATE_...'), Sys.getenv('GATE_...')) count as resolved.
+  The gate refuses each, on any branch.
+- N6: the R parser is strict: an unclosed or mismatched bracket or an unterminated string makes the file unparseable
+  (None), and the gate refuses it, as Python's ast does."""
 from __future__ import annotations
+import re as _re
+PATHY = _re.compile(r"(?:\\|[^\s]/|/[^\s])|\.[A-Za-z][A-Za-z0-9]{0,7}$")
 
 import ast
 import os
@@ -145,10 +161,15 @@ def _py_paths(text_):
     writes = _py_write_targets(tree)
 
     def ctx(n):
+        # rc16 (review recheck v15, M6 N3): "write" only if every node from the literal up to the write destination is
+        # part of the path itself (evaluates to a literal path); any other call in between makes it a read
         while n is not None:
             if id(n) in writes:
-                return "write"
+                # the destination itself must be a path: to_csv(open('a')) names a read handle, so 'a' is a read
+                return "write" if _py_eval(n) is not None else "read"
             n = parent.get(id(n))
+            if n is not None and id(n) not in writes and _py_eval(n) is None:
+                return "read"
         return "read"
 
     out = []
@@ -159,6 +180,62 @@ def _py_paths(text_):
         p = parent.get(id(n))
         if isinstance(n, ast.Constant) or p is None or _py_eval(p) is None:   # maximal composite, or any constant
             out.append((v, ctx(n)))
+    return out
+
+
+def _py_gate_env(n):
+    """os.environ['GATE_X'], os.environ.get('GATE_X'), os.getenv('GATE_X'): a path the gate gives the run."""
+    key = None
+    if isinstance(n, ast.Subscript) and _dotted(n.value) == "os.environ":
+        key = n.slice
+    elif isinstance(n, ast.Call) and _dotted(n.func) in ("os.environ.get", "os.getenv") and n.args:
+        key = n.args[0]
+    return isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value.startswith("GATE_")
+
+
+def _py_ok(n):
+    """True when an expression is a resolved path part: a literal path, a run path from the gate, or a path built
+    only from such parts."""
+    if _py_eval(n) is not None or _py_gate_env(n):
+        return True
+    if isinstance(n, ast.Call) and not n.keywords:
+        name = _dotted(n.func)
+        if name in _PY_JOIN or name in _PY_PATH or (name in _PY_IDENT and len(n.args) == 1):
+            return bool(n.args) and all(_py_ok(a) for a in n.args)
+        if isinstance(n.func, ast.Attribute) and n.func.attr == "joinpath":
+            return _py_ok(n.func.value) and all(_py_ok(a) for a in n.args)
+    if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Div, ast.Add)):
+        return _py_ok(n.left) and _py_ok(n.right)
+    return False
+
+
+def _py_pathy_str(n):
+    return isinstance(n, ast.Constant) and isinstance(n.value, str) and bool(PATHY.search(n.value))
+
+
+def _py_unresolved(tree, text_):
+    out = []
+    for n in ast.walk(tree):
+        build = False
+        if isinstance(n, ast.Call):
+            name = _dotted(n.func)
+            if name in _PY_JOIN or name in _PY_PATH:
+                build = True
+            elif isinstance(n.func, ast.Attribute) and n.func.attr == "joinpath":
+                build = True
+            elif isinstance(n.func, ast.Attribute) and n.func.attr == "format" and _py_pathy_str(n.func.value):
+                build = True
+        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div) and _py_is_path(n.left):
+            build = True
+        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add):
+            build = any(_py_pathy_str(x) for x in ast.walk(n) if isinstance(x, ast.Constant))
+        elif isinstance(n, ast.BinOp) and isinstance(n.op, ast.Mod) and _py_pathy_str(n.left):
+            build = True
+        elif isinstance(n, ast.JoinedStr) and any(isinstance(v, ast.FormattedValue) for v in n.values):
+            build = any(_py_pathy_str(v) for v in n.values)
+        if build and not _py_ok(n):
+            seg = (ast.get_source_segment(text_, n) or type(n).__name__).replace("\n", " ")
+            out.append(f"line {getattr(n, 'lineno', '?')}: {seg[:100]}")
     return out
 
 
@@ -197,6 +274,10 @@ def _r_tokens(text_):
     return toks
 
 
+class RSyntax(Exception):
+    """rc16 (review recheck v15, M6 N6): the R text is not well formed."""
+
+
 class _RParse:
     """Calls with their arguments: {"call": name, "args": [(argname or None, node)]}; strings {"str": v}; any other
     expression {"expr": [child nodes]}."""
@@ -214,6 +295,8 @@ class _RParse:
                 self.k += 1
                 return nodes
             nodes.append(self.atom())
+        if stop is not None:                                   # rc16: an unclosed bracket
+            raise RSyntax(f"'{stop}' expected before the end of the file")
         return nodes
 
     def atom(self):
@@ -232,6 +315,10 @@ class _RParse:
         if kind == "str":
             self.k += 1
             return {"str": v}
+        if kind == "op" and v in (")", "]", "}"):               # rc16: a closing bracket nothing opened
+            raise RSyntax(f"unexpected '{v}'")
+        if kind == "other" and v in ("'", '"', "`"):            # rc16: an unterminated string or name
+            raise RSyntax(f"unterminated {v}")
         if kind == "op" and v in self.OPEN:
             self.k += 1
             inner = self.block(self.OPEN[v])
@@ -244,11 +331,12 @@ class _RParse:
 
     def args(self):
         """arguments up to the matching ')': split on top-level commas; `name = value` is a named argument."""
-        out, cur = [], []
+        out, cur, closed = [], [], False
         while self.k < len(self.t):
             kind, v = self.t[self.k]
             if kind == "op" and v == ")":
                 self.k += 1
+                closed = True
                 break
             if kind == "op" and v == ",":
                 self.k += 1
@@ -256,6 +344,8 @@ class _RParse:
                 cur = []
                 continue
             cur.append(self.atom())
+        if not closed:                                          # rc16: a call left open at the end of the file
+            raise RSyntax("')' expected before the end of the file")
         out.append(cur)
         res = []
         for a in out:
@@ -337,11 +427,60 @@ def _r_walk(n, ctx, out):
             mode = named.get("open", pos[1] if len(pos) > 1 else None)
             if mode is not None and "str" in mode and _write_mode(mode["str"]):
                 tgt = named.get("description", pos[0] if pos else None)
+        # rc16 (review recheck v15, M6 N3): only the destination itself, and the parts of a path built there, are written
+        inner = "write" if (ctx == "write" and v is not None) else "read"
         for _an, a in n["args"]:
-            _r_walk(a, "write" if (a is tgt or ctx == "write") else ctx, out)
+            _r_walk(a, "write" if a is tgt else inner, out)
+    elif "expr" in n:
+        inner = "write" if (ctx == "write" and v is not None) else "read"
+        for c in n["expr"]:
+            _r_walk(c, inner, out)
+
+
+_R_PATH_BUILD = {"file.path", "base::file.path", "here", "here::here", "fs::path", "normalizePath",
+                 "base::normalizePath", "path.expand", "base::path.expand", "fs::path_abs"}
+_R_STR_BUILD = {"paste", "base::paste", "paste0", "base::paste0", "sprintf", "base::sprintf", "glue", "glue::glue",
+                "str_c", "stringr::str_c", "str_glue", "stringr::str_glue"}
+
+
+def _r_gate_env(n):
+    return ("call" in n and n["call"] in ("Sys.getenv", "base::Sys.getenv") and n["args"]
+            and "str" in n["args"][0][1] and n["args"][0][1]["str"].startswith("GATE_"))
+
+
+def _r_ok(n):
+    if _r_eval(n) is not None or _r_gate_env(n):
+        return True
+    if "expr" in n and len(n["expr"]) == 1:
+        return _r_ok(n["expr"][0])
+    if "call" in n and n["call"] in _R_PATH_BUILD | {"paste", "base::paste", "paste0", "base::paste0"}:
+        return bool(n["args"]) and all(an in (None, "fsep", "sep") and _r_ok(a) for an, a in n["args"])
+    return False
+
+
+def _r_show(n):
+    if "str" in n:
+        return repr(n["str"])
+    if "name" in n:
+        return n["name"]
+    if "call" in n:
+        return f"{n['call']}(" + ", ".join((f"{an} = " if an else "") + _r_show(a) for an, a in n["args"]) + ")"
+    if "expr" in n:
+        return " ".join(_r_show(c) for c in n["expr"][:4])
+    return str(n.get("tok", ("", "?"))[1])
+
+
+def _r_unresolved(n, out):
+    if "call" in n:
+        build = n["call"] in _R_PATH_BUILD or (
+            n["call"] in _R_STR_BUILD and any("str" in a and PATHY.search(a["str"]) for _an, a in n["args"]))
+        if build and not _r_ok(n):
+            out.append(_r_show(n)[:100])
+        for _an, a in n["args"]:
+            _r_unresolved(a, out)
     elif "expr" in n:
         for c in n["expr"]:
-            _r_walk(c, ctx, out)
+            _r_unresolved(c, out)
 
 
 def _r_strip_rmd(text_):
@@ -357,7 +496,7 @@ def _r_paths(text_, rmd=False):
     out = []
     try:
         nodes = p.block(None)
-    except (IndexError, RecursionError):
+    except (IndexError, RecursionError, RSyntax):
         return None
     for n in nodes:
         _r_walk(n, "read", out)
@@ -365,6 +504,29 @@ def _r_paths(text_, rmd=False):
     seen = {v for v, _c in out}
     out += [(v, "read") for k, v in _r_tokens(text_) if k == "str" and v not in seen]
     return out
+
+
+def unresolved_paths(filename, text_):
+    """rc16 (review recheck v15, M6 N4): descriptions of the path-building expressions in a .py, .R or .Rmd file that
+    do not resolve to a literal path ([] if none; None if the file cannot be parsed)."""
+    ext = os.path.splitext(filename)[1].lower()
+    if ext == ".py":
+        try:
+            tree = ast.parse(text_)
+        except SyntaxError:
+            return None
+        return _py_unresolved(tree, text_)
+    if ext in (".r", ".rmd"):
+        src = _r_strip_rmd(text_) if ext == ".rmd" else text_
+        try:
+            nodes = _RParse(_r_tokens(src)).block(None)
+        except (IndexError, RecursionError, RSyntax):
+            return None
+        out = []
+        for n in nodes:
+            _r_unresolved(n, out)
+        return out
+    return []
 
 
 def literal_paths(filename, text_):

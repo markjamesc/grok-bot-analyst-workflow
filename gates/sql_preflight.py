@@ -231,6 +231,13 @@ def text_use_messages(uses):
             k = why.split("join key ", 1)[1].split(" ", 1)[0]
             fix = (f"declare it numeric (numeric_columns) if it is a quantity; if it is a code, join with ON instead of "
                    f"USING/NATURAL and compare text with text, e.g. ON a.{k} = CAST(b.{k} AS TEXT)")
+        elif "not provably text" in why:
+            # rc16 (review recheck v15, SQL N1): the other side's type is unknown; unknown counts as not text
+            c = col.split('.')[1]
+            fix = (f"compare it with something provably text: a quoted literal ({c} = '10'), a text column, or the other "
+                   f"side turned into text (CAST(x AS TEXT)); a value the check cannot type (an unknown function, CAST "
+                   f"AS BLOB, a parameter, or a CASE, COALESCE, compound branch or CTE column mixing text and numbers) "
+                   f"counts as not text; declare {col} numeric (numeric_columns) only if it is a quantity")
         else:
             # rc14 (review recheck v13, SQL): the other side is a number; name the text forms of that side as well
             c = col.split('.')[1]

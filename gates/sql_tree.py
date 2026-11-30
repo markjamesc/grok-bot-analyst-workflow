@@ -617,10 +617,12 @@ def parse(sql):
 
 # -------------------------------------------------------------------------------------------------------------- analysis
 class _Col:
-    __slots__ = ("name", "orig", "lits")
+    __slots__ = ("name", "orig", "lits", "kind")
 
-    def __init__(self, name, orig=frozenset(), lits=frozenset()):
-        self.name, self.orig, self.lits = name, frozenset(orig), frozenset(lits)
+    def __init__(self, name, orig=frozenset(), lits=frozenset(), kind=None):
+        # rc16 (review recheck v15, SQL N1): the column's type, "text", "num", "null" or "unknown"; None means derive it
+        # from the origins (a fixture column has its declared type)
+        self.name, self.orig, self.lits, self.kind = name, frozenset(orig), frozenset(lits), kind
 
 
 class _Src:
@@ -634,6 +636,7 @@ class _Scope:
     def __init__(self, sources, parent, ctes, aliases=None):
         self.sources, self.parent, self.ctes = sources, parent, ctes
         self.aliases = aliases or {}         # select-list alias (lower) -> (orig, lits)
+        self.akinds = {}                     # rc16: select-list alias (lower) -> type
 
 
 def _fmt_convs(fmt):
@@ -687,6 +690,145 @@ class Analyzer:
     def unresolved(self, what):
         self.problems.append(what)
 
+    # rc16 (review recheck v15, SQL N1): total typing --------------------------------------------------------------
+    @staticmethod
+    def merge(kinds):
+        """The type of a value that may come from any of several expressions: NULL adds nothing; all text is text, all
+        numbers is a number; anything else (a mix, or any unknown) is unknown."""
+        ks = [k for k in kinds if k != "null"]
+        if not ks:
+            return "null"
+        if all(k == "text" for k in ks):
+            return "text"
+        if all(k == "num" for k in ks):
+            return "num"
+        return "unknown"
+
+    def col_kind(self, c):
+        if c.kind is not None:
+            return c.kind
+        o = c.orig
+        if o and all(x in self.declared and x not in self.numeric for x in o):
+            return "text"
+        if o and all(x in self.numeric or x == NUMX for x in o):
+            return "num"
+        return "unknown"
+
+    def _quiet(self, fn):
+        keep = len(self.problems), len(self.text_uses), set(self.literals)
+        try:
+            return fn()
+        finally:
+            del self.problems[keep[0]:]
+            del self.text_uses[keep[1]:]
+            self.literals = keep[2]
+
+    def _cols_named(self, e, sc, prefer_alias=False):
+        """The columns a column reference names (no problems recorded; lookup() records them)."""
+        q = e["q"].lower() if e["q"] else None
+        name = e["name"].lower()
+        s = sc
+        while s is not None:
+            if q is None and prefer_alias and name in s.akinds:
+                return [_Col(name, kind=s.akinds[name])]
+            if q is not None:
+                hits = [src for src in s.sources if src.alias == q]
+                if hits:
+                    return [c for c in hits[0].cols if c.name.lower() == name]
+            else:
+                cols = [c for src in s.sources for c in src.cols if c.name.lower() == name]
+                if cols:
+                    return cols
+                if name in s.akinds:
+                    return [_Col(name, kind=s.akinds[name])]
+            s = s.parent
+        return []
+
+    def kind(self, e, sc, prefer_alias=False):
+        """rc16 (review recheck v15, SQL N1): the type of an expression, "text", "num", "null" or "unknown". Only what
+        is provably text is text: a quoted literal, a declared text column, a CAST to a text type, ||, a text function,
+        and a CASE, COALESCE-like function, CTE or subquery column or compound branch whose every value is text.
+        Anything the check cannot prove (an unknown function, CAST AS BLOB, a parameter, a mix) is unknown."""
+        k = e["k"]
+        if k == "lit":
+            if e["typ"] == "str":
+                return "text"
+            if e["typ"] == "num":
+                return "num"
+            if e["typ"] == "kw":
+                return {"null": "null", "true": "num", "false": "num"}.get(e["text"], "text")
+            return "unknown"                                       # blob, parameter
+        if k == "col":
+            cols = self._cols_named(e, sc, prefer_alias)
+            return self.merge([self.col_kind(c) for c in cols]) if cols else "unknown"
+        if k == "origin":
+            if e.get("kind"):
+                return e["kind"]
+            return self.col_kind(_Col("", e["orig"]))
+        if k == "wrap":
+            return self.kind(e["e"], sc, prefer_alias)
+        if k in ("neg", "arith", "cmp", "between", "in", "like", "isnull", "logic", "exists"):
+            return "num"
+        if k == "concat":
+            return "text"
+        if k == "cast":
+            if "CHAR" in e["typ"] or "CLOB" in e["typ"] or "TEXT" in e["typ"]:
+                return "text"
+            if any(x in e["typ"] for x in NUMERIC_TYPES):
+                return "num"
+            return "unknown"
+        if k == "case":
+            ks = [self.kind(th, sc) for _c, th in e["whens"]]
+            ks.append(self.kind(e["else"], sc) if e["else"] is not None else "null")
+            return self.merge(ks)
+        if k == "subq":
+            cols = self._quiet(lambda: self.select(e["sel"], sc, sc.ctes))
+            return self.col_kind(cols[0]) if cols else "unknown"
+        if k == "func":
+            name, args = e["name"], e["args"]
+            if name in TEXT_RESULT_FUNCS or name in FORMAT_FUNCS:
+                return "text"
+            if name in NUMERIC_FUNCS or name in NUMBER_RESULT_FUNCS:
+                return "num"
+            if name in FLOW_ALL and args:
+                return self.merge([self.kind(a, sc) for a in args])
+            if name in FLOW_FIRST and args:
+                return self.kind(args[0], sc)
+            if name in FLOW_IIF_TAIL and len(args) >= 2:
+                return self.merge([self.kind(a, sc) for a in args[1:]])
+            return "unknown"
+        return "unknown"
+
+    def side(self, node, orig, sc, kind=None):
+        """One operand of a comparison: its origins, type, whether it is a quoted literal, whether SQLite gives it
+        NUMERIC affinity, and whether it is a number for an ordering (numeric_side)."""
+        n = _unwrap(node) if node is not None else None
+        kd = kind if kind is not None else (self.kind(node, sc) if node is not None else "unknown")
+        return {"orig": orig, "kind": kd, "lit": bool(n is not None and n["k"] == "lit" and n["typ"] == "str"),
+                "derived": bool(n is not None and n["k"] in ("func", "concat", "cast", "case")),
+                "aff": self.numeric_affinity(node, orig) if node is not None else any(o in self.numeric for o in orig),
+                "ns": self.numeric_side(node, orig) if node is not None else kd == "num"}
+
+    def text_guard(self, what, a, b, order=False):
+        """rc16 (review recheck v15, SQL N1): a declared text column (or text computed in the query by a function, ||,
+        CAST or CASE) compared, matched in IN or CASE ... WHEN, or joined with an operand that is not provably text is
+        refused; unknown counts as not text. For an ordering, a number on the other side is already refused by the
+        numeric-use rule (numeric_side), so only the not-provably-text case is added there."""
+        for x, y in ((a, b), (b, a)):
+            if y["kind"] in ("text", "null"):
+                continue
+            if order and y["ns"]:
+                continue
+            desc = ("a number column" if y["aff"] else "a number" if y["kind"] == "num"
+                    else "an operand that is not provably text")
+            tx = {o for o in x["orig"] if o in self.declared and o not in self.numeric}
+            if tx:
+                self.numeric_use(tx, f"{what} with {desc}")
+            elif x["kind"] == "text" and x["derived"]:         # upper(code) = 10: text computed in the query
+                self.unresolved(f"a text value is compared ({what}) with {desc}: SQLite then compares by storage "
+                                f"class, not as text; compare text with text (a quoted literal, a text column, or "
+                                f"CAST(x AS TEXT) on the other side)")
+
     def sel_branches(self, sel):
         """rc15 (review recheck v14, SQL A1): the result expressions of EVERY branch of a subquery: each SELECT of a
         compound (UNION, INTERSECT, EXCEPT) and each VALUES row. None when a branch has * or the widths differ; the
@@ -710,8 +852,8 @@ class Analyzer:
         cols = self.select(sel, sc, sc.ctes)
         br = self.sel_branches(sel)
         ok = br is not None and len(br[0]) == len(cols)
-        return [{"k": "origin", "orig": c.orig, "lits": c.lits, "srcs": [b[i] for b in br] if ok else None}
-                for i, c in enumerate(cols)]
+        return [{"k": "origin", "orig": c.orig, "lits": c.lits, "srcs": [b[i] for b in br] if ok else None,
+                 "kind": self.col_kind(c)} for i, c in enumerate(cols)]
 
     def numeric_affinity(self, e, orig):
         """rc14 (review recheck v13, SQL sweep): True when SQLite gives the operand NUMERIC affinity, so an equality
@@ -809,7 +951,8 @@ class Analyzer:
                             "return the same columns")
             return outs[0]
         merged = [_Col(outs[0][i].name, frozenset().union(*(o[i].orig for o in outs)),
-                       frozenset().union(*(o[i].lits for o in outs))) for i in range(width)]
+                       frozenset().union(*(o[i].lits for o in outs)),
+                       self.merge([self.col_kind(o[i]) for o in outs])) for i in range(width)]
         if len(node["cores"]) > 1:
             names = {c.name.lower(): c for c in merged}
             sc = _Scope([_Src(None, merged)], parent, ctes)
@@ -830,7 +973,7 @@ class Analyzer:
                 self.unresolved(f"CTE {cte['name']} names {len(cte['cols'])} column(s) but returns {len(cols)}: list "
                                 f"one name per column its SELECT returns")
                 return [_Col(n) for n in cte["cols"]]
-            return [_Col(n, c.orig, c.lits) for n, c in zip(cte["cols"], cols)]
+            return [_Col(n, c.orig, c.lits, self.col_kind(c)) for n, c in zip(cte["cols"], cols)]
         return cols
 
     def core(self, core, parent, ctes, order):
@@ -839,10 +982,12 @@ class Analyzer:
             cols = None
             for row in core["rows"]:
                 fl = [self.expr(e, sc) for e in row]
+                ks = [self.kind(e, sc) for e in row]
                 if cols is None:
-                    cols = [_Col(f"column{i + 1}", o, l) for i, (o, l) in enumerate(fl)]
+                    cols = [_Col(f"column{i + 1}", o, l, kd) for i, ((o, l), kd) in enumerate(zip(fl, ks))]
                 elif len(fl) == len(cols):
-                    cols = [_Col(c.name, c.orig | o, c.lits | l) for c, (o, l) in zip(cols, fl)]
+                    cols = [_Col(c.name, c.orig | o, c.lits | l, self.merge([c.kind, kd]))
+                            for c, (o, l), kd in zip(cols, fl, ks)]
             return cols or []
         sources = []
         if core["from"]:
@@ -858,10 +1003,12 @@ class Analyzer:
                     out += [c for c in s.cols if rc["q"] is not None or c.name.lower() not in s.hide]
                 continue
             o, l = self.expr(rc["e"], sc)
+            kd = self.kind(rc["e"], sc)
             nm = rc["alias"] or (rc["e"]["name"] if rc["e"]["k"] == "col" else rc["text"])
-            out.append(_Col(nm, o, l))
+            out.append(_Col(nm, o, l, kd))
             if rc["alias"]:
                 aliases.setdefault(rc["alias"].lower(), (o, l))
+                sc.akinds.setdefault(rc["alias"].lower(), kd)
         sc.aliases = aliases
         if core["where"] is not None:
             self.truth(core["where"], sc, "WHERE")
@@ -898,13 +1045,14 @@ class Analyzer:
                     b, i = left[0]
                     d = b.cols[i]
                     # rc15 (review recheck v14, SQL A2): a USING/NATURAL key is an equality, typed like ON a.k = b.k
+                    # rc16 (review recheck v15, SQL N1): by the keys' types, so a CTE column cast to a number counts
                     ro = frozenset().union(*(c.orig for c in right))
-                    if any(o in self.numeric for o in ro):
-                        self.numeric_use(d.orig, f"USING/NATURAL join key {nm} with a number column")
-                    if any(o in self.numeric for o in d.orig):
-                        self.numeric_use(ro, f"USING/NATURAL join key {nm} with a number column")
+                    rk = self.merge([self.col_kind(c) for c in right])
+                    self.text_guard(f"USING/NATURAL join key {nm}", self.side(None, d.orig, None, self.col_kind(d)),
+                                    self.side(None, ro, None, rk))
                     b.cols = b.cols[:i] + [_Col(d.name, d.orig.union(*(c.orig for c in right)),
-                                                d.lits.union(*(c.lits for c in right)))] + b.cols[i + 1:]
+                                                d.lits.union(*(c.lits for c in right)),
+                                                self.merge([self.col_kind(d), rk]))] + b.cols[i + 1:]
                     for s in new:
                         s.hide.add(nm)
         sc = _Scope(sources, parent, ctes)
@@ -1023,7 +1171,8 @@ class Analyzer:
             self.combine(fl)
             return N, E
         if k == "cmp":
-            if e["l"]["k"] == "row" or e["r"]["k"] == "row":
+            # rc16 (review recheck v15, SQL N2): redundant brackets are stripped on both sides first
+            if _unwrap(e["l"])["k"] == "row" or _unwrap(e["r"])["k"] == "row":
                 # rc14 (review recheck v13, SQL): a scalar subquery opposite a row value supplies one value per column
                 def side(x):
                     x = _unwrap(x)               # rc15 (review recheck v14, SQL A3): ((SELECT a, b ...)) is the same subquery
@@ -1047,12 +1196,10 @@ class Analyzer:
                 for (o, _l), other in zip(fl, reversed(ns)):
                     if other:
                         self.numeric_use(o, f"'{e['op']}' with a number")
-            else:
-                # rc14 (review recheck v13, SQL sweep): equality with a NUMERIC-affinity operand reads the text as a number
-                na = [self.numeric_affinity(e["l"], fl[0][0]), self.numeric_affinity(e["r"], fl[1][0])]
-                for (o, _l), other in zip(fl, reversed(na)):
-                    if other:
-                        self.numeric_use(o, f"'{e['op']}' with a number column")
+            # rc14: equality with a NUMERIC-affinity operand reads the text as a number; rc16 (review recheck v15, SQL
+            # N1): any comparison of text with an operand that is not provably text is refused (text_guard)
+            self.text_guard(f"'{e['op']}'", self.side(e["l"], fl[0][0], sc), self.side(e["r"], fl[1][0], sc),
+                            order=e["op"] in ORDER_OPS)
             self.combine(fl)
             return E, E
         if k == "between":
@@ -1063,6 +1210,10 @@ class Analyzer:
             if any(self.numeric_side(x, f[0]) for x, f in zip(parts, fl)):
                 for o, _l in fl:
                     self.numeric_use(o, "BETWEEN with a number")
+            sides = [self.side(x, f[0], sc) for x, f in zip(parts, fl)]       # rc16: typed like an ordering
+            if not any(s["ns"] for s in sides):
+                self.text_guard("BETWEEN", sides[0], sides[1], order=True)
+                self.text_guard("BETWEEN", sides[0], sides[2], order=True)
             self.combine(fl)
             return E, E
         if k == "in":
@@ -1073,13 +1224,15 @@ class Analyzer:
             self.no_star(e["e"], "IN")
             if e["sel"] is not None:
                 self.no_star({"k": "subq", "sel": e["sel"]}, "IN")
-            lnodes = e["e"]["items"] if e["e"]["k"] == "row" else [e["e"]]
+            le = _unwrap(e["e"])                 # rc16 (review recheck v15, SQL N2): ((a, b)) IN ... is (a, b) IN ...
+            lnodes = le["items"] if le["k"] == "row" else [e["e"]]
             lefts = [(x, self.expr(x, sc)) for x in lnodes]
             rights = []
             if e["items"] is not None:
                 for it in e["items"]:
                     self.no_star(it, "IN")
-                    rights.append([(x, self.expr(x, sc)) for x in (it["items"] if it["k"] == "row" else [it])])
+                    iu = _unwrap(it)
+                    rights.append([(x, self.expr(x, sc)) for x in (iu["items"] if iu["k"] == "row" else [it])])
             elif e["sel"] is not None:
                 rights.append([(n, (n["orig"], n["lits"])) for n in self.sub_cols(e["sel"], sc)])
             else:
@@ -1087,7 +1240,8 @@ class Analyzer:
                 tmp = []
                 self.source(fake, sc, sc.ctes, tmp)
                 if tmp:
-                    rights.append([({"k": "origin", "orig": c.orig, "lits": c.lits, "srcs": None}, (c.orig, c.lits))
+                    rights.append([({"k": "origin", "orig": c.orig, "lits": c.lits, "srcs": None,
+                                     "kind": self.col_kind(c)}, (c.orig, c.lits))
                                    for c in tmp[0].cols])
             for r in rights:
                 if len(r) != len(lefts):
@@ -1095,10 +1249,8 @@ class Analyzer:
                                     f"of columns")
                     continue
                 for (an, a), (bn, b) in zip(lefts, r):
-                    if self.numeric_affinity(bn, b[0]):
-                        self.numeric_use(a[0], "IN with a number column")
-                    if self.numeric_affinity(an, a[0]):
-                        self.numeric_use(b[0], "IN with a number column")
+                    # rc16 (review recheck v15, SQL N1): typed like '=' (text_guard)
+                    self.text_guard("IN", self.side(an, a[0], sc), self.side(bn, b[0], sc))
                     self.combine([a, b])
             return E, E
         if k == "like":
@@ -1131,10 +1283,8 @@ class Analyzer:
                     self.no_star(e["base"], "CASE")
                     self.no_star(c, "CASE")
                     cw = self.expr(c, sc)
-                    if self.numeric_affinity(c, cw[0]):
-                        self.numeric_use(base[0], "CASE ... WHEN with a number column")
-                    if self.numeric_affinity(e["base"], base[0]):
-                        self.numeric_use(cw[0], "CASE ... WHEN with a number column")
+                    # rc16 (review recheck v15, SQL N1): typed like '=' (text_guard)
+                    self.text_guard("CASE ... WHEN", self.side(e["base"], base[0], sc), self.side(c, cw[0], sc))
                     self.combine([base, cw])
                 else:
                     self.truth(c, sc, "CASE WHEN")
