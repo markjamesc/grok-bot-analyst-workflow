@@ -144,7 +144,7 @@ class RComputedPaths(_Base):
         self.refused_outside(RP, "shared/limits.csv")
         # rc14 (review recheck v13, M6): a data table is read through the run's tables, so declaring it in
         # producer.reads no longer binds it: refused until it is one of the run's tables (columns declared)
-        self.assertIn("not among this run's tables", self.check(RP, reads=["shared/limits.csv"]) or "")
+        self.assertIn("convert each to a CSV under fixtures/", self.check(RP, reads=["shared/limits.csv"]) or "")      # rc15 (review recheck v14): wording
 
     def test_do_call_read(self):                                                        # rc10-fail
         F.wt(self.r, RP, "T <- do.call(read.csv, list(file = file.path('shared', 'limits.csv')))$t[1]\n" + R_IO)
@@ -166,12 +166,17 @@ class InputFolders(_Base):
         # is refused until it is one of the run's tables (read through GATE_TABLE_<name>, columns declared)
         F.wt(self.r, "fixtures/limits.csv", "t\n0\n")
         F.wt(self.r, PY, "import csv\nT = float(next(csv.DictReader(open('fixtures/limits.csv')))['t'])\n" + PY_IO)
-        self.assertIn("not among this run's tables", self.check(PY) or "")
+        self.assertIn("convert each to a CSV under fixtures/", self.check(PY) or "")   # rc15 (review recheck v14): wording
 
     def test_data_folder_lookup_is_hashed_without_declaration(self):  # rc10-fail                    # rc10-fail
+        # rc15 (review recheck v14), A6/A7: supersedes "a data/ lookup is hashed without declaration": a file under data/ that is not one
+        # of the run's tables is refused, declared or not, with the repair to convert it to a declared fixtures CSV
         F.wt(self.r, "data/limits.json", '{"t": 0}')
         F.wt(self.r, RP, "T <- as.numeric(sub('.*: *([0-9.]+).*', '\\\\1', readLines(file.path('data', 'limits.json'))))\n" + R_IO)
-        self.stale_after_edit(RP, "data/limits.json", '{"t": 1}')
+        for k in ({}, {"reads": ["data/limits.json"]}):
+            p = self.check(RP, self.recorded(RP, reads=k.get("reads")), **k) or ""
+            self.assertIn("read ['data/limits.json'] directly", p)
+            self.assertIn("convert each to a CSV under fixtures/", p)
 
     def test_input_tables_are_in_the_hash(self):                                        # rc10-fail
         F.wt(self.r, PY, "T = 0\n" + PY_IO)

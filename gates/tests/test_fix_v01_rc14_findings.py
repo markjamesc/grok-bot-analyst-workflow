@@ -77,10 +77,10 @@ class SqlFindings(unittest.TestCase):
         self.assertIn("o.code", r[1])
 
     def test_sweep_pinned_replace_guard_names_a_repair(self):                            # rc13-fail (wording)
-        # replace() stays refused by the pinned SELECT-only guard (item 7, P6); the refusal now names a repair
-        p = " ".join(S.lint("SELECT REPLACE(code, 'a', 'b') FROM o"))
-        self.assertIn("forbidden keywords: ['REPLACE']", p)
-        self.assertIn("in the R or Python build, or with substr() and instr()", p)
+        # rc15 (review recheck v14): supersedes "replace() stays refused": owner decision, replace() is allowed (a read-only text
+        # function); REPLACE INTO stays refused (test_replace_statement_still_refused, test_fix_v01_rc15_findings.py)
+        self.assertEqual(S.lint("SELECT REPLACE(code, 'a', 'b') FROM o"), [])
+        self.assertIn("'REPLACE']", " ".join(S.lint("REPLACE INTO o VALUES (1)")))
 
     def test_forbidden_word_names_the_quoting_repair(self):                              # rc13-fail (wording)
         self.assertIn('write it in double quotes, e.g. "comment"', " ".join(S.lint("SELECT comment FROM o")))
@@ -128,7 +128,7 @@ class ProducerFindings(_Typed):
         F.wt(self.r, "fixtures/lookup.csv", "t\n0\n")
         F.wt(self.r, PY, "import csv\nT = float(next(csv.DictReader(open('fixtures/lookup.csv')))['t'])\n" + PY_IO)
         p = self.typed(PY) or ""
-        self.assertIn("not among this run's tables", p)
+        self.assertIn("convert each to a CSV under fixtures/", p)                       # rc15 (review recheck v14): the convert repair
         self.assertIn("fixtures/lookup.csv", p)
 
     def test_extract_declared_as_a_run_table_passes(self):

@@ -45,7 +45,7 @@ class DeclaredOrRefused(unittest.TestCase):
         """rc11: the traced producer_sha256 of each run (rows run, no-rows run)."""
         return [F.traced_sha(self.r, PROD, {"orders": t}, helpers, roots) for t in self.tables()]
 
-    def check(self, sha, helpers=None, roots=None):
+    def check(self, sha, helpers=None, roots=None, reads=None):
         w = lambda n, t: F.wt(self.r, "fixtures/" + n, t)
         sha = sha if isinstance(sha, list) else [sha, sha]
         t_rows, t_none = self.tables()
@@ -56,6 +56,8 @@ class DeclaredOrRefused(unittest.TestCase):
         p = {"path": PROD}
         if helpers is not None:
             p["helpers"] = helpers
+        if reads is not None:
+            p["reads"] = reads
         x = {"id": "C_neg", "rule": "flag negative amounts", "producer": p, "columns": ["order_id", "amount"],
              "kind": "check", "fixture_outputs": runs}
         return CC._producer_problem(self.r, F.typed(self.r, x), None, roots)[0]
@@ -67,9 +69,12 @@ class DeclaredOrRefused(unittest.TestCase):
         self.assertIsNone(prob)
         self.assertIn("shared/lookup.json", files)
         sha = self.recorded(None, ["shared"])                                            # rc11: traced hashes
-        self.assertIsNone(self.check(sha, roots=["shared"]))
+        # rc15 (review recheck v14): a settings file under a helper root is declared in producer.reads; undeclared it is refused
+        self.assertIn("without declaring them", self.check(sha, roots=["shared"]) or "")
+        d = ["shared/lookup.json"]
+        self.assertIsNone(self.check(sha, roots=["shared"], reads=d))
         F.wt(self.r, "shared/lookup.json", '{"t": 5}')
-        self.assertIn("stale", self.check(sha, roots=["shared"]) or "")
+        self.assertIn("stale", self.check(sha, roots=["shared"], reads=d) or "")
 
     def test_data_file_in_the_producer_folder_is_hashed(self):                          # rc8-fail
         F.wt(self.r, PROD, "import json\nT = json.load(open('analysis/checks/limits.json'))  # order_id amount\n")

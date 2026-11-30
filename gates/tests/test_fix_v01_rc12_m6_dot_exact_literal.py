@@ -42,7 +42,9 @@ class DotFolders(_Base):
     def test_dot_folder_in_the_producer_folder_is_hashed(self):                         # rc11-fail
         F.wt(self.r, "analysis/checks/.cfg/t.json", '{"t": 0}')
         F.wt(self.r, PY, "import json\nT = json.load(open('analysis/checks/.cfg/t.json'))['t']\n" + PY_IO)
-        self.stale_after_edit(PY, "analysis/checks/.cfg/t.json", '{"t": 1}')
+        # rc15 (review recheck v14): a settings file is declared in producer.reads before it is read; undeclared it is refused
+        self.assertIn("without declaring them", self.check(PY) or "")
+        self.stale_after_edit(PY, "analysis/checks/.cfg/t.json", '{"t": 1}', reads=["analysis/checks/.cfg/t.json"])
 
     def test_r_dot_file_is_traced(self):                                                # rc11-fail
         F.wt(self.r, ".limits", "0\n")
@@ -73,7 +75,9 @@ class ExactOutputs(unittest.TestCase):
                  "expected": w("exp_rows.csv", expected), "producer_sha256": sha[0]},
                 {"tables": {"orders": self.t_none}, "output": w("out/none.csv", "label\n"),
                  "expected": w("exp_none.csv", "label\n"), "producer_sha256": sha[1]}]
-        x = {"id": "C_lab", "rule": "label small amounts", "producer": {"path": PY}, "columns": ["label"],
+        # rc15 (review recheck v14): the settings file fmt.json is declared in producer.reads (an undeclared settings file is refused)
+        x = {"id": "C_lab", "rule": "label small amounts", "columns": ["label"],
+             "producer": {"path": PY, "reads": ["analysis/checks/fmt.json"]},
              "kind": "check", "fixture_outputs": runs}
         if tout is not None:
             x["text_output_columns"] = tout

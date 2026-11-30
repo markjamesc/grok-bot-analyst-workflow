@@ -137,7 +137,10 @@ class SqlPreflight(unittest.TestCase):
         self.assertEqual(SP.check("SELECT customer_id, SUM(amount) AS t FROM orders GROUP BY customer_id", SCHEMA), [])
 
     def test_p6_guard_refused_function_caught(self):
-        p = SP.check("SELECT REPLACE(name, ' ', '') AS n FROM customers", SCHEMA)
+        # rc15 (review recheck v14), owner decision: replace() is a read-only text function and is allowed; a write named after it is
+        # still refused by the pinned SELECT-only guard
+        self.assertEqual(SP.check("SELECT REPLACE(name, ' ', '') AS n FROM customers", SCHEMA), [])
+        p = SP.check("REPLACE INTO customers (id) VALUES ('x')", SCHEMA)
         self.assertTrue(p and "pinned SELECT-only rule" in p[0], p)
 
     def test_compound_select_order_by_caught(self):
@@ -157,7 +160,7 @@ class SqlPreflight(unittest.TestCase):
         try:
             F.add_feasibility(root)
             F.wt(root, "sql/ok.sql", "SELECT id FROM orders\n")
-            F.wt(root, "sql/bad.sql", "SELECT REPLACE(id, '1', '') FROM orders\n")
+            F.wt(root, "sql/bad.sql", "REPLACE INTO orders (id) SELECT id FROM orders\n")  # rc15 (review recheck v14): a write
             with redirect_stdout(io.StringIO()) as buf:
                 self.assertEqual(SP.main([root, "sql/ok.sql"]), 0)
                 self.assertEqual(SP.main([root, "sql/ok.sql", "sql/bad.sql"]), 1)
