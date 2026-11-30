@@ -21,15 +21,27 @@ def packet_body(root, pid, extra=""):
                          expected=f"work/risk_reviewer/{pid}_review.json")
 
 
-def reply_body(pid, note="Findings recorded.", tail=None):
+ROOTS = {}
+
+
+def reply_body(pid, note="Findings recorded.", tail=None, root=None):
+    """A reply that ends with ANSWERED and this send's END_REPLY line (item 3), read from the rendered packet."""
+    from gates import reply_binding as RB
+    from gates.packet import parse_packet
+    root = root or ROOTS["cur"]
+    row = [p for p in F.rj(root, H.INDEX)["packets"] if p["id"] == pid][0]
+    with open(os.path.join(root, row["path"]), encoding="utf-8") as fh:
+        sid, nonce = RB.packet_binding(parse_packet(fh.read()))
     out = f"work/risk_reviewer/{pid}_review.json"
-    return (f"{note}\n\nPRODUCED FILES:\n- {out}\n\nANSWERED {pid}\n" + (tail or "")).encode("utf-8")
+    end = f"END_REPLY {sid} {nonce}\n" if tail is None else tail
+    return (f"{note}\n\nPRODUCED FILES:\n- {out}\n\nANSWERED {pid}\n" + end).encode("utf-8")
 
 
 def base_project():
     root = tempfile.mkdtemp(prefix="fix2-")
     F.wt(root, "docs/design_note.md", "Synthetic design note.\n")
     F.wj(root, "artifacts/packets/index.json", {"packets": [], "forbidden_path_prefixes": ["keys/"]})
+    ROOTS["cur"] = root
     os.makedirs(os.path.join(root, "control"), exist_ok=True)
     with open(os.path.join(root, "control/run_ledger.jsonl"), "w") as fh:
         fh.write(json.dumps({"event": "run started (Parent)"}) + "\n")
@@ -73,7 +85,7 @@ class Handoff(unittest.TestCase):
         self.assertEqual(self.row()["status"], "answered")
         ops = F.rj(self.root, "artifacts/operations/design.json")
         s = ops["sends"][0]
-        self.assertEqual(s["id"], PID)
+        self.assertTrue(s["id"].startswith(PID + "-S"), s["id"])
         self.assertEqual(s["reply"]["path"], f"transcripts/design/{PID}_reply.md")
         self.assertTrue(F.rj(self.root, s["capture"]["path"])["capture_sha256"] == s["reply"]["sha256"])
         self.assertEqual(oct(os.stat(os.path.join(self.root, s["reply"]["path"])).st_mode & 0o777), "0o444")
@@ -154,8 +166,10 @@ class Handoff(unittest.TestCase):
     def _state(self):
         idx = F.rj(self.root, H.INDEX)
         ops = F.rj(self.root, "artifacts/operations/design.json")
-        return ([(p["id"], p["status"], p.get("sha256"), (p.get("reply") or {}).get("sha256")) for p in idx["packets"]],
-                [(s["id"], (s.get("reply") or {}).get("sha256")) for s in ops["sends"]],
+        # nonces are fresh per run, so compare structure plus "every recorded hash is the current file"
+        cur = lambda r: bool(r) and F.sha(os.path.join(self.root, r["path"])) == r["sha256"]
+        return ([(p["id"], p["status"], cur({"path": p["path"], "sha256": p.get("sha256")}), cur(p.get("reply"))) for p in idx["packets"]],
+                [(s["id"].rsplit("-S", 1)[0], cur(s.get("reply")), cur(s.get("capture")), cur(s.get("packet"))) for s in ops["sends"]],
                 [x["op"] for x in self.runner_lines()])
 
     def test_interrupt_every_transition_then_resume(self):

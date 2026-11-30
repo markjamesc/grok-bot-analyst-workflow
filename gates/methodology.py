@@ -15,6 +15,7 @@ import os
 import re
 import time
 
+from .reply_binding import end_reply_ok  # FIX_PLAN_v01 item 3: one end-marker rule for G0, intake and review coverage
 from .rsem import (AND, OR, NOT, D, DataFrame, RError, RVec, all_, any_, any_na, as_character, dollar, elements, elt,
                    identical, in_, is_character, is_list, is_logical, is_numeric, is_true, length, names, nzchar, r_if,
                    read_json_file, setequal, sha256_file, trimws, unlist, unlist_values, values, atomic_type, scalar_na,
@@ -996,7 +997,7 @@ def m_review_coverage(add, root, stage, sends, receipt_path):
                    lambda: m_text(dollar(cap, "capture_sha256")),
                    lambda: identical(r_tolower(dollar(cap, "capture_sha256")), r_tolower(D(s, "reply", "sha256"))),
                    lambda: OR(dollar(cap, "nonce") is None, lambda: identical(dollar(cap, "nonce"), dollar(s, "nonce"))),
-                   lambda: trimws(txt).endswith(f"END_REPLY {_str1(dollar(s, 'id'))} {_str1(dollar(s, 'nonce'))}"))
+                   lambda: end_reply_ok(txt, _str1(dollar(s, 'id')), _str1(dollar(s, 'nonce'))))
     subjects = m_review_subjects(stage, receipt, rp, root)
     if need_roles:
         add(f"review coverage {stage} review subjects", len(subjects) > 0 and not any(s is None for s in subjects),

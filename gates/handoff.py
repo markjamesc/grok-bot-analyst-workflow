@@ -38,6 +38,7 @@ import os
 import re
 import sys
 
+from gates import reply_binding as RB
 from gates.common import FAIL, PASS, load_json_strict, ref_of, safe_rel, sha256_bytes, sha256_file, text, write_json_atomic
 
 INDEX = "artifacts/packets/index.json"
@@ -304,6 +305,10 @@ def prepare(root, pid, body, expect, supersedes=None, reason=None, ledger=None):
     conflict = _pending_conflict(root, "prepare", pid, tx["key"])
     if conflict:
         raise Stop(f"packet {pid} was already prepared with other bytes ({conflict}); a correction is a new version")
+    # FIX_PLAN_v01 item 3: the renderer adds this send's id and its one nonce (kept in the journal, so a resume reuses it).
+    rendered = _step(root, tx, "render", lambda: render_binding(pid, data, fields))
+    data = base64.b64decode(rendered["body_b64"])
+    fields = parse_packet(data.decode("utf-8"))
     pre = _step(root, tx, "preflight", lambda: preflight(root, pid, data, fields))
     if pre.get("result") != PASS:
         tx["steps"].pop("preflight", None)
@@ -315,7 +320,8 @@ def prepare(root, pid, body, expect, supersedes=None, reason=None, ledger=None):
         idx = _index(root)
         if _row(idx, pid) is None:
             idx["packets"].append({"id": pid, "path": rel, "status": "draft"})
-            _write_index(root, idx)
+        idx[RB.INDEX_FLAG[0]] = RB.INDEX_FLAG[1]       # every packet in this run is bound (G0 enforces it)
+        _write_index(root, idx)
         return {"indexed": pid}
     _step(root, tx, "index", index_new)
     if supersedes:
@@ -331,6 +337,30 @@ def prepare(root, pid, body, expect, supersedes=None, reason=None, ledger=None):
             return {"superseded": supersedes}
         _step(root, tx, "supersede", sup)
     return _finish(root, ledger, tx, f"packet prepared (runner): {pid}", {"packet_ref": tx["steps"]["write_packet"]})
+
+
+def render_binding(pid, data, fields):
+    """Add SEND_ID and the END_REPLY contract when the body has none; a body that already names a binding must agree."""
+    sid, nonce = RB.packet_binding(fields)
+    if sid or nonce:
+        ok, det = RB.contract_ok(fields)
+        if not ok:
+            raise Stop(f"packet binding malformed: {det}")
+        return {"body_b64": base64.b64encode(data).decode("ascii"), "send_id": sid, "rendered": False}
+    sid, nonce = RB.new_binding(pid)
+    out, done_id, done_rew = [], False, False
+    for line in data.decode("utf-8").splitlines(keepends=True):
+        if line.startswith("REPLY ENDS WITH:") and not done_rew:
+            out.append(RB.contract_line(pid, sid, nonce) + "\n")
+            done_rew = True
+            continue
+        out.append(line)
+        if line.startswith("PACKET_ID:") and not done_id:
+            out.append(f"SEND_ID: {sid}\n")
+            done_id = True
+    if not (done_id and done_rew):
+        raise Stop("the body needs PACKET_ID and REPLY ENDS WITH lines for the renderer to bind the send")
+    return {"body_b64": base64.b64encode("".join(out).encode("utf-8")).decode("ascii"), "send_id": sid, "rendered": True}
 
 
 def preflight(root, pid, data, fields):
@@ -380,6 +410,9 @@ def send_record(root, pid, ack, expect, ai="grok", ops_role=None, ledger=None):
         sid = send_id_of(fields, pid)
         if any(isinstance(s, dict) and s.get("id") == sid for s in o["sends"]):
             return {"send": sid, "existing": True}
+        n = nonce_of(fields)
+        if n and any(isinstance(s, dict) and s.get("nonce") == n for s in o["sends"]):
+            raise Stop(f"nonce of {pid} is already used by another send; a reused nonce is refused")
         atts = []
         for line in fields.get("INPUTS") or []:
             m = INPUT_RE.match(line)
@@ -402,7 +435,7 @@ def send_id_of(fields, pid):
 
 def nonce_of(fields):
     """Nonce named in the packet's reply contract (item 3), or None."""
-    return None
+    return RB.packet_binding(fields)[1]
 
 
 def intake(root, pid, reply_bytes, expect, ledger=None, phase=None):
@@ -425,6 +458,8 @@ def intake(root, pid, reply_bytes, expect, ledger=None, phase=None):
     if os.path.exists(full) and sha256_file(full) != rsha:
         raise Stop(f"conflicting reply for {pid}: a reply with other bytes is already captured; the original is kept")
     key = tx_key(_run_id(root), pid, "intake", {"packet": row.get("sha256") or "", "reply": rsha})
+    if _tx_load(root, "intake", pid, key) is None:
+        reply_binding(root, pid, fields, reply_bytes)     # refused before any journal or write (never fabricated)
     conflict = _pending_conflict(root, "intake", pid, key)
     if conflict:
         raise Stop(f"conflicting reply for {pid}: another reply is already in intake ({conflict}); the original is kept")
@@ -503,8 +538,18 @@ def intake(root, pid, reply_bytes, expect, ledger=None, phase=None):
 
 
 def reply_binding(root, pid, fields, reply_bytes):
-    """Reply-shape check before anything is saved (item 3 adds the END_REPLY binding). Intake never fabricates markers."""
-    return {"bound": None}
+    """END_REPLY binding before anything is saved (item 3). Intake never fabricates or repairs a marker."""
+    sid, nonce = RB.packet_binding(fields)
+    if not (sid or nonce) and _index(root).get(RB.INDEX_FLAG[0]) != RB.INDEX_FLAG[1]:
+        return {"bound": None, "note": "legacy packet without a binding"}
+    try:
+        body = reply_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Stop("reply is not UTF-8 text; refused") from None
+    ok, det = RB.reply_tail(body, pid, sid, nonce) if (sid and nonce) else (False, "packet carries no complete binding")
+    if not ok:
+        raise Stop(f"unbound reply refused for {pid}: {det}")
+    return {"bound": True, "send_id": sid}
 
 
 def close(root, gate_id, expect, ledger=None, key_inputs=None):
