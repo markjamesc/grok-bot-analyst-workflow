@@ -226,6 +226,11 @@ def text_use_messages(uses):
             fix = f"compare it explicitly, e.g. {col.split('.')[1]} <> '' or {col.split('.')[1]} IS NOT NULL"
         elif "computed format" in why:
             fix = "write the format as a literal string, e.g. printf('%s', ...), so each argument's conversion is known"
+        elif "USING/NATURAL" in why:
+            # rc15 (review recheck v14, SQL A2): a USING/NATURAL key cannot hold a conversion; name the ON form
+            k = why.split("join key ", 1)[1].split(" ", 1)[0]
+            fix = (f"declare it numeric (numeric_columns) if it is a quantity; if it is a code, join with ON instead of "
+                   f"USING/NATURAL and compare text with text, e.g. ON a.{k} = CAST(b.{k} AS TEXT)")
         else:
             # rc14 (review recheck v13, SQL): the other side is a number; name the text forms of that side as well
             c = col.split('.')[1]

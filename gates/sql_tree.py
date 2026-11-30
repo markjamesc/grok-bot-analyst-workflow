@@ -38,6 +38,17 @@ NUMERIC_FUNCS = {"sum", "avg", "total", "abs", "round", "ceil", "ceiling", "floo
                  "stdev", "variance", "percentile", "percentile_cont", "percentile_disc", "ntile"}
 FORMAT_FUNCS = {"printf", "format"}
 NUMERIC_TYPES = ("INT", "REAL", "FLOA", "DOUB", "NUM", "DEC", "BOOL")
+# rc15 (review recheck v14, SQL): the origin of a computed number (a number literal, arithmetic, negation, a numeric
+# function or a CAST to a number). It flows with the value through CTEs, subqueries and compound branches, so a text
+# column ordered against such a column is still a numeric use. It is never a fixture column and has no affinity.
+NUMX = ("#", "computed number")
+
+
+def _unwrap(e):
+    """rc15: the expression inside redundant brackets ((x)) and COLLATE wrappers."""
+    while e.get("k") == "wrap" and e.get("why") in ("brackets", "collate"):
+        e = e["e"]
+    return e
 # rc13: functions whose result is a number (an operand that makes an ordering comparison numeric)
 NUMBER_RESULT_FUNCS = {"count", "length", "octet_length", "instr", "unicode", "random", "julianday", "unixepoch",
                        "changes", "total_changes", "last_insert_rowid", "row_number", "rank", "dense_rank",
@@ -645,7 +656,21 @@ class Analyzer:
 
     # helpers ------------------------------------------------------------------------------------------------------
     def undeclared(self, orig):
-        return any(o not in self.declared and o not in self.numeric for o in orig)
+        return any(o not in self.declared and o not in self.numeric and o != NUMX for o in orig)
+
+    def is_number(self, orig):
+        """rc15 (review recheck v14, SQL): a numeric-declared origin or a computed number (NUMX: a number literal,
+        arithmetic, a numeric function or CAST) that flowed here, also through a CTE, subquery or compound branch."""
+        return any(o in self.numeric or o == NUMX for o in orig)
+
+    def no_star(self, e, where):
+        """rc15 (review recheck v14, SQL A2): a subquery used in a comparison must list its columns; with * the type
+        check cannot judge what it returns, so it is refused (fail closed)."""
+        e = _unwrap(e)
+        if e["k"] == "subq" and any(c.get("k") == "core" and any(rc["k"] == "star" for rc in c["cols"])
+                                    for c in e["sel"].get("cores") or []):
+            self.unresolved(f"SELECT * inside a subquery used in {where}: list the columns it returns "
+                            f"(e.g. SELECT amount FROM ...)")
 
     def numeric_use(self, orig, why):
         for o in sorted(orig):
@@ -662,20 +687,31 @@ class Analyzer:
     def unresolved(self, what):
         self.problems.append(what)
 
-    def sel_exprs(self, sel):
-        """rc14 (review recheck v13, SQL sweep): the result expressions of a subquery's first SELECT (None for a star
-        or VALUES), so a subquery operand is judged by what it returns."""
-        cores = sel.get("cores") or []
-        if not cores or cores[0].get("k") != "core" or any(rc["k"] == "star" for rc in cores[0]["cols"]):
+    def sel_branches(self, sel):
+        """rc15 (review recheck v14, SQL A1): the result expressions of EVERY branch of a subquery: each SELECT of a
+        compound (UNION, INTERSECT, EXCEPT) and each VALUES row. None when a branch has * or the widths differ; the
+        operand is then judged by the origins of all branches (fail closed). rc14 judged the first SELECT only."""
+        out = []
+        for c in sel.get("cores") or []:
+            if c.get("k") == "values":
+                out += [list(r) for r in c["rows"]]
+            elif c.get("k") == "core":
+                if any(rc["k"] == "star" for rc in c["cols"]):
+                    return None
+                out.append([rc["e"] for rc in c["cols"]])
+            else:
+                return None
+        if not out or any(len(b) != len(out[0]) for b in out):
             return None
-        return [rc["e"] for rc in cores[0]["cols"]]
+        return out
 
     def sub_cols(self, sel, sc):
-        """rc14: one origin node per subquery column, carrying its result expression when known."""
+        """rc14: one origin node per subquery column; rc15: carrying that column's expression in every branch."""
         cols = self.select(sel, sc, sc.ctes)
-        ex = self.sel_exprs(sel)
-        ex = ex if ex and len(ex) == len(cols) else [None] * len(cols)
-        return [{"k": "origin", "orig": c.orig, "lits": c.lits, "src": s} for c, s in zip(cols, ex)]
+        br = self.sel_branches(sel)
+        ok = br is not None and len(br[0]) == len(cols)
+        return [{"k": "origin", "orig": c.orig, "lits": c.lits, "srcs": [b[i] for b in br] if ok else None}
+                for i, c in enumerate(cols)]
 
     def numeric_affinity(self, e, orig):
         """rc14 (review recheck v13, SQL sweep): True when SQLite gives the operand NUMERIC affinity, so an equality
@@ -685,11 +721,15 @@ class Analyzer:
         k = e["k"]
         if k == "wrap":
             return self.numeric_affinity(e["e"], orig)
-        if k == "origin":
-            return self.numeric_affinity(e["src"], orig) if e.get("src") is not None else any(o in self.numeric for o in orig)
+        if k == "origin":                        # rc15: any branch with affinity counts
+            if e.get("srcs"):
+                return any(self.numeric_affinity(x, orig) for x in e["srcs"])
+            return any(o in self.numeric for o in orig)
         if k == "subq":
-            ex = self.sel_exprs(e["sel"])
-            return bool(ex) and self.numeric_affinity(ex[0], orig)
+            br = self.sel_branches(e["sel"])
+            if br:
+                return any(self.numeric_affinity(b[0], orig) for b in br)
+            return any(o in self.numeric for o in orig)
         if k == "cast":
             return any(x in e["typ"] for x in NUMERIC_TYPES)
         if k == "col":
@@ -705,12 +745,14 @@ class Analyzer:
             return self.numeric_side(e["e"], orig)
         if k == "lit":
             return e["typ"] == "num"
-        if k == "origin" and e.get("src") is not None:   # rc14: a subquery column, judged by its result expression
-            return self.numeric_side(e["src"], orig)
+        # rc15 (review recheck v14, SQL A1): a subquery operand is a number when ANY branch returns one (rc14 judged
+        # only the first SELECT, so SELECT '' ... UNION ALL SELECT amount escaped)
+        if k == "origin" and e.get("srcs"):
+            return any(self.numeric_side(x, orig) for x in e["srcs"])
         if k == "subq":
-            ex = self.sel_exprs(e["sel"])
-            if ex:
-                return self.numeric_side(ex[0], orig)
+            br = self.sel_branches(e["sel"])
+            if br:
+                return any(self.numeric_side(b[0], orig) for b in br)
         # rc14 (review recheck v13, SQL): the operand's own result type comes first: CAST(amount AS TEXT), a || b and a
         # text function are text whatever their origins (code > CAST(amount AS TEXT) is text ordering)
         if k == "cast":
@@ -719,7 +761,7 @@ class Analyzer:
             return False
         if k == "func" and e["name"] in TEXT_RESULT_FUNCS:
             return False
-        if any(o in self.numeric for o in orig):
+        if self.is_number(orig):
             return True
         if k in ("arith", "neg"):
             return True
@@ -855,6 +897,12 @@ class Analyzer:
                         continue
                     b, i = left[0]
                     d = b.cols[i]
+                    # rc15 (review recheck v14, SQL A2): a USING/NATURAL key is an equality, typed like ON a.k = b.k
+                    ro = frozenset().union(*(c.orig for c in right))
+                    if any(o in self.numeric for o in ro):
+                        self.numeric_use(d.orig, f"USING/NATURAL join key {nm} with a number column")
+                    if any(o in self.numeric for o in d.orig):
+                        self.numeric_use(ro, f"USING/NATURAL join key {nm} with a number column")
                     b.cols = b.cols[:i] + [_Col(d.name, d.orig.union(*(c.orig for c in right)),
                                                 d.lits.union(*(c.lits for c in right)))] + b.cols[i + 1:]
                     for s in new:
@@ -952,10 +1000,11 @@ class Analyzer:
         """(origins, literal spans) flowing out of the expression; records numeric uses and probe literals."""
         k = e["k"]
         E = frozenset()
+        N = frozenset({NUMX})                    # rc15: a computed number keeps its kind through CTEs and subqueries
         if k == "lit":
             if e["typ"] == "str" and NUM_TEXT.match(e["text"]):
                 return E, frozenset({e["span"]})
-            return E, E
+            return (N, E) if e["typ"] == "num" else (E, E)
         if k == "col":
             return self.lookup(e, sc, prefer_alias)
         if k == "origin":                        # rc14: one column of a subquery opposite a row value
@@ -966,20 +1015,22 @@ class Analyzer:
             o, l = self.expr(e["e"], sc)
             self.numeric_use(o, f"unary '{e['op']}'")
             self.combine([(o, l)])
-            return E, E
+            return N, E
         if k == "arith":
             fl = [self.expr(e["l"], sc), self.expr(e["r"], sc)]
             for o, _l in fl:
                 self.numeric_use(o, f"'{e['op']}'")
             self.combine(fl)
-            return E, E
+            return N, E
         if k == "cmp":
             if e["l"]["k"] == "row" or e["r"]["k"] == "row":
                 # rc14 (review recheck v13, SQL): a scalar subquery opposite a row value supplies one value per column
                 def side(x):
+                    x = _unwrap(x)               # rc15 (review recheck v14, SQL A3): ((SELECT a, b ...)) is the same subquery
                     if x["k"] == "row":
                         return x["items"]
                     if x["k"] == "subq":
+                        self.no_star(x, "a row comparison")
                         return self.sub_cols(x["sel"], sc)
                     return [x]
                 ls, rs = side(e["l"]), side(e["r"])
@@ -988,6 +1039,8 @@ class Analyzer:
                 for a, b in zip(ls, rs):
                     self.expr({"k": "cmp", "op": e["op"], "l": a, "r": b}, sc)
                 return E, E
+            self.no_star(e["l"], "a comparison")
+            self.no_star(e["r"], "a comparison")
             fl = [self.expr(e["l"], sc), self.expr(e["r"], sc)]
             if e["op"] in ORDER_OPS:
                 ns = [self.numeric_side(e["l"], fl[0][0]), self.numeric_side(e["r"], fl[1][0])]
@@ -1004,6 +1057,8 @@ class Analyzer:
             return E, E
         if k == "between":
             parts = [e["e"], e["lo"], e["hi"]]
+            for x in parts:
+                self.no_star(x, "BETWEEN")
             fl = [self.expr(x, sc) for x in parts]
             if any(self.numeric_side(x, f[0]) for x, f in zip(parts, fl)):
                 for o, _l in fl:
@@ -1015,11 +1070,15 @@ class Analyzer:
             # position with each list row, the subquery's columns or the table's columns
             # rc14 (review recheck v13, SQL sweep): each pair keeps its expression, so an IN between a text column and a
             # NUMERIC-affinity operand (a number column or a subquery returning one) is a numeric read
+            self.no_star(e["e"], "IN")
+            if e["sel"] is not None:
+                self.no_star({"k": "subq", "sel": e["sel"]}, "IN")
             lnodes = e["e"]["items"] if e["e"]["k"] == "row" else [e["e"]]
             lefts = [(x, self.expr(x, sc)) for x in lnodes]
             rights = []
             if e["items"] is not None:
                 for it in e["items"]:
+                    self.no_star(it, "IN")
                     rights.append([(x, self.expr(x, sc)) for x in (it["items"] if it["k"] == "row" else [it])])
             elif e["sel"] is not None:
                 rights.append([(n, (n["orig"], n["lits"])) for n in self.sub_cols(e["sel"], sc)])
@@ -1028,7 +1087,7 @@ class Analyzer:
                 tmp = []
                 self.source(fake, sc, sc.ctes, tmp)
                 if tmp:
-                    rights.append([({"k": "origin", "orig": c.orig, "lits": c.lits, "src": None}, (c.orig, c.lits))
+                    rights.append([({"k": "origin", "orig": c.orig, "lits": c.lits, "srcs": None}, (c.orig, c.lits))
                                    for c in tmp[0].cols])
             for r in rights:
                 if len(r) != len(lefts):
@@ -1068,7 +1127,15 @@ class Analyzer:
             outs = []
             for c, t in e["whens"]:
                 if base is not None:
-                    self.combine([base, self.expr(c, sc)])
+                    # rc15 (review recheck v14, SQL A2 sibling): CASE x WHEN y compares x = y, typed like '='
+                    self.no_star(e["base"], "CASE")
+                    self.no_star(c, "CASE")
+                    cw = self.expr(c, sc)
+                    if self.numeric_affinity(c, cw[0]):
+                        self.numeric_use(base[0], "CASE ... WHEN with a number column")
+                    if self.numeric_affinity(e["base"], base[0]):
+                        self.numeric_use(cw[0], "CASE ... WHEN with a number column")
+                    self.combine([base, cw])
                 else:
                     self.truth(c, sc, "CASE WHEN")
                 outs.append(self.expr(t, sc))
@@ -1080,7 +1147,7 @@ class Analyzer:
             if any(x in e["typ"] for x in NUMERIC_TYPES):
                 self.numeric_use(o, f"CAST to {e['typ']}")
                 self.combine([(o, l)])
-                return E, E
+                return frozenset({NUMX}), E
             if "CHAR" in e["typ"] or "CLOB" in e["typ"] or "TEXT" in e["typ"]:
                 return o, E
             return o, l
@@ -1109,7 +1176,7 @@ class Analyzer:
             for o, _l in fl:
                 self.numeric_use(o, f"{name.upper()}()")
             self.combine(fl)
-            return E, E
+            return frozenset({NUMX}), E
         if name in FORMAT_FUNCS:
             fmt = e["args"][0] if e["args"] else None
             if not (fmt and fmt["k"] == "lit" and fmt["typ"] == "str"):
@@ -1137,6 +1204,8 @@ class Analyzer:
             self.numeric_use(fl[0][0], f"used as a truth value in {name.upper()}()")
             rest = fl[1:]
             return frozenset().union(*(o for o, _l in rest)), frozenset().union(*(l for _o, l in rest))
+        if name in NUMBER_RESULT_FUNCS:           # rc15: count(), length(), row_number() ... return a number
+            return frozenset({NUMX}), E
         return E, E
 
 
