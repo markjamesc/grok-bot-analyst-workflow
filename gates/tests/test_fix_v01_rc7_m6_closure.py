@@ -45,7 +45,10 @@ class Closure(unittest.TestCase):
         sha, files, prob = self.closure()
         self.assertIsNone(prob)
         self.assertIn("analysis/checks/helpers.py", files)
-        self.assertIn("helpers.py", files)
+        # rc8: a root module is hashed when declared; undeclared, it is named in a warning (never traced into the hash)
+        self.assertNotIn("helpers.py", files)
+        self.assertIn("loads helpers.py", " ".join(CC.closure_warnings(self.r, PROD, None, files)))
+        self.assertIn("helpers.py", self.closure(helpers=["helpers.py"])[1])
         F.wt(self.r, "analysis/checks/helpers.py", "def neg(d):\n    return [1]\n")
         self.assertNotEqual(self.closure()[0], sha)
 
@@ -54,7 +57,7 @@ class Closure(unittest.TestCase):
         F.wt(self.r, rp, "source('helpers.R')\nflags <- neg(orders)\n")
         F.wt(self.r, "helpers.R", "neg <- function(d) d\n")
         F.wt(self.r, "analysis/checks/helpers.R", "neg <- function(d) d[0, ]\n")
-        sha, files, prob = self.closure(rp)
+        sha, files, prob = self.closure(rp, ["helpers.R"])                              # rc8: the root file declared
         self.assertIsNone(prob)
         self.assertEqual(sorted(files), ["analysis/checks/flag.R", "analysis/checks/helpers.R", "helpers.R"])
 
@@ -69,20 +72,21 @@ class Closure(unittest.TestCase):
         F.wt(self.r, "analysis/checks/other.R", "x <- 2\n")
         self.assertNotEqual(self.closure(rp, ["analysis/checks/rules.R"])[0], sha)
 
-    def test_computed_source_without_helpers_still_fails_with_guidance(self):
+    # rc8 (review recheck v07, M6): parsing only warns; the hash always forms over the folder tree
+    def test_computed_source_without_helpers_warns(self):
         rp = "analysis/checks/flag.R"
         F.wt(self.r, rp, "source(file.path(here, 'rules.R'))\n")
         sha, files, prob = self.closure(rp)
-        self.assertIsNone(sha)
-        self.assertIn("producer.helpers", prob)
+        self.assertIsNone(prob)
+        self.assertIn("computed path", " ".join(CC.closure_warnings(self.r, rp, None, files)))
 
-    def test_missing_literal_dependency_fails_even_with_helpers(self):
+    def test_missing_literal_dependency_warns(self):
         rp = "analysis/checks/flag.R"
         F.wt(self.r, rp, "source('gone.R')\n")
         F.wt(self.r, "analysis/checks/rules.R", "x <- 1\n")
         sha, files, prob = self.closure(rp, ["analysis/checks/rules.R"])
-        self.assertIsNone(sha)
-        self.assertIn("not found", prob)
+        self.assertIsNone(prob)
+        self.assertIn("not found", " ".join(CC.closure_warnings(self.r, rp, ["analysis/checks/rules.R"], files)))
 
 
 if __name__ == "__main__":

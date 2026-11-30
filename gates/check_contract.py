@@ -33,6 +33,8 @@ rc2 review M6: what is checked is what is done, not what is declared.
     "table.column"; a query whose result changes when undeclared plain-number cells are read as numbers is refused.
   * rc6: producer_sha256 covers the producer and every local file it runs as code (R source(), Python local imports,
     producer.helpers), recursively; an unresolvable dependency fails the check (`python3 -m gates.check_contract closure`).
+    rc8: declared, not traced: the hash covers the producer, every code file under its folder tree, producer.helpers and
+    the contract's helper_roots; source()/import tracing only warns (a stray draft changes the hash, never blocks).
   * rc5: a code producer (R or Python script) is verified by its recorded result on synthetic fixtures (fixture_outputs:
     output equals the expected result, produced by the current producer hash; rows and no-rows runs; a stop's `when`
     agrees with its output). Data-file producers keep the column check.
@@ -238,7 +240,7 @@ def sql_result_problem(root, x, body, sql_path):
     return None
 
 
-def _producer_problem(root, x, tables):
+def _producer_problem(root, x, tables, helper_roots=None):
     prod = x.get("producer")
     p = prod.get("path") if isinstance(prod, dict) else None
     full = safe_rel(root, p) if text(p) else None
@@ -259,7 +261,7 @@ def _producer_problem(root, x, tables):
     if gone:
         return f"{p} never names {gone}", p
     if os.path.splitext(p)[1].lower() in CODE_EXT:
-        return code_result_problem(root, x, full, p), p
+        return code_result_problem(root, x, full, p, helper_roots), p
     return None, p
 
 
@@ -280,6 +282,8 @@ CODE_EXT = (".r", ".py", ".rmd")
 # name), and any `producer.helpers` list, recursively. A dependency that cannot be resolved (a non-literal source(), a
 # relative import with no file, exec / runpy / dynamic import of a computed name, a helper path that does not exist) makes
 # the check fail; it is never a silent pass. With no local dependency the hash is the producer file's own sha256.
+# rc8 (review recheck v07, M6): superseded. The parsers below (_r_deps, _py_deps) now feed closure_warnings only; the hash
+# is producer_closure over the producer's folder tree, producer.helpers and helper_roots, and parsing never refuses.
 _R_CALL = re.compile(r"(?<![A-Za-z0-9_.])(sys\.source|source|parse)\s*\(")
 _R_LIT = re.compile(r"""\s*(?:file\s*=\s*)?(['"])([^'"]+)\1""")
 
@@ -418,87 +422,112 @@ CODE_FILE_EXT = (".r", ".rmd", ".py", ".sql")
 
 
 def _folder_code_files(root, folder):
-    """rc7: every code file under a producer's folder (recursive), for producers with a computed dependency."""
+    """Every code file under a folder (recursive; dot folders and __pycache__ skipped), as project-relative paths."""
     out = []
     base = safe_rel(root, folder or ".")
     if not base or not os.path.isdir(base):
         return out
     for dp, dns, fns in os.walk(base):
-        dns[:] = sorted(d for d in dns if not d.startswith("."))
+        dns[:] = sorted(d for d in dns if not d.startswith(".") and d != "__pycache__")
         for fn in sorted(fns):
             if os.path.splitext(fn)[1].lower() in CODE_FILE_EXT:
                 out.append(os.path.relpath(os.path.join(dp, fn), root))
     return out
 
 
-def producer_closure(root, rel, helpers=None):
-    """(sha256, files, problem) for a code producer and every local file it runs as code (rc6, rc7).
-    rc7 (review recheck v06, M6): package __init__.py files are included; a relative path or module found both from the
-    producer's folder and from the project root is hashed in both places; a computed dependency (computed source() path,
-    dynamic import, exec, parse(text = computed)) is accepted only when the producer declares `helpers` (the files it
-    loads), and then every code file under the producer's folder is hashed as well. A literal dependency that does not
-    exist, or a declared helper that does not exist, always fails."""
-    files, probs, todo = [], [], [rel]
-    helpers = [h for h in (helpers or [])]
-    for h in helpers:
+def producer_closure(root, rel, helpers=None, helper_roots=None):
+    """(sha256, files, problem): the hash recorded as producer_sha256 for a code producer (rc8, review recheck v07, M6).
+
+    Declared, not traced: the hash covers the producer, EVERY code file (.r .rmd .py .sql) under the producer's folder tree,
+    every file listed in `producer.helpers`, and every code file under the project's declared `helper_roots` folders.
+    source()/import calls are never parsed for the hash (closure_warnings only warns). So an edit to any code file the
+    producer can load from its own folder (whatever import path reaches it) makes recorded outputs stale, and a stray or
+    unfinished script in that folder only changes the hash; it never blocks. Problems (fail closed): a producer in the
+    project root (its folder tree would be the whole project: put it in its own folder), a declared helper that is not a
+    file, a declared helper root that is not a folder. A file outside these locations that the producer loads and that is
+    not declared is a declaration duty (logged known limit)."""
+    probs = []
+    folder = os.path.dirname(rel)
+    if not folder:
+        probs.append(f"code producer {rel!r} is in the project root; put it in its own folder (its folder tree is hashed)")
+    files = [rel]
+    if folder:
+        files += _folder_code_files(root, folder)
+    for h in helpers or []:
         if not (isinstance(h, str) and safe_rel(root, h) and os.path.isfile(safe_rel(root, h))):
             probs.append(f"declared helper {h!r} not found")
         else:
-            todo.append(h)
-    computed = []
-    folder_added = False
+            files.append(os.path.normpath(h))
+    for d in helper_roots or []:
+        if not (isinstance(d, str) and d.strip("./") and safe_rel(root, d) and os.path.isdir(safe_rel(root, d))):
+            probs.append(f"declared helper root {d!r} is not a folder of the project")
+        else:
+            files += _folder_code_files(root, d)
+    files = sorted(dict.fromkeys(files))
+    if probs:
+        return None, files, "; ".join(dict.fromkeys(probs))
+    import hashlib
+    lines = "\n".join(f"{f}  {sha256_file(safe_rel(root, f))}" for f in files)
+    return hashlib.sha256(lines.encode("utf-8")).hexdigest(), files, None
+
+
+def closure_warnings(root, rel, helpers=None, hashed=()):
+    """rc8: warnings only, never a refusal. The literal source()/import calls of the producer and its declared helpers are
+    followed; a local file they name that is outside the hashed set, a named file that does not exist, or a load whose
+    path is computed at run time is reported so the role can declare it (producer.helpers or helper_roots)."""
+    hashed, out, seen, todo = set(hashed), [], set(), [rel] + [h for h in helpers or [] if isinstance(h, str)]
     while todo:
         f = todo.pop(0)
-        if f in files:
+        if f in seen:
             continue
-        files.append(f)
+        seen.add(f)
         full = safe_rel(root, f)
+        if not (full and os.path.isfile(full)):
+            continue
         with open(full, encoding="utf-8", errors="replace") as fh:
             text_ = fh.read()
         ext = os.path.splitext(f)[1].lower()
-        if ext in (".r", ".rmd"):
-            d, pr = _r_deps(root, f, text_)
-        elif ext == ".py":
-            d, pr = _py_deps(root, f, text_)
-        else:
-            d, pr = [], []
-        for kind, why in pr:
-            (computed if kind == COMPUTED else probs).append(why)
-        if computed and helpers and not folder_added:
-            folder_added = True
-            d = list(d) + _folder_code_files(root, os.path.dirname(rel))
-        todo += [x for x in d if x not in files]
-    if computed and not helpers:
-        probs += [w + " (list the files it loads in producer.helpers; the producer's folder is then hashed too)"
-                  for w in computed]
-    if probs:
-        return None, files, "; ".join(dict.fromkeys(probs))
-    if files == [rel]:
-        return sha256_file(safe_rel(root, rel)), files, None
-    import hashlib
-    lines = "\n".join(f"{f}  {sha256_file(safe_rel(root, f))}" for f in sorted(files))
-    return hashlib.sha256(lines.encode("utf-8")).hexdigest(), sorted(files), None
+        d, pr = (_r_deps(root, f, text_) if ext in (".r", ".rmd") else _py_deps(root, f, text_) if ext == ".py"
+                 else ([], []))
+        out += [why for _kind, why in pr]
+        for x in d:
+            if x not in hashed:
+                out.append(f"{f}: loads {x}, which is outside the hashed files (declare it in producer.helpers or under "
+                           f"helper_roots)")
+            todo.append(x)
+    return list(dict.fromkeys(out))
 
 
 def main(argv=None):
-    """python3 -m gates.check_contract closure <root> <producer> [helper ...]: the producer_sha256 to record."""
+    """python3 -m gates.check_contract closure <root> <producer> [helper ...] [--helper-root DIR ...]: the producer_sha256
+    to record, the hashed files, and any warnings (rc8)."""
     import sys
     a = list(sys.argv[1:] if argv is None else argv)
+    roots = []
+    while "--helper-root" in a:
+        i = a.index("--helper-root")
+        if i + 1 >= len(a):
+            a = []
+            break
+        roots.append(a[i + 1])
+        a = a[:i] + a[i + 2:]
     if len(a) < 3 or a[0] != "closure":
-        print("usage: python3 -m gates.check_contract closure <root> <producer> [helper ...]")
+        print("usage: python3 -m gates.check_contract closure <root> <producer> [helper ...] [--helper-root DIR ...]")
         return 2
-    sha, files, prob = producer_closure(a[1], a[2], a[3:])
+    sha, files, prob = producer_closure(a[1], a[2], a[3:], roots)
     if prob:
         print(f"UNRESOLVED: {prob}")
         return 1
     print(sha)
     for f in files:
         print(f"  {f}")
+    for w in closure_warnings(a[1], a[2], a[3:], files):
+        print(f"WARNING: {w}")
     return 0
 
 
 
-def code_result_problem(root, x, full, p):
+def code_result_problem(root, x, full, p, helper_roots=None):
     runs = x.get("fixture_outputs")
     if not (isinstance(runs, list) and runs):
         return (f"{p}: no fixture_outputs (a code producer is verified by its recorded result on synthetic fixtures: "
@@ -507,17 +536,17 @@ def code_result_problem(root, x, full, p):
     if agg and x.get("kind") == "stop":
         return f"{p}: a stop cannot be an aggregate producer"
     prod = x.get("producer") if isinstance(x.get("producer"), dict) else {}
-    cur, files, dprob = producer_closure(root, p, prod.get("helpers"))
+    cur, files, dprob = producer_closure(root, p, prod.get("helpers"), helper_roots)
     if dprob:
-        return f"{p}: a code dependency cannot be resolved ({dprob}); the recorded fixture outputs cannot be trusted"
+        return f"{p}: the producer's hashed files cannot be formed ({dprob}); the recorded fixture outputs cannot be trusted"
     cols = [c for c in x.get("columns") or [] if isinstance(c, str)]
     fired, empty_in, results = [], [], []
     for i, run in enumerate(runs):
         run = run if isinstance(run, dict) else {}
         lab = f"{p} fixture output {i + 1}"
         if run.get("producer_sha256") != cur:
-            return (f"{lab}: stale (producer_sha256 is not the current producer and its code dependencies {cur[:12]} over "
-                    f"{len(files)} file(s): {files[:6]}; rerun it on the fixture)")
+            return (f"{lab}: stale (producer_sha256 is not the current hash {cur[:12]} of the producer, its folder's code files, "
+                    f"declared helpers and helper roots: {len(files)} file(s): {files[:6]}; rerun it on the fixture)")
         out, prob = _fixture_table(root, run.get("output"))
         if prob or out is None:
             return f"{lab}: output {prob or 'not readable'}"
@@ -634,7 +663,12 @@ def contract_checks(g, d):
                 g.use(f[k]["path"])
     tables = SP.schema_from_feasibility(root)
     g.use(SP.FEASIBILITY)
-    incomplete, noprod, scope_bad, overbroad = [], [], [], []
+    incomplete, noprod, scope_bad, overbroad, warns = [], [], [], [], []
+    # rc8 (review recheck v07, M6): project helper roots, hashed into every code producer's producer_sha256
+    hroots = c.get("helper_roots", [])
+    if not (isinstance(hroots, list) and all(isinstance(d, str) for d in hroots)):
+        noprod.append("helper_roots must be a list of project folders")
+        hroots = []
     produced = set()
     for x in checks:
         x = x if isinstance(x, dict) else {}
@@ -643,9 +677,13 @@ def contract_checks(g, d):
         if miss or not all(_t(x.get(k)) for k in ("id", "rule", "consumer", "stage", "failing_example")) \
                 or not (isinstance(x.get("columns"), list) and all(_t(v) for v in x["columns"])) or x.get("kind") not in ("check", "stop"):
             incomplete.append(f"{cid}: {miss or 'malformed'}")
-        prob, p = _producer_problem(root, x, tables)
+        prob, p = _producer_problem(root, x, tables, hroots)
         if prob:
             noprod.append(f"{cid}: {prob}")
+        if p and os.path.splitext(p)[1].lower() in CODE_EXT and not prob:
+            pr_ = x.get("producer") if isinstance(x.get("producer"), dict) else {}
+            _s, hashed, _q = producer_closure(root, p, pr_.get("helpers"), hroots)
+            warns += [f"{cid}: {w}" for w in closure_warnings(root, p, pr_.get("helpers"), hashed)]
         if p:
             g.use(p)
             produced.add(p)
@@ -684,6 +722,9 @@ def contract_checks(g, d):
           "; ".join(filter(None, [f"producer problems: {noprod[:5]}" if noprod else "",
                                   f"source gates with no contract check: {uncovered}" if uncovered else ""]))
           or "every producer exists, produces its declared columns (SQL: and its expected result on synthetic fixtures), and every source gate is covered")
+    if warns:
+        # rc8: dependency tracing only warns (never refuses); the hash already covers the producer's folder tree
+        g.add("Check contract: code producer loads outside the hashed files (warning only)", True, "; ".join(warns[:8]))
     g.add("Check contract: every scope stated", bool(checks) and not scope_bad, f"{scope_bad[:5]}" if scope_bad else f"scopes in {SCOPES}")
     g.add("Check contract: no stop rule reaches a fixture expected to complete", bool(checks) and not overbroad,
           f"overbroad stop: {overbroad[:5]}" if overbroad else "stop reach computed on the fixture inputs")

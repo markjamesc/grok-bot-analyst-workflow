@@ -24,7 +24,7 @@ class CodeProducer(unittest.TestCase):
     def setUp(self):
         self.r = tempfile.mkdtemp(prefix="rc5m6-")
         F.wt(self.r, PROD, BODY)
-        self.sha = F.sha(os.path.join(self.r, PROD))
+        self.sha = CC.producer_closure(self.r, PROD)[0]       # rc8: the hash over the producer's folder tree
         self.t_rows = F.wt(self.r, "fixtures/neg_in.csv", "order_id,amount\no1,-5\no2,10\n")
         self.t_none = F.wt(self.r, "fixtures/pos_in.csv", "order_id,amount\no1,5\n")
         self.e_rows = F.wt(self.r, "fixtures/neg_exp.csv", "order_id,amount\no1,-5\n")

@@ -46,6 +46,12 @@ class _Base(unittest.TestCase):
         self.assertIsNone(prob)
         return sha
 
+    def warnings(self, helpers=None):
+        """rc8: dependency tracing only warns; the hash still forms."""
+        sha, files, prob = CC.producer_closure(self.r, self.PROD, helpers)
+        self.assertIsNone(prob)
+        return " ".join(CC.closure_warnings(self.r, self.PROD, helpers, files))
+
     def check(self, sha, helpers=None):
         prod = {"path": self.PROD}
         if helpers is not None:
@@ -76,23 +82,21 @@ class RSource(_Base):
         self.assertIsNotNone(p)
         self.assertIn("stale", p)
 
-    def test_missing_sourced_file_fails(self):                                           # rc5-fail
+    # rc8 (review recheck v07, M6): a missing or computed dependency is a WARNING, never a refusal (the hash covers the
+    # producer's folder tree, declared helpers and helper roots)
+    def test_missing_sourced_file_warns(self):
         os.remove(os.path.join(self.r, HELPER_R))
-        p = self.check(F.sha(os.path.join(self.r, self.PROD)))
-        self.assertIsNotNone(p)
-        self.assertIn("cannot be resolved", p)
+        self.assertIn("not found", self.warnings())
+        self.assertIsNone(self.check(self.closure()))
 
-    def test_computed_source_path_fails(self):                                           # rc5-fail
+    def test_computed_source_path_warns(self):
         F.wt(self.r, self.PROD, PBODY_R.replace("source('analysis/checks/helpers.R')", "source(file.path(d, 'helpers.R'))"))
-        p = self.check(F.sha(os.path.join(self.r, self.PROD)))
-        self.assertIsNotNone(p)
-        self.assertIn("computed path", p)
+        self.assertIn("computed path", self.warnings())
+        self.assertIsNone(self.check(self.closure()))
 
-    def test_parse_text_of_read_code_fails(self):                                        # rc5-fail
+    def test_parse_text_of_read_code_warns(self):
         F.wt(self.r, self.PROD, "eval(parse(text = readLines('analysis/checks/helpers.R')))\nflags <- neg(orders)  # order_id amount\n")
-        p = self.check(F.sha(os.path.join(self.r, self.PROD)))
-        self.assertIsNotNone(p)
-        self.assertIn("computed code", p)
+        self.assertIn("computed code", self.warnings())
 
     def test_source_relative_to_the_producer_folder_resolves(self):
         F.wt(self.r, self.PROD, PBODY_R.replace("analysis/checks/helpers.R", "helpers.R"))
@@ -102,9 +106,7 @@ class RSource(_Base):
 
     def test_commented_source_is_ignored(self):
         F.wt(self.r, self.PROD, "# source('gone.R')\nflags <- subset(orders, amount < 0)  # order_id amount\n")
-        sha, files, prob = CC.producer_closure(self.r, self.PROD)
-        self.assertIsNone(prob)
-        self.assertEqual(sha, F.sha(os.path.join(self.r, self.PROD)))
+        self.assertEqual(self.warnings(), "")                                            # rc8: no warning
 
 
 class PythonImport(_Base):
@@ -120,19 +122,17 @@ class PythonImport(_Base):
     def test_external_modules_are_not_dependencies(self):
         sha, files, prob = CC.producer_closure(self.r, self.PROD)
         self.assertIsNone(prob)
-        self.assertEqual(files, ["analysis/checks/flag_negative.py", "analysis/checks/helpers_py.py"])
+        self.assertIn("analysis/checks/helpers_py.py", files)                           # rc8: the whole folder tree
+        self.assertEqual(self.warnings(), "")                                            # csv, os: no warning
 
-    def test_unresolvable_relative_import_fails(self):                                   # rc5-fail
+    def test_unresolvable_relative_import_warns(self):                                   # rc8: warning only
         F.wt(self.r, self.PROD, "from .missing import neg\nrows = neg(orders)  # order_id amount\n")
-        p = self.check(F.sha(os.path.join(self.r, self.PROD)))
-        self.assertIsNotNone(p)
-        self.assertIn("relative import", p)
+        self.assertIn("relative import", self.warnings())
 
-    def test_dynamic_import_fails(self):                                                 # rc5-fail
+    def test_dynamic_import_warns(self):                                                 # rc8: warning only
         F.wt(self.r, self.PROD, "import importlib\nm = importlib.import_module(name)\nrows = m.neg(orders)  # order_id amount\n")
-        p = self.check(F.sha(os.path.join(self.r, self.PROD)))
-        self.assertIsNotNone(p)
-        self.assertIn("computed module name", p)
+        self.assertIn("computed module name", self.warnings())
+        self.assertIsNone(self.check(self.closure()))
 
 
 class DeclaredHelpers(_Base):
@@ -150,8 +150,12 @@ class DeclaredHelpers(_Base):
         self.assertIsNotNone(p)
         self.assertIn("declared helper", p)
 
-    def test_no_dependency_hash_is_the_file_sha(self):
-        self.assertEqual(self.closure(), F.sha(os.path.join(self.r, self.PROD)))
+    def test_hash_lists_every_hashed_file(self):
+        # rc8: the hash is always taken over the sorted "path  sha256" lines of the hashed files
+        import hashlib
+        sha, files, prob = CC.producer_closure(self.r, self.PROD)
+        lines = "\n".join(f"{f}  {F.sha(os.path.join(self.r, f))}" for f in files)
+        self.assertEqual(sha, hashlib.sha256(lines.encode("utf-8")).hexdigest())
 
     def test_closure_command(self):
         import contextlib
