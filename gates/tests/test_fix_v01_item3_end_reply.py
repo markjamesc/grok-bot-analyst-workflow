@@ -30,7 +30,7 @@ class EndReply(unittest.TestCase):
 
     def sent(self, pid):
         H.prepare(self.root, pid, packet_body(self.root, pid), self.exp(), ledger=self.ledger)
-        H.send_record(self.root, pid, "delivered", self.exp(), ledger=self.ledger)
+        H.send_record(self.root, pid, "delivered", self.exp(), ai="provider-a", ledger=self.ledger)
         F.wj(self.root, f"work/risk_reviewer/{pid}_review.json", {"role": "risk_reviewer", "findings": []})
         return self.binding(pid)
 

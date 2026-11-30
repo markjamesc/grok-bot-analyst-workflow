@@ -67,7 +67,7 @@ class Handoff(unittest.TestCase):
 
     def full_cycle(self, pid=PID):
         H.prepare(self.root, pid, packet_body(self.root, pid), self.exp(), ledger=self.ledger)
-        H.send_record(self.root, pid, "delivered msg-1", self.exp(), ledger=self.ledger)
+        H.send_record(self.root, pid, "delivered msg-1", self.exp(), ai="provider-a", ledger=self.ledger)
         self.write_output(pid)
         return H.intake(self.root, pid, reply_body(pid), self.exp(), ledger=self.ledger)
 
@@ -125,11 +125,11 @@ class Handoff(unittest.TestCase):
             fh.write(json.dumps({"event": "Parent ruling written"}) + "\n")
         before = F.rj(self.root, H.INDEX)
         with self.assertRaises(H.Stop) as cm:
-            H.send_record(self.root, PID, "delivered", req, ledger=self.ledger)
+            H.send_record(self.root, PID, "delivered", req, ai="provider-a", ledger=self.ledger)
         self.assertIn("stale request", str(cm.exception))
         self.assertEqual(F.rj(self.root, H.INDEX), before)
         # regenerated request names the new Parent line and proceeds
-        tx = H.send_record(self.root, PID, "delivered", self.exp(), ledger=self.ledger)
+        tx = H.send_record(self.root, PID, "delivered", self.exp(), ai="provider-a", ledger=self.ledger)
         self.assertEqual([p["event"] for p in tx["parent_lines"]], ["Parent ruling written"])
 
     def test_edited_earlier_ledger_line_stops(self):
@@ -147,13 +147,13 @@ class Handoff(unittest.TestCase):
         H.prepare(self.root, PID, packet_body(self.root, PID), self.exp(), ledger=self.ledger)
         F.wt(self.root, "docs/design_note.md", "Changed after presend.\n")
         with self.assertRaises(H.Stop) as cm:
-            H.send_record(self.root, PID, "delivered", self.exp(), ledger=self.ledger)
+            H.send_record(self.root, PID, "delivered", self.exp(), ai="provider-a", ledger=self.ledger)
         self.assertIn("G0 FAIL before send", str(cm.exception))
         self.assertEqual(self.row()["status"], "draft")
 
     def test_input_changed_after_send_keeps_packet_captured(self):
         H.prepare(self.root, PID, packet_body(self.root, PID), self.exp(), ledger=self.ledger)
-        H.send_record(self.root, PID, "delivered", self.exp(), ledger=self.ledger)
+        H.send_record(self.root, PID, "delivered", self.exp(), ai="provider-a", ledger=self.ledger)
         F.wt(self.root, "docs/design_note.md", "Changed after send.\n")
         self.write_output(PID)
         with self.assertRaises(H.Stop) as cm:
@@ -188,21 +188,21 @@ class Handoff(unittest.TestCase):
                         if op != "prepare":
                             H.prepare(self.root, PID, packet_body(self.root, PID), self.exp(), ledger=self.ledger)
                         if op == "intake":
-                            H.send_record(self.root, PID, "delivered msg-1", self.exp(), ledger=self.ledger)
+                            H.send_record(self.root, PID, "delivered msg-1", self.exp(), ai="provider-a", ledger=self.ledger)
                             self.write_output(PID)
                         H._CRASH_AT = step
                         with self.assertRaises(H.Crash):
                             if op == "prepare":
                                 H.prepare(self.root, PID, packet_body(self.root, PID), self.exp(), ledger=self.ledger)
                             elif op == "send-record":
-                                H.send_record(self.root, PID, "delivered msg-1", self.exp(), ledger=self.ledger)
+                                H.send_record(self.root, PID, "delivered msg-1", self.exp(), ai="provider-a", ledger=self.ledger)
                             else:
                                 H.intake(self.root, PID, reply_body(PID), self.exp(), ledger=self.ledger)
                         H._CRASH_AT = None
                         out = H.resume(self.root, ledger=self.ledger)
                         self.assertEqual([o[2] for o in out], ["completed"], out)
                         if op == "prepare":
-                            H.send_record(self.root, PID, "delivered msg-1", self.exp(), ledger=self.ledger)
+                            H.send_record(self.root, PID, "delivered msg-1", self.exp(), ai="provider-a", ledger=self.ledger)
                         if op in ("prepare", "send-record"):
                             self.write_output(PID)
                             H.intake(self.root, PID, reply_body(PID), self.exp(), ledger=self.ledger)
@@ -237,12 +237,25 @@ class Handoff(unittest.TestCase):
     def test_send_needs_ack(self):
         H.prepare(self.root, PID, packet_body(self.root, PID), self.exp(), ledger=self.ledger)
         with self.assertRaises(H.Stop):
-            H.send_record(self.root, PID, "", self.exp(), ledger=self.ledger)
+            H.send_record(self.root, PID, "", self.exp(), ai="provider-a", ledger=self.ledger)
 
     def test_close_refused_on_fail(self):
         with self.assertRaises(H.Stop) as cm:
             H.close(self.root, "G3", self.exp(), ledger=self.ledger)
         self.assertIn("close G3 refused", str(cm.exception))
+
+
+class SendNeedsProvider(unittest.TestCase):
+    def test_send_record_without_provider_label_refused(self):
+        root = base_project()
+        led = os.path.join(root, "control/run_ledger.jsonl")
+        try:
+            H.prepare(root, PID, packet_body(root, PID), H.ledger_prefix(led), ledger=led)
+            with self.assertRaises(H.Stop):
+                H.send_record(root, PID, "delivered", H.ledger_prefix(led), ledger=led)
+            self.assertEqual([p["status"] for p in F.rj(root, H.INDEX)["packets"]], ["draft"])
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
 
 
 if __name__ == "__main__":

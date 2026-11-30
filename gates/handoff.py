@@ -11,7 +11,7 @@ Commands (exit 0 done, 1 refused or stopped, 2 usage):
       (auto-named, so no request misses one), the idempotency key and its input hashes.
   python3 -m gates.handoff prepare <root> --packet-id ID --body FILE --expect-ledger LINES:SHA256 [--supersedes OLD --reason TEXT]
       renders and indexes the packet (draft; write-once file under packets/), and only then marks OLD superseded.
-  python3 -m gates.handoff send-record <root> --packet-id ID --ack TEXT --expect-ledger LINES:SHA256 [--ai NAME] [--ops-role ROLE]
+  python3 -m gates.handoff send-record <root> --packet-id ID --ack TEXT --expect-ledger LINES:SHA256 --ai PROVIDER_LABEL [--ops-role ROLE]
       after the Parent's delivery acknowledgement: G0 PASS required, seals the packet (sent + sha256), appends the send
       to artifacts/operations/<stage>.json.
   python3 -m gates.handoff intake <root> --packet-id ID --reply FILE --expect-ledger LINES:SHA256
@@ -472,9 +472,12 @@ def preflight(root, pid, data, fields):
     return {"result": PASS if not failing else FAIL, "checks": checks, "failing": failing}
 
 
-def send_record(root, pid, ack, expect, ai="grok", ops_role=None, ledger=None):
-    """Record a send after the Parent's delivery acknowledgement: G0 PASS, seal, operations entry."""
+def send_record(root, pid, ack, expect, ai=None, ops_role=None, ledger=None):
+    """Record a send after the Parent's delivery acknowledgement: G0 PASS, seal, operations entry. `ai` is the provider
+    label the operations ledger records for the send (required; the R send-identity check needs it)."""
     from gates.run import run_gate
+    if not text(ai):
+        raise Stop("send-record needs --ai (the provider label recorded for this send)")
     ledger = ledger_path(root, ledger)
     idx = _index(root)
     row = _row(idx, pid)
@@ -690,7 +693,7 @@ def resume(root, ledger=None):
             if tx["op"] == "prepare":
                 prepare(root, tx["packet"], base64.b64decode(a["body_b64"]), tx["expect_ledger"], a.get("supersedes"), a.get("reason"), ledger)
             elif tx["op"] == "send-record":
-                send_record(root, tx["packet"], a.get("ack", ""), tx["expect_ledger"], a.get("ai", "grok"), a.get("ops_role"), ledger)
+                send_record(root, tx["packet"], a.get("ack", ""), tx["expect_ledger"], a.get("ai"), a.get("ops_role"), ledger)
             elif tx["op"] == "intake":
                 intake(root, tx["packet"], base64.b64decode(a["reply_b64"]), tx["expect_ledger"], ledger, a.get("phase"))
             elif tx["op"] == "close":
@@ -734,7 +737,7 @@ def main(argv=None):
                 body = fh.read()
             res = prepare(root, opt("--packet-id"), body, exp, opt("--supersedes"), opt("--reason"), led)
         elif op == "send-record":
-            res = send_record(root, opt("--packet-id"), opt("--ack", ""), exp, opt("--ai", "grok"), opt("--ops-role"), led)
+            res = send_record(root, opt("--packet-id"), opt("--ack", ""), exp, opt("--ai"), opt("--ops-role"), led)
         elif op == "intake":
             with open(opt("--reply"), "rb") as fh:
                 rb = fh.read()
