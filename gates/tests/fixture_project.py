@@ -270,6 +270,15 @@ def add_stage3(root, sql_overrides=None):
            ["artifacts/stage3/source_gates/manifest.json"] + [g["sql"]["path"] for g in gates])
 
 
+def owner_2f_decision(root, decision="proceed", words="Proceed with the partly confirmed term and state the limit.",
+                      ts="2026-11-09T11:00:00-06:00", cid="D2F-01", quote=None):
+    """rc2 B1: an escalated Stage 2F owner decision captured in the owner's own words (gates.approval capture --stage 2F);
+    returns the owner_decision record that cites the capture. Synthetic words only."""
+    from gates import approval as AP
+    cap = AP.capture(root, "2F", cid, ts, words.encode("utf-8"))
+    return {"decision": decision, "approval_text": quote or words, "approval_timestamp": ts, "capture": cap}
+
+
 def add_check_contract(root, gates, extra=None):
     """Synthetic check contract (FIX_PLAN_v01 item 4): every rule names its producer, columns, consumer, stage, scope."""
     checks = [{"id": f"C_{g['id']}", "rule": f"{g['check']} check on the frozen snapshot", "producer": {"path": g["sql"]["path"]},

@@ -3,7 +3,7 @@
 both PASSing G3 and G5 through the bare `approval_ok()`).
 
 Commands (exit 0 ok, 1 refused, 2 usage):
-  python3 -m gates.approval capture <root> --stage 3|5 --id <ID> --timestamp <ISO, seconds, zone> --text-file <file>
+  python3 -m gates.approval capture <root> --stage 2F|3|5 --id <ID> --timestamp <ISO, seconds, zone> --text-file <file>
           [--label "REHEARSAL MOCK"]
       writes captures/stage<N>_owner/<ID>.txt (write-once, read-only): the owner's exact words.
   python3 -m gates.approval approve <root> --stage 3 --capture <ID> --quote <text>
@@ -31,6 +31,7 @@ from gates import stakeholder as SH
 from gates.common import FAIL, PASS, load_json_strict, ref_current, ref_of, sha256_file, text, write_json_atomic
 
 APPROVAL = {"3": "artifacts/stage3_owner_approval.json", "5": "artifacts/stage5_owner_approval.json"}
+CAPTURE_STAGES = ("2F", "3", "5")   # rc2 B1: an escalated Stage 2F owner decision is captured here too (gates.feasibility_ruling)
 PRIOR_STEP = {"3": "framing", "5": "execution"}   # the approval must be strictly later than this R step's completion
 RUN_STATE = "artifacts/procedure/run_state.json"
 CLAIMS = "artifacts/stage5_claims.json"
@@ -129,8 +130,8 @@ def owner_approval_checks(g, root, ap, stage, label):
 
 # ------------------------------------------------------------------------------------------------ tool (writes)
 def capture(root, stage, cid, timestamp, chat_bytes, label=None):
-    if stage not in APPROVAL:
-        raise SH.Refused("--stage 3 or 5")
+    if stage not in CAPTURE_STAGES:
+        raise SH.Refused("--stage 2F, 3 or 5")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", cid or ""):
         raise SH.Refused("capture id: letters, digits, _ . - only")
     if _ts(timestamp) is None:
@@ -200,8 +201,8 @@ def main(argv=None):
     try:
         _, o = SH._args(a[2:])
         stage = o.get("stage")
-        if stage not in APPROVAL:
-            raise SH.Refused("--stage 3 or 5")
+        if stage not in (CAPTURE_STAGES if a[0] == "capture" else APPROVAL):
+            raise SH.Refused("--stage 2F, 3 or 5 (capture); 3 or 5 (approve)")
         if a[0] == "capture":
             with open(o["text_file"], "rb") as fh:
                 res = capture(a[1], stage, o["id"], o["timestamp"], fh.read(), o.get("label"))

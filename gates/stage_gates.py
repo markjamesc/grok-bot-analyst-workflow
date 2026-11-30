@@ -163,7 +163,7 @@ def stage2_conversation_checks(g, f):
 # ------------------------------------------------------------------------------------------------ G2F feasibility
 F_TOP = {"stage", "questions", "owner_decision", "sources"}
 F_Q = {"question_id", "feasibility", "reason", "structure", "quality", "terms"}
-F_TERM = {"term", "confirmed", "reason"}
+F_TERM = {"term", "confirmed", "reason", "limit", "measured"}   # rc2 B1: limit / measured are checked against the ruling
 FEAS_RANK = {"yes": 2, "partly": 1, "no": 0}
 F_STRUCT = {"table", "column", "type", "nullable", "primary_key", "foreign_key", "grain", "description", "available"}
 F_QUAL = {"table", "column", "issue", "null_rate", "duplicate_rate", "coverage", "freshness", "note", "severity"}
@@ -230,28 +230,38 @@ def g2f(root):
         below = [t.get("term") for t in (terms if ok_t else []) if FEAS_RANK[t["confirmed"]] < qrank]
         weak_terms += [t.get("term") for t in (terms if ok_t else []) if t["confirmed"] in ("partly", "no")]
         od = fz.get("owner_decision")
-        ruled = approval_ok(od) and isinstance(od, dict) and od.get("decision") in ("proceed", "stop")
+        ruled = FR.owner_decision_checks(root, od)[0]    # rc2 B1: the owner's captured words, never bare approval text
         g.add(f"{lab} no term weaker than the question unless the owner ruled", not below or ruled,
               "question feasibility equals its weakest term, or an owner_decision records the ruling"
               + (f"; weaker terms: {below}" if below else ""))
     needs_owner = any(isinstance(q, dict) and q.get("feasibility") in ("partly", "no") for q in qs) or bool(weak_terms)
     # FIX_PLAN_v01 item 5/7: a conditional 2F ruling captured at the Stage 2 lock lets limits within the owner's stated
-    # conditions proceed without pause; anything outside them escalates to the owner (owner_decision, as before).
+    # conditions proceed without pause; anything outside them escalates to the owner. rc2 (review B1): the limit itself is
+    # checked against the stated conditions, an explicit owner stop is honoured in every branch, and the escalated decision
+    # must be the owner's captured words.
     present, valid, conds, rdet = FR.load(g)
     if present:
         g.add("Owner's conditional 2F ruling captured at the Stage 2 lock", valid, rdet)
+    od = fz.get("owner_decision")
+    if od is not None:
+        okd, detd = FR.owner_decision_checks(root, od)
+        g.add("Owner decision captured in the owner's words", okd, detd)
+        cap = od.get("capture") if isinstance(od, dict) else None
+        if isinstance(cap, dict) and text(cap.get("path")) and safe_rel(root, cap["path"]) is not None:
+            g.use(cap["path"])
+    if isinstance(od, dict) and od.get("decision") == "stop":
+        g.add("Owner decided to proceed", False, "owner chose stop (honoured whatever the conditional ruling says)")
     if needs_owner:
-        od = fz.get("owner_decision")
         esc = FR.outside(qs, conds) if valid else None
         if valid and not esc:
             g.add("Limits within the owner's stated 2F conditions proceed", True,
                   f"every partly/no limit is within the ruling ({rdet}); no pause")
         else:
-            g.add("Owner decision on partly/no", approval_ok(od) and isinstance(od, dict) and od.get("decision") in ("proceed", "stop"),
-                  "owner_decision {decision: proceed|stop, approval_text, approval_timestamp} required when any answer is partly or no"
+            okd = FR.owner_decision_checks(root, od)[0] if od is not None else False
+            g.add("Owner decision on partly/no", okd and isinstance(od, dict) and od.get("decision") in ("proceed", "stop"),
+                  "owner_decision {decision: proceed|stop, approval_text, approval_timestamp, capture} captured in the owner's "
+                  "words required when any answer is partly or no"
                   + (f"; outside the owner's stated conditions, escalate to the owner: {esc}" if esc else ""))
-            if isinstance(od, dict) and od.get("decision") == "stop":
-                g.add("Owner decided to proceed", False, "owner chose stop")
     review_checks(g, "artifacts/stage2f/reviews/risk_reviewer_feasibility.json", "risk_reviewer", [FEASIBILITY], "Risk Reviewer feasibility")
     return g.result()
 

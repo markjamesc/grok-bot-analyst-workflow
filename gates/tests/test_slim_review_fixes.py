@@ -246,6 +246,10 @@ class Stage12(unittest.TestCase):
         self.assertIn("Owner decision on partly/no", f)
         od = {"decision": "proceed", "approval_text": "Proceed with the partly confirmed term", "approval_timestamp": "2026-11-09T10:30:00Z"}
         rec = self._g2f_base(self.copy(), terms, od)
+        # rc2 (review B1), stricter: an uncaptured approval no longer passes; the owner's captured words do.
+        self.assertIn("Owner decision on partly/no", failed(rec))
+        r = self.copy()
+        rec = self._g2f_base(r, terms, F.owner_2f_decision(r, words="Proceed with the partly confirmed term."))
         self.assertEqual(rec["result"], "PASS", failed(rec))
 
     def test_g2f_all_yes_terms_pass_and_bad_term_shape_fails(self):

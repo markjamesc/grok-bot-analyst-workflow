@@ -219,6 +219,7 @@ CHAT2_RULING = [F.CHAT2[0],
                  "that limit. Anything else comes back to me."),
                 ("S2-M03", "owner", "2026-11-09T10:05:00-06:00", "Approved, lock the framing.")]
 QUOTE = "if active customer status can only be partly confirmed from the data, proceed and state that limit"
+LIMIT = "active customer status can only be partly confirmed from the data"   # rc2 B1: the limit is the owner's words
 
 
 class FeasibilityRuling(unittest.TestCase):
@@ -248,9 +249,15 @@ class FeasibilityRuling(unittest.TestCase):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     def project(self, confirmed="partly", feas="partly", term="active customer status", ruling=True, cid="S2-M02R",
-                quote=QUOTE, accept=("partly",), owner_decision=None):
-        r = self.c.copy()
-        extra = {"terms": [{"term": term, "confirmed": confirmed, "reason": "status flag only partly populated"},
+                quote=QUOTE, accept=("partly",), owner_decision=None, base=None, limit=LIMIT, rec_limit=LIMIT, bound=None,
+                measured=None):
+        r = base or self.c.copy()
+        t1 = {"term": term, "confirmed": confirmed, "reason": "status flag only partly populated"}
+        if rec_limit is not None and confirmed in ("partly", "no"):
+            t1["limit"] = rec_limit      # rc2 B1: the term records the limit it claims is within the owner's
+        if measured is not None:
+            t1["measured"] = measured
+        extra = {"terms": [t1,
                            {"term": "order amount", "confirmed": "yes"}]}
         F.add_feasibility(r, feas=feas, extra_q=extra)
         if owner_decision:
@@ -261,7 +268,8 @@ class FeasibilityRuling(unittest.TestCase):
         if ruling:
             F.wj(r, "artifacts/stage2_feasibility_ruling.json", {
                 "capture": cid, "quote": quote,
-                "conditions": [{"term": "active customer status", "accept": list(accept), "limit": "status partly confirmed; limit stated"}]})
+                "conditions": [dict({"term": "active customer status", "accept": list(accept), "limit": limit},
+                                    **({"bound": bound} if bound else {}))]})
         return r
 
     def test_within_conditions_proceeds_without_pause(self):
@@ -283,9 +291,16 @@ class FeasibilityRuling(unittest.TestCase):
         self.assertIn("Owner decision on partly/no", failed(rec))
 
     def test_escalated_limit_passes_once_the_owner_decides(self):
+        # rc2 (review B1), stricter: the old form (approval text plus a timestamp, nothing captured) now FAILs; only the
+        # owner's captured words pass the escalation.
         od = {"decision": "proceed", "approval_text": "Proceed with the missing status limit stated.",
               "approval_timestamp": "2026-11-09T10:30:00-06:00"}
         rec = run_gate("G2F", self.project(confirmed="no", feas="no", owner_decision=od), record=False)
+        self.assertIn("Owner decision on partly/no", failed(rec))
+        self.assertIn("Owner decision captured in the owner's words", failed(rec))
+        r = self.c.copy()
+        od = F.owner_2f_decision(r, words="Proceed with the missing status limit stated.", ts="2026-11-09T10:30:00-06:00")
+        rec = run_gate("G2F", self.project(confirmed="no", feas="no", owner_decision=od, base=r), record=False)
         self.assertEqual(rec["result"], "PASS", failed(rec))
 
     def test_question_weaker_than_its_terms_escalates(self):

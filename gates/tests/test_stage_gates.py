@@ -165,7 +165,12 @@ class StageGates(unittest.TestCase):
         F.add_feasibility(r, feas="partly")
         self.assertFailsOn("G2F", r, "Owner decision on partly/no")
         f = F.rj(r, "artifacts/stage2f_feasibility.json")
+        # rc2 (review B1), stricter: bare approval text plus a timestamp no longer counts; the owner's words must be captured.
         f["owner_decision"] = {"decision": "proceed", "approval_text": "Proceed with partial coverage", "approval_timestamp": "2026-11-09T10:00:00Z"}
+        F.wj(r, "artifacts/stage2f_feasibility.json", f)
+        F.review(r, "artifacts/stage2f/reviews/risk_reviewer_feasibility.json", "risk_reviewer", ["artifacts/stage2f_feasibility.json"])
+        self.assertFailsOn("G2F", r, "Owner decision on partly/no")
+        f["owner_decision"] = F.owner_2f_decision(r, words="Proceed with partial coverage.")
         F.wj(r, "artifacts/stage2f_feasibility.json", f)
         F.review(r, "artifacts/stage2f/reviews/risk_reviewer_feasibility.json", "risk_reviewer", ["artifacts/stage2f_feasibility.json"])
         self.assertEqual(run_gate("G2F", r)["result"], "PASS")
