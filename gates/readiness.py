@@ -140,10 +140,9 @@ def _stage4_raw(root):
     from gates import stage_gates as SG
     from gates.common import gate_record_current
     g = Gate("G4-readiness", root)
-    for gid in ("G4a", "G4b"):
-        ok, det, _ = gate_record_current(root, gid)
-        g.add(f"{gid} PASS and current", ok, det)
-    SG.g4c_core_checks(g)
+    ok, det, _ = gate_record_current(root, "G4a")
+    g.add("G4a PASS and current", ok, det)
+    SG.g4c_core_checks(g)          # carries "G4b PASS and current" (rc3: no longer added twice)
     for gid in ("G4c", "G4d"):
         ok, det, _ = gate_record_current(root, gid)
         g.add(f"{gid} PASS and current", ok, det)
