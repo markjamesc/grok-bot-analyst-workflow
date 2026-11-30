@@ -114,16 +114,30 @@ G3S and G3K are Stage 3 gates and must PASS before G3 locks the design. G3K is P
 
 | Finding | Module | What changed | Tests |
 |---|---|---|---|
-| SQL numeric spelling | `sql_preflight`, `check_contract` | "3.0" and "1.50" are numbers (trailing zeros are ordinary numeric spelling). Fixture input columns are typed per column like a database column: numeric only when every non-empty cell is a plain decimal number; one identifier such as "001" keeps the column as text. "001" is still not 1 and edge spaces are kept. | `test_fix_v01_rc5_sql_numeric_spelling.py` |
+| SQL numeric spelling | `sql_preflight`, `check_contract` | "3.0" and "1.50" are numbers (trailing zeros are ordinary numeric spelling). Fixture input columns are typed per column like a database column: numeric only when every non-empty cell is a plain decimal number; one identifier such as "001" keeps the column as text (rc6: typed by column name across all tables of the run, see rc6). "001" is still not 1 and edge spaces are kept. | `test_fix_v01_rc5_sql_numeric_spelling.py` |
 | B1 measure kind | `feasibility_ruling`, `stage_gates.g2f` | The bound's measure kind must match how the owner states the number: a share/rate measure needs a percentage (or his own share/rate word), a count measure a plain number. Measure words match their plural or singular. An invalid ruling no longer blocks G2F once the owner's escalated decision is captured in his words (or when no answer is partly/no); without that it still fails and escalates. | `test_fix_v01_rc5_b1_measure_kind.py` |
 | NEW-2 migration | `packet` | `pre_fix_history` is decided by the ledger proof, not by the run's bound flag, so the first `prepare` after a migration keeps genuine pre-fix packets valid. A runner-prepared packet carries binding fields and never qualifies. | `test_fix_v01_rc5_pre_fix_migration.py` |
-| M9 reservation | `handoff.preflight` | An output directory belongs to one live packet: `prepare` refuses a packet naming a directory that another live (not superseded) packet's EXPECTED OUTPUT names, and the same reservation check is re-run with the other packet checks when the send is recorded. The packet being superseded releases its directory. | `test_fix_v01_rc5_m9_output_reservation.py` |
-| M6 code producers | `check_contract` | An R or Python producer gives `fixture_outputs` [{tables, output, expected, producer_sha256}]: the output it wrote on the fixture must equal the expected result exactly, carry the declared columns and come from the current producer hash; rows and no-rows runs (or the aggregate pair); a stop's `when` agrees with its output. Data-file producers keep the column check. | `test_fix_v01_rc5_m6_code_producer.py` |
+| M9 reservation | `handoff.preflight` | An output directory belongs to one live packet: `prepare` refuses a packet naming a directory that another live (not superseded) packet's EXPECTED OUTPUT names, and the same reservation check is re-run with the other packet checks when the send is recorded. (rc5 let the packet being superseded release its directory; rc6 reverses that, see rc6.) | `test_fix_v01_rc5_m9_output_reservation.py` |
+| M6 code producers | `check_contract` | An R or Python producer gives `fixture_outputs` [{tables, output, expected, producer_sha256}]: the output it wrote on the fixture must equal the expected result exactly, carry the declared columns and come from the current producer hash (rc6: the hash covers its local code dependencies, see rc6); rows and no-rows runs (or the aggregate pair); a stop's `when` agrees with its output. Data-file producers keep the column check. | `test_fix_v01_rc5_m6_code_producer.py` |
 | Docs | `docs/roles/parent.md`, `docs/gates.md` | Supersession goes through the runner (`prepare --supersedes`); the G2F terms bullet names the within-conditions exception. | `test_fix_v01_rc5_docs.py` |
+
+## Review fixes (release candidate rc6)
+
+| Finding | Module | What changed | Test |
+|---|---|---|---|
+| SQL join typing | `sql_preflight`, `check_contract` | rc5 typed each fixture table's columns separately, so a key that was a number in one table and text in another (because of one "001" there) no longer joined. rc6 types a column by its NAME across every fixture table of the run: numeric only when every non-empty cell under that name, in every table, is a plain decimal number. A run may also declare `text_columns` [names] to keep them as exact text. "001" is still not 1 and edge spaces are kept. | `test_fix_v01_rc6_sql_join_typing.py` |
+| B1 share/count both ways | `feasibility_ruling`, `stage_gates.g2f` | How the owner states the number decides the kind, both ways. A share/rate: a percentage (`10%`), a ratio (`3 out of 100`, `of every`, `in every`, `per`), or a decimal under 1 with a share/rate word (share, rate, ratio, percent, percentage, proportion, fraction). Then a count measure is refused. A plain number with no share/rate word is a count, and a share/rate measure is refused. A share/rate word with a plain number of 1 or more is ambiguous: the ruling is invalid and every partly/no limit escalates to the owner. | `test_fix_v01_rc6_b1_share_count.py` |
+| M6 code dependencies | `check_contract` | `producer_sha256` covers the producer and every local file it runs as code: R `source()`, `sys.source()`, `parse(file = ...)`; Python imports that resolve to a project file; any `producer.helpers` list; recursively. Get the value with `python3 -m gates.check_contract closure <root> <producer> [helper ...]`. A dependency that cannot be resolved (a computed path, a missing file, a relative import with no file, `exec`, a dynamic import of a computed name, `parse(text = ...)` of computed code) fails the check. With no local dependency the value is the file's own sha256. | `test_fix_v01_rc6_m6_dependency_hash.py` |
+| M9 superseded reservation | `handoff.preflight`, `handoff child-stopped` | A superseded packet keeps its output directories reserved until it is closed: its reply captured, or `python3 -m gates.handoff child-stopped <root> --packet-id OLD --reason TEXT --expect-ledger LINES:SHA256` recorded that its child is stopped (a superseded draft was never sent and is closed). A replacement packet always uses a fresh directory, never the old one's. | `test_fix_v01_rc6_m9_superseded_reservation.py` |
+| Docs | `docs/gates.md`, `docs/handoff.md`, role docs | The known-limits intro says which limits need forged records and which are deliberate restrictions that escalate; the role docs name the rc6 rules. | `test_fix_v01_rc6_docs.py` |
 
 ## Known limits (rc5)
 
-These are logged, not fixed, under the review stopping rule (they need forged records or deliberate tampering).
+Superseded by the rc6 list below (the rc5 entries are kept there, with the intro corrected).
+
+## Known limits (rc6)
+
+These are logged, not fixed. The first two need forged records (adversarial only). The others are deliberate restrictions: they never pass a wrong result; the ruling is invalid and the limit escalates to the owner, whose captured decision then governs.
 - **Recorded code-producer outputs.** G3 does not run R or Python itself; it compares the output a code producer recorded on
   the fixture (bound to the producer's hash) with the expected result. A hand-written output would be a forged record.
   The producer's real behaviour is also tested where it runs: G4a (fixtures with worked answers) and G4b (independent
@@ -134,5 +148,11 @@ These are logged, not fixed, under the review stopping rule (they need forged re
   makes the ruling invalid, so every partly/no limit escalates to the owner, whose captured decision then governs.
 - **Bare measure names.** A bound measure with no distinctive word (for example just `count`) is invalid; name what is
   counted (`missing_customers`, `row_count`).
+
+- **Code dependencies the reader cannot see.** The dependency reader follows literal R `source()` / `sys.source()` /
+  `parse(file = ...)` calls and Python imports; data or code loaded in other ways (for example `load()` of an `.RData`
+  file, an R Markdown `child =` chunk) must be listed in `producer.helpers` to be covered by the hash.
+- **Join keys under different names.** Fixture typing is by column name. A key held under two different names, with "001"
+  under one name only, needs `text_columns` (or consistent spelling) to join.
 
 (The rc4 known limits on non-SQL producers and pre-fix migration are fixed in rc5; the rc4 list is in the rc4 report.)
