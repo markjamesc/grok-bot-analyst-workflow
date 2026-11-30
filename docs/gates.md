@@ -382,7 +382,7 @@ These are logged, not fixed. Each entry says its class and what happens:
 ## Review fixes (release candidate rc14)
 
 rc14 answers the v13 review and is the last build. Besides the v13 findings it adds a broad sweep: 97 ordinary SQLite
-query shapes (replace() excepted: the pinned guard refuses it) over typed fixtures must pass, 45 shapes that use a text column of number-like codes as a number must be
+query shapes over typed fixtures must pass, 45 shapes that use a text column of number-like codes as a number must be
 refused, and 20 Python and R read forms (relative and absolute paths, helpers that load helpers) are tried on a taken
 branch, an untaken branch and declared.
 
@@ -391,13 +391,15 @@ branch, an untaken branch and declared.
 | SQL text against text | `sql_tree`, `sql_preflight` | An operand's own result type comes first: `CAST(x AS TEXT)`, `a \|\| b` and a text function (`upper`, `substr`, `date`, `printf`, ...) are text whatever their origins, so `code > CAST(amount AS TEXT)` is text ordering and passes (N2). A subquery operand is judged by what its first result column returns. The repair for a numeric use names the text forms of the other side (a quoted literal, a text column, `CAST(n AS TEXT)`). | `test_fix_v01_rc14_findings.py`, `test_fix_v01_rc14_sql_corpus.py` |
 | SQL equality with a number column | `sql_tree` | Equality or `IN` between a declared text column and an operand SQLite gives NUMERIC affinity (a numeric-declared column, a `CAST` to a numeric type, a scalar subquery returning one) reads the text as a number (`'010' = 10`) and is refused. A literal number, arithmetic or a function has no affinity and compares as text, so `code = 10` stays a text comparison. | `test_fix_v01_rc14_findings.py`, `test_fix_v01_rc14_sql_corpus.py` |
 | SQL rows and joins | `sql_tree` | A row value compared with a scalar subquery is matched column by column with the subquery's columns (N3). A parenthesised join with an alias keeps the `USING`/`NATURAL` coalescing of its `*` (N4). | `test_fix_v01_rc14_findings.py`, `test_fix_v01_rc14_sql_corpus.py` |
-| SELECT-only lint | `sql_select_only` | A forbidden word gets a repair: if it is a column or table name, "write it in double quotes". `replace()` stays refused by the pinned guard (item 7, P6), now with the repair "do the text change in the R or Python build, or with substr() and instr()". | `test_fix_v01_rc14_findings.py` |
+| SELECT-only lint | `sql_select_only` | A forbidden word gets a repair: if it is a column or table name, "write it in double quotes". (rc15 allows `replace()`, see rc15.) | `test_fix_v01_rc14_findings.py` |
 | M6 helpers and joined literals | `check_contract` | Every code file named by a literal path, absolute or relative (`source('/project/x.R')`, `runpy.run_path(...)`, `exec(open(...).read())`), is scanned as a helper, so its own literal dependencies are found (N1). A path joined from literal parts only (`os.path.join('shared', 'limits.txt')`, `file.path(...)`) counts as a literal path. Writes are not reads: a project file the traced runs only opened for writing (a log) is not a literal-path refusal. | `test_fix_v01_rc14_findings.py`, `test_fix_v01_rc14_read_sweep.py` |
 | M6 every table declared | `check_contract` | Every data table (`.csv`, `.tsv`, `.parquet`, database file) the traced producer reads must be one of the run's tables, read through `GATE_TABLE_<name>`, so its columns are declared and typed; a table read directly (a lookup under `fixtures/` or `data/`, or anywhere in the project) is refused with that repair. | `test_fix_v01_rc14_findings.py` |
 | Cosmetic | `sql_preflight` | The superseded rc8-rc12 numeric probe and its helpers, constants and comments are removed (nothing on the rc13 path called them); three older unit tests of those helpers are removed with an rc14 note. | the changed test files |
 | Docs | `docs/gates.md`, role docs | The rc14 rules and known limits below; the Lead Designer reads every table through the run's tables. | `test_fix_v01_rc14_docs.py` |
 
 ## Known limits (rc14)
+
+Superseded by the rc15 list below.
 
 These are logged, not fixed. Each entry says its class and what happens:
 
@@ -413,6 +415,50 @@ These are logged, not fixed. Each entry says its class and what happens:
     to share the same misreading. Planned mitigation (future work, not built): a locked, trusted data dictionary,
     maintained by the workflow's Data Dictionary role, as the type source; the gate would then compare each declaration
     with the dictionary instead of trusting it;
+  - 4d, mutable external inputs off the fixture path (files outside the project root, a home-directory config, a network
+    or database connection, package behaviour): not bound; the gate's run binds only what the fixture runs read inside
+    the project;
+- residual gaps (stated plainly): inside the project, `.git`, bytecode caches and package libraries are ignored; the
+  query runs with SQLite's own semantics on the declared types, as on the real database; the expected-result comparison
+  judges the rows.
+
+## Review fixes (release candidate rc15)
+
+rc15 answers the v14 review. Its rule is fail closed: where a fix could either widen what a gate understands or refuse
+what it does not understand, it refuses. No check is loosened except to fix a named wrongful refusal (A3, A4), and each
+such fix has a test proving the wrong-result twin is still refused. The SQL corpus grows to 133 shapes that must pass and
+65 text-as-number shapes that must be refused (every place a subquery can stand on each side of a comparison, compound
+selects, `USING`/`NATURAL`, redundant brackets), plus 6 `SELECT *` comparison subqueries that must be refused.
+
+| Fix | Module | What changed | Tests |
+|---|---|---|---|
+| A1 every branch | `sql_tree` | A compound subquery (`UNION`, `UNION ALL`, `INTERSECT`, `EXCEPT`, `VALUES` rows) is judged on every branch: if any branch puts a number against a text column, the comparison is refused (rc14 judged the first branch only). A number computed in a CTE or subquery (arithmetic, a numeric `CAST`, a number function) counts as a number. | `test_fix_v01_rc15_findings.py`, `test_fix_v01_rc15_sql_corpus.py` |
+| A2 `SELECT *` and join keys | `sql_tree`, `sql_preflight` | `SELECT *` inside a subquery used in a comparison, `BETWEEN`, `IN` or `CASE` is refused with the repair "list the columns it returns" (an `EXISTS` subquery may still use `*`). `USING`/`NATURAL` join keys get the same type rule as `ON`: a text key joined with a number column is refused with the repair "join with ON instead of USING/NATURAL and compare text with text". `CASE x WHEN y` is typed like `x = y`. | `test_fix_v01_rc15_findings.py`, `test_fix_v01_rc15_sql_corpus.py` |
+| A3 brackets | `sql_tree` | Redundant brackets around a row value or a row-value subquery are removed before the column-by-column match (a wrongful refusal in rc14); the twin with a number column is still refused. | `test_fix_v01_rc15_findings.py` |
+| replace() | `sql_select_only` | `replace()` is allowed: a read-only scalar text function (owner decision). Every write is still refused, including writes named after it (`REPLACE INTO`, `INSERT OR REPLACE`, `ON CONFLICT ... REPLACE`); the SQLite authorizer still allows reads only. | `test_fix_v01_rc15_findings.py` |
+| A4 literal paths | `path_literals`, `check_contract` | Literal paths are read from the parsed code, not by text matching: Python through its syntax tree (`os.path.join`, `pathlib` parts, `/` and `joinpath`, `str()`/`abspath()` wrappers, `+`, constant f-strings, keyword arguments), R through a tokenizer and call parser (`file.path`, `here`, `fs::path`, `paste0`, `paste(..., sep=)`, `normalizePath`, raw strings, keyword arguments, comments). Trailing commas, line breaks and nested joins count the same. A file that cannot be parsed is refused ("fix its syntax"). | `test_fix_v01_rc15_findings.py`, `test_fix_v01_rc15_path_forms.py` |
+| A5 writes | `check_contract`, `producer_trace` | rc13 behaviour is restored: every file the traced runs open is bound and hashed, written or read (rc14's written-file exemption is removed). Only a literal path in a plain write call (`open(p, 'w')`, `write_text`, `writeLines(con = p)`, `write.csv`, ...) is not a literal read; the same path named in a read on any branch is refused. | `test_fix_v01_rc15_findings.py`, `test_fix_v01_rc15_path_forms.py` |
+| A6/A7 every table typed | `check_contract` | A table read directly in any format other than a run table (`.json`, `.jsonl`, `.csv.gz`, `.tsv`, `.parquet`, `.sqlite`, `.rds`, `.xlsx`, ..., and any non-run file under `fixtures/` or `data/`) is refused, declared in `producer.reads` or not, with a repair that works: convert it to a CSV under `fixtures/`, add it to the run's tables and declare its columns. No format is traced without being typed. A settings file (`.json`, `.yaml`, `.toml`, `.ini`, `.txt`, ...) outside `fixtures/` and `data/` must be declared in `producer.reads` (hashed) before it is read. | `test_fix_v01_rc15_findings.py`, `test_fix_v01_rc15_path_forms.py` |
+| Docs | `docs/gates.md`, role docs | The rc15 rules and known limits below; the SQL Analyst's `replace()`, `SELECT *` and `USING` notes; the Lead Designer's tables and settings files. | `test_fix_v01_rc15_docs.py` |
+
+## Known limits (rc15)
+
+These are logged, not fixed. Each entry says its class and what happens:
+
+- declared fail-closed refusals (each with a repair, not a wrong result): everything in the rc14 list; `SELECT *` in a
+  comparison subquery (list the columns); a `USING`/`NATURAL` text key joined with a number column (join with `ON` and
+  compare text with text); a table in any format other than a run table (convert it to a declared fixtures CSV); an
+  undeclared settings file (declare it in `producer.reads`); a code file that cannot be parsed (fix its syntax); a CTE
+  column cast to text and compared with a number list, which the gate refuses rather than reasons about;
+- structural limits (stated plainly; outside what a gate can decide from the project alone):
+  - 4b, a path computed at run time on a branch the fixtures never take: it is neither hashed nor checked. Mitigated by
+    the fixture-coverage requirement (rows and no-rows runs, every stop and negative); a literal path, a path joined from
+    literal parts and a literally named helper on such a branch are refused;
+  - 4c (A2), an honest but wrong explicit type (for example a quantity declared text, or a table declared as a settings
+    file): the gate takes the declaration as written. Mitigated by the independent R-A/R-B builds and the SQL Analyst's
+    independent query, which would all need to share the same misreading. Planned mitigation (future work, not built): a
+    locked, trusted data dictionary, maintained by the workflow's Data Dictionary role, as the type source; the gate
+    would then compare each declaration with the dictionary instead of trusting it;
   - 4d, mutable external inputs off the fixture path (files outside the project root, a home-directory config, a network
     or database connection, package behaviour): not bound; the gate's run binds only what the fixture runs read inside
     the project;
