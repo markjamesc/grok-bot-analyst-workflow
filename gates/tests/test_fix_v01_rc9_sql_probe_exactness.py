@@ -89,7 +89,9 @@ class StillFailClosed(unittest.TestCase):
         self.assertEqual(F.run_typed("SELECT a.id, b.name FROM a JOIN b ON a.id = b.id", t)[1], [["1", "x"]])
         self.assertEqual(F.run_typed("SELECT id FROM a WHERE id = '001'", t)[1], [["001"]])
         t2 = {"a": T(["id"], [["1"], ["001"]]), "b": T(["id"], [["1.0"], ["001"]])}
-        self.assertEqual(F.run_typed("SELECT a.id FROM a WHERE a.id = 1", t2, (), ["a.id", "b.id"])[1], [["1"]])
+        # rc16 (review recheck v15, SQL N1): a declared text id compared with the number 1 is refused (not provably text); '1' stays exact text
+        self.assertIn("a.id declared as text", F.run_typed("SELECT a.id FROM a WHERE a.id = 1", t2, (), ["a.id", "b.id"])[1])
+        self.assertEqual(F.run_typed("SELECT a.id FROM a WHERE a.id = '1'", t2, (), ["a.id", "b.id"])[1], [["1"]])
 
     def test_unknown_text_column_is_refused(self):                                       # rc8-fail
         self.assertIn("text_columns", F.run_typed("SELECT id FROM o", self.O, (), ["o.nope"])[1] or "")

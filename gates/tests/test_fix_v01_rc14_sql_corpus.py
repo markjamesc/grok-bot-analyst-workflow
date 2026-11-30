@@ -145,6 +145,12 @@ VALID = {
     "numeric in subquery numeric": "SELECT id FROM orders WHERE amount IN (SELECT price FROM items)",
 }
 
+# rc16 (review recheck v15, SQL N1), owner ruling: a declared text column compared with anything not provably text is refused, so the
+# two number-literal shapes below (SQLite compares them as text, but a number literal is not provably text) move out of
+# VALID; test_fix_v01_rc16_sql_corpus.py asserts they are refused naming the quoted-literal repair.
+RC16_NOW_REFUSED = {k: VALID.pop(k) for k in ("text equals numeric literal (compared as text)",
+                                              "text in numeric literals (compared as text)")}
+
 WRONG = {
     "compare with number": "SELECT id FROM orders WHERE code > 5",
     "equal number in join on": "SELECT o.id FROM orders o JOIN customers c ON c.cust = o.cust AND o.code > c.limit_amt",

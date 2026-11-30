@@ -67,7 +67,8 @@ class SqlFindings(unittest.TestCase):
             self.assertIn("o.code declared as text but used as a number", r[1])
 
     def test_text_equality_with_literals_and_text_still_passes(self):
-        for q in ("SELECT id FROM o WHERE code = 10", "SELECT id FROM o WHERE code IN ('5', '010')",
+        # rc16 (review recheck v15, SQL N1): "code = 10" is refused now (a number literal is not provably text): code = '10' is the form
+        for q in ("SELECT id FROM o WHERE code = '10'", "SELECT id FROM o WHERE code IN ('5', '010')",
                   "SELECT id FROM o WHERE code = CAST(amount AS TEXT)"):
             self.assertIsNotNone(SP.run_on_fixture(q, O, NUM, TXT)[0], q)
 

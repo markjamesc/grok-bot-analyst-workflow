@@ -130,12 +130,13 @@ class LiteralPathsTheTraceNeverSaw(_Base):
         F.wt(self.r, "fixtures/limits.csv", "t\n0\n")
         F.wt(self.r, PY, self.BRANCH.replace("json.load(open('shared/limits.json'))['t']",
                                              "float(open('fixtures/limits.csv').read().split()[1])") + PY_IO)
-        self.assertIn("never read", self.check(PY) or "")
-        self.stale_after_edit(PY, "fixtures/limits.csv", "t\n1\n", reads=["fixtures/limits.csv"])
+        # rc16 (review recheck v15, M6 N5): a file of rows that is not a run table is refused even when declared
+        self.assertIn("a file of rows that is not one of the run's typed tables", self.check(PY) or "")
+        self.assertIn("a file of rows", self.check(PY, reads=["fixtures/limits.csv"]) or "")
 
     def test_r_untaken_branch_literal_is_refused(self):                                 # rc11-fail
         F.wt(self.r, RP, "T <- 0\nif (nzchar(Sys.getenv('NEVER_ON_FIXTURES'))) T <- read.csv('shared/limits.csv')$t\n" + R_IO)
-        self.assertIn("never read", self.check(RP) or "")
+        self.assertIn("a file of rows", self.check(RP) or "")                         # rc16 (N5): rows, not settings
 
     def test_literal_that_is_read_and_unrelated_drafts_do_not_refuse(self):
         F.wt(self.r, "analysis/checks/draft.py", "open('shared/limits.json')\n")

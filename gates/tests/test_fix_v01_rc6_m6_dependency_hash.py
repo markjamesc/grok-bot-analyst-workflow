@@ -115,7 +115,10 @@ class RSource(_Base):
         self.assertIsNone(CC.producer_closure(self.r, self.PROD)[2])
         self.assertIn("advisory", self.warnings())
         self.assertIn(HELPER_R, F.traced(self.r, self.PROD, {"orders": self.t_rows})["reads"])
-        self.assertIsNone(self.check(self.recorded()))
+        # rc16 (review recheck v15, M6 N4): a path built from a variable is refused, with the literal-path repair
+        p = self.check(self.recorded()) or ""
+        self.assertIn("builds a file path the gate cannot resolve (file.path(d, 'helpers.R'))", p)
+        self.assertIn("string literals only", p)
 
     def test_parse_text_of_read_code_is_traced(self):
         F.wt(self.r, self.PROD, "eval(parse(text = readLines('analysis/checks/helpers.R')))\n" + R_IN +
