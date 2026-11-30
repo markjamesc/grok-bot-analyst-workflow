@@ -304,13 +304,19 @@ def _strip_r_comments(text):
 
 
 def _resolve_local(root, base_dir, rel):
-    for cand in (rel, os.path.normpath(os.path.join(base_dir, rel))):
-        if cand.startswith("..") or os.path.isabs(cand):
+    """rc7: every project file the relative path can name (from the producer's folder and from the project root); both
+    are hashed when both exist, so the file the script really runs is always covered."""
+    out = []
+    for cand in (os.path.normpath(os.path.join(base_dir, rel)), os.path.normpath(rel)):
+        if cand.startswith("..") or os.path.isabs(cand) or cand in out:
             continue
         full = safe_rel(root, cand)
         if full and os.path.isfile(full):
-            return cand
-    return None
+            out.append(cand)
+    return out
+
+
+COMPUTED = "computed"      # problem marker: a dependency whose path is computed at run time (rc7: see producer_closure)
 
 
 def _r_deps(root, rel, text):
@@ -321,21 +327,23 @@ def _r_deps(root, rel, text):
         rest = body[m.end():]
         if fn == "parse" and not re.match(r"\s*file\s*=", rest):
             if re.match(r"\s*text\s*=\s*(?!['\"])", rest):
-                probs.append(f"{rel}: parse(text = ...) of computed code")   # e.g. eval(parse(text = readLines(f)))
+                probs.append((COMPUTED, f"{rel}: parse(text = ...) of computed code"))   # e.g. eval(parse(text = readLines(f)))
             continue                              # parse(text = "literal") is not a file
         lit = _R_LIT.match(rest)
         if not lit:
-            probs.append(f"{rel}: {fn}() with a computed path")
+            probs.append((COMPUTED, f"{rel}: {fn}() with a computed path"))
             continue
-        hit = _resolve_local(root, os.path.dirname(rel), lit.group(2))
-        if hit is None:
-            probs.append(f"{rel}: {fn}({lit.group(2)!r}) not found in the project")
-        else:
-            deps.append(hit)
+        hits = _resolve_local(root, os.path.dirname(rel), lit.group(2))
+        if not hits:
+            probs.append(("missing", f"{rel}: {fn}({lit.group(2)!r}) not found in the project"))
+        deps += hits
     return deps, probs
 
 
-def _py_module_file(root, base_dir, dotted, level):
+def _py_module_files(root, base_dir, dotted, level):
+    """rc7: every project file Python runs for this import: the module (pkg/mod.py or pkg/mod/__init__.py) AND each
+    package __init__.py on the way (pkg/__init__.py). Absolute imports are looked up from the producer's folder (the
+    script's own folder comes first on sys.path) and from the project root; files found under both are all hashed."""
     parts = [q for q in dotted.split(".") if q] if dotted else []
     if level:
         d = base_dir
@@ -343,17 +351,33 @@ def _py_module_file(root, base_dir, dotted, level):
             d = os.path.dirname(d)
         bases = [d]
     else:
-        bases = ["", base_dir]
-    for b in bases:
+        bases = [base_dir, ""]
+    out = []
+
+    def have(c):
+        c = os.path.normpath(c)
+        if c.startswith("..") or os.path.isabs(c):
+            return None
+        full = safe_rel(root, c)
+        return c if full and os.path.isfile(full) else None
+    for b in dict.fromkeys(bases):
+        found = []
+        if level:
+            init = have(os.path.join(b, "__init__.py"))
+            if init:
+                found.append(init)
+        for i in range(1, len(parts)):
+            init = have(os.path.join(b, *parts[:i], "__init__.py"))
+            if init:
+                found.append(init)
         stem = os.path.join(b, *parts) if parts else b
-        for cand in (stem + ".py", os.path.join(stem, "__init__.py")):
-            cand = os.path.normpath(cand)
-            if cand.startswith("..") or cand in (".py",):
-                continue
-            full = safe_rel(root, cand)
-            if full and os.path.isfile(full):
-                return cand
-    return None
+        mod = have(stem + ".py") if parts else None
+        mod = mod or have(os.path.join(stem, "__init__.py"))
+        if mod:
+            out += found + [mod]
+        elif level and found:
+            out += found
+    return list(dict.fromkeys(out))
 
 
 def _py_deps(root, rel, text):
@@ -362,48 +386,66 @@ def _py_deps(root, rel, text):
     try:
         tree = ast.parse(text)
     except SyntaxError as e:
-        return [], [f"{rel}: not valid Python ({e.msg})"]
+        return [], [("missing", f"{rel}: not valid Python ({e.msg})")]
     base = os.path.dirname(rel)
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for a in node.names:
-                hit = _py_module_file(root, base, a.name, 0)
-                if hit:
-                    deps.append(hit)
+                deps += _py_module_files(root, base, a.name, 0)
         elif isinstance(node, ast.ImportFrom):
-            hit = _py_module_file(root, base, node.module or "", node.level)
-            if node.level and hit is None:
-                probs.append(f"{rel}: relative import {'.' * node.level}{node.module or ''} not found")
-            if hit:
-                deps.append(hit)
+            hits = _py_module_files(root, base, node.module or "", node.level)
+            if node.level and not hits:
+                probs.append(("missing", f"{rel}: relative import {'.' * node.level}{node.module or ''} not found"))
+            deps += hits
             for a in node.names:                  # from pkg import module
-                sub = _py_module_file(root, base, ((node.module or "") + "." + a.name).strip("."), node.level)
-                if sub:
-                    deps.append(sub)
+                deps += _py_module_files(root, base, ((node.module or "") + "." + a.name).strip("."), node.level)
         elif isinstance(node, ast.Call):
             f = node.func
             name = f.id if isinstance(f, ast.Name) else (f"{getattr(f.value, 'id', '')}.{f.attr}" if isinstance(f, ast.Attribute) else "")
             if name in ("exec", "runpy.run_path", "runpy.run_module", "execfile"):
-                probs.append(f"{rel}: {name}() runs code that cannot be resolved")
+                probs.append((COMPUTED, f"{rel}: {name}() runs code that cannot be resolved"))
             elif name in ("__import__", "importlib.import_module"):
                 arg = node.args[0] if node.args else None
                 if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    hit = _py_module_file(root, base, arg.value, 0)
-                    if hit:
-                        deps.append(hit)
+                    deps += _py_module_files(root, base, arg.value, 0)
                 else:
-                    probs.append(f"{rel}: {name}() of a computed module name")
+                    probs.append((COMPUTED, f"{rel}: {name}() of a computed module name"))
     return deps, probs
 
 
+CODE_FILE_EXT = (".r", ".rmd", ".py", ".sql")
+
+
+def _folder_code_files(root, folder):
+    """rc7: every code file under a producer's folder (recursive), for producers with a computed dependency."""
+    out = []
+    base = safe_rel(root, folder or ".")
+    if not base or not os.path.isdir(base):
+        return out
+    for dp, dns, fns in os.walk(base):
+        dns[:] = sorted(d for d in dns if not d.startswith("."))
+        for fn in sorted(fns):
+            if os.path.splitext(fn)[1].lower() in CODE_FILE_EXT:
+                out.append(os.path.relpath(os.path.join(dp, fn), root))
+    return out
+
+
 def producer_closure(root, rel, helpers=None):
-    """(sha256, files, problem) for a code producer and every local file it runs as code (rc6)."""
+    """(sha256, files, problem) for a code producer and every local file it runs as code (rc6, rc7).
+    rc7 (review recheck v06, M6): package __init__.py files are included; a relative path or module found both from the
+    producer's folder and from the project root is hashed in both places; a computed dependency (computed source() path,
+    dynamic import, exec, parse(text = computed)) is accepted only when the producer declares `helpers` (the files it
+    loads), and then every code file under the producer's folder is hashed as well. A literal dependency that does not
+    exist, or a declared helper that does not exist, always fails."""
     files, probs, todo = [], [], [rel]
-    for h in helpers or []:
+    helpers = [h for h in (helpers or [])]
+    for h in helpers:
         if not (isinstance(h, str) and safe_rel(root, h) and os.path.isfile(safe_rel(root, h))):
             probs.append(f"declared helper {h!r} not found")
         else:
             todo.append(h)
+    computed = []
+    folder_added = False
     while todo:
         f = todo.pop(0)
         if f in files:
@@ -419,8 +461,15 @@ def producer_closure(root, rel, helpers=None):
             d, pr = _py_deps(root, f, text_)
         else:
             d, pr = [], []
-        probs += pr
+        for kind, why in pr:
+            (computed if kind == COMPUTED else probs).append(why)
+        if computed and helpers and not folder_added:
+            folder_added = True
+            d = list(d) + _folder_code_files(root, os.path.dirname(rel))
         todo += [x for x in d if x not in files]
+    if computed and not helpers:
+        probs += [w + " (list the files it loads in producer.helpers; the producer's folder is then hashed too)"
+                  for w in computed]
     if probs:
         return None, files, "; ".join(dict.fromkeys(probs))
     if files == [rel]:
