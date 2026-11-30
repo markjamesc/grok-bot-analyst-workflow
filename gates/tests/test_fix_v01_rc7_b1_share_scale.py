@@ -27,7 +27,7 @@ class OutOfHundred(_Bounds):
         self.assertNotEqual(rec["result"], "PASS")
         self.assertIn(ESC, failed(rec))
 
-    def test_twenty_of_hundred_escalates(self):                                          # rc6-fail
+    def test_twenty_of_hundred_escalates(self):
         rec = self.g2f(bound=self.B, measured={"missing_customer_share": {"count": 20, "of": 100}})
         self.assertNotIn(RULING_CHECK, failed(rec))
         self.assertIn(ESC, failed(rec))
@@ -54,7 +54,7 @@ class Percent(_Bounds):
         rec = self.g2f(bound=self.B, measured={"share_missing": {"count": 12, "of": 100}})
         self.assertIn(ESC, failed(rec))
 
-    def test_malformed_share_measurement_escalates(self):                                # rc6-fail
+    def test_malformed_share_measurement_escalates(self):
         rec = self.g2f(bound=self.B, measured={"share_missing": {"count": 5, "of": 0}})
         self.assertIn(ESC, failed(rec))
 
