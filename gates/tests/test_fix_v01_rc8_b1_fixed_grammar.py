@@ -95,7 +95,7 @@ class SecondNumber(_Bounds):
 
 
 class Grammar(unittest.TestCase):
-    def test_inside_the_grammar(self):
+    def test_inside_the_grammar(self):                                                   # rc7-fail
         p = FR.parse_owner_bound("no more than 10% of customers")
         self.assertEqual((p["form"], p["value"], p["keys"]), ("percent", 10.0, {"max"}))
         self.assertAlmostEqual(p["fraction"], 0.10)

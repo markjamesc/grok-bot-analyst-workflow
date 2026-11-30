@@ -81,7 +81,7 @@ class DeclaredTypes(unittest.TestCase):
         self.assertEqual(SP._numeric_literals("SELECT 'a''5' AS x, '5' AS y, \"7\" FROM t -- '9'\nWHERE c = '001'"),
                          "SELECT 'a''5' AS x, 5 AS y, \"7\" FROM t -- '9'\nWHERE c = '001'")
 
-    def test_text_reads_are_not_refused_and_stay_exact(self):
+    def test_text_reads_are_not_refused_and_stay_exact(self):                           # rc7-fail (code = '5' typed numeric)
         tabs = {"a": (["id"], [{"id": "001"}, {"id": "1"}]), "b": (["id", "name"], [{"id": "1", "name": "x"}]),
                 "c": (["code", "amount"], [{"code": "5", "amount": "3"}, {"code": "7", "amount": "4"}])}
         self.assertEqual(SP.run_on_fixture("SELECT a.id, b.name FROM a JOIN b ON a.id = b.id", tabs)[1], [["1", "x"]])
