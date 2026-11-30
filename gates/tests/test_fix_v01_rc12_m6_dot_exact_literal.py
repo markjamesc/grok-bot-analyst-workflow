@@ -9,6 +9,9 @@ text_output_columns, compared exactly as text with the expected result; a projec
 producer, its helpers or the code it loaded that no traced run opened is refused unless declared in producer.reads
 (hashed, data tables included) or producer.helpers. Synthetic files in temporary folders only. Tests marked rc11-fail
 fail on rc11 (43ec493) and pass on rc12; unmarked tests are controls."""
+# rc13 (review recheck v12): explicit types, no inference. Gate calls go through fixture_project.run_typed / typed, which
+# write out in the test's contract the declarations this test left implicit (undeclared input columns were text and
+# undeclared output columns were compared by value on rc4-rc12); the gate itself now refuses any missing declaration.
 from __future__ import annotations
 
 import shutil
@@ -74,7 +77,7 @@ class ExactOutputs(unittest.TestCase):
              "kind": "check", "fixture_outputs": runs}
         if tout is not None:
             x["text_output_columns"] = tout
-        return CC._producer_problem(self.r, x, None, None)[0]
+        return CC._producer_problem(self.r, F.typed(self.r, x), None, None)[0]
 
     def test_control_exact_outputs_pass(self):
         self.assertIsNone(self.check("label\n1.50\n", "label\n1.50\n", ["label"]))
@@ -100,9 +103,9 @@ class ExactOutputs(unittest.TestCase):
             {"tables": {"c": t1}, "expected": w("ce1.csv", "code\n1.5\n"), "text_columns": ["c.code"]},
             {"tables": {"c": t2}, "expected": w("ce2.csv", "code\n"), "text_columns": ["c.code"]}]}
         q = "SELECT code FROM c WHERE LENGTH(code) = 4"
-        self.assertIn("differs from the expected result", CC.sql_result_problem(self.r, x, q, "sql/c.sql") or "")
+        self.assertIn("differs from the expected result", CC.sql_result_problem(self.r, F.typed(self.r, x), q, "sql/c.sql") or "")
         x["fixture_runs"][0]["expected"] = w("ce1b.csv", "code\n1.50\n")
-        self.assertIsNone(CC.sql_result_problem(self.r, x, q, "sql/c.sql"))
+        self.assertIsNone(CC.sql_result_problem(self.r, F.typed(self.r, x), q, "sql/c.sql"))
 
 
 class LiteralPathsTheTraceNeverSaw(_Base):

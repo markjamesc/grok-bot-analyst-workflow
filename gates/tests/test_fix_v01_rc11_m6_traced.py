@@ -11,6 +11,9 @@ data/, producer.helpers and producer.reads, ignores write-only opens and system,
 compares the output of the gate's run with the recorded output, and refuses when tracing is unavailable. Static checks are
 advisory hints. Synthetic files in temporary folders only. Tests marked rc10-fail fail on rc10 (2a12d2a) and pass on rc11;
 unmarked tests are controls."""
+# rc13 (review recheck v12): explicit types, no inference. Gate calls go through fixture_project.run_typed / typed, which
+# write out in the test's contract the declarations this test left implicit (undeclared input columns were text and
+# undeclared output columns were compared by value on rc4-rc12); the gate itself now refuses any missing declaration.
 from __future__ import annotations
 
 import contextlib
@@ -70,7 +73,7 @@ class _Base(unittest.TestCase):
             p["reads"] = reads
         x = {"id": "C_neg", "rule": "flag negative amounts", "producer": p, "columns": ["order_id", "amount"],
              "kind": "check", "fixture_outputs": runs}
-        return CC._producer_problem(self.r, x, None, roots)[0]
+        return CC._producer_problem(self.r, F.typed(self.r, x), None, roots)[0]
 
     def refused_outside(self, prod, path, **k):
         p = self.check(prod, **k) or ""

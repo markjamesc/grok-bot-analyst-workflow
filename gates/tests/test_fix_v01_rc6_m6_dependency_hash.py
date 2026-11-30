@@ -6,6 +6,9 @@ sources or imports (recursively) and any declared producer.helpers; a dependency
 source() path, a missing file, a relative import with no file, exec / dynamic import of a computed name) fails the
 check. With no local dependency the hash is the file's own sha256 (records from rc5 stay valid).
 Synthetic files in a temporary folder only. Tests marked rc5-fail fail on rc5 (5ad97c3) and pass on rc6."""
+# rc13 (review recheck v12): explicit types, no inference. Gate calls go through fixture_project.run_typed / typed, which
+# write out in the test's contract the declarations this test left implicit (undeclared input columns were text and
+# undeclared output columns were compared by value on rc4-rc12); the gate itself now refuses any missing declaration.
 from __future__ import annotations
 
 import os
@@ -77,7 +80,7 @@ class _Base(unittest.TestCase):
             runs.append({"tables": {"orders": tab}, "output": o, "expected": exp, "producer_sha256": s_})
         x = {"id": "C_neg", "rule": "flag negative amounts", "producer": prod, "columns": ["order_id", "amount"],
              "kind": "check", "fixture_outputs": runs}
-        return CC._producer_problem(self.r, x, None)[0]
+        return CC._producer_problem(self.r, F.typed(self.r, x), None)[0]
 
 
 class RSource(_Base):

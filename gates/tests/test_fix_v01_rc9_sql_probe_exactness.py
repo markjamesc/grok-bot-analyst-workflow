@@ -9,6 +9,9 @@ has no effect, so a quantity declared as text is still probed. Only quoted liter
 are rewritten; a query with another quoted number ('1.50') that names an undeclared plain-number column gets a second
 probe and is refused if that probe differs. A declared numeric column has NUMERIC affinity in both runs (amount = '5'
 matches). Synthetic tables only. Tests marked rc8-fail fail on rc8 (c46fd7f) and pass on rc9."""
+# rc13 (review recheck v12): explicit types, no inference. Gate calls go through fixture_project.run_typed / typed, which
+# write out in the test's contract the declarations this test left implicit (undeclared input columns were text and
+# undeclared output columns were compared by value on rc4-rc12); the gate itself now refuses any missing declaration.
 from __future__ import annotations
 
 import shutil
@@ -30,45 +33,47 @@ JOIN = "SELECT a.id FROM a JOIN b ON a.id = b.id"
 class V08Reproductions(unittest.TestCase):
     def test_v08_reproduction_text_ids_one_and_one_point_zero_join_exactly(self):        # rc8-fail
         t = {"a": T(["id"], [["1"], ["001"]]), "b": T(["id"], [["1.0"], ["001"]])}
-        self.assertEqual(SP.run_on_fixture(JOIN, t, (), ["a.id", "b.id"]), (["id"], [["001"]]))
+        self.assertEqual(F.run_typed(JOIN, t, (), ["a.id", "b.id"]), (["id"], [["001"]]))
 
     def test_undeclared_two_spellings_are_refused_with_the_text_columns_hint(self):     # rc8-fail (hint)
         t = {"a": T(["id"], [["1"], ["2"]]), "b": T(["id"], [["1.0"], ["2"]])}
-        header, prob = SP.run_on_fixture(JOIN, t)
+        header, prob = SP.run_on_fixture(JOIN, t)                    # rc13 (review recheck v12, SQL): undeclared: refused
         self.assertIsNone(header)
         self.assertIn("text_columns", prob)
-        # rc12 (review recheck v11, SQL): judged per column, never pooled: a.id alone ("1", "2") and b.id alone ("1.0", "2") look numeric
-        self.assertIn("values look numeric; declare it numeric", SP.run_on_fixture(JOIN, t, (), ["a.id", "b.id"])[1])
+        # rc13 (review recheck v12, SQL): no value test: declared text, "1" and "1.0" are different identifiers
+        self.assertEqual(F.run_typed(JOIN, t, (), ["a.id", "b.id"]), (["id"], [["2"]]))
         t = {"a": T(["id"], [["1"], ["2"], ["A7"]]), "b": T(["id"], [["1.0"], ["2"], ["B7"]])}
-        self.assertEqual(SP.run_on_fixture(JOIN, t, (), ["a.id", "b.id"]), (["id"], [["2"]]))
+        self.assertEqual(F.run_typed(JOIN, t, (), ["a.id", "b.id"]), (["id"], [["2"]]))
 
     def test_v08_reproduction_quoted_literal_used_as_text_is_not_refused(self):          # rc8-fail
         t = {"c": T(["code"], [["ABCD"], ["XY"]])}
-        self.assertEqual(SP.run_on_fixture("SELECT code FROM c WHERE LENGTH(code) = LENGTH('1.50')", t),
+        self.assertEqual(F.run_typed("SELECT code FROM c WHERE LENGTH(code) = LENGTH('1.50')", t),
                          (["code"], [["ABCD"]]))
 
 
 class StillFailClosed(unittest.TestCase):
     O = {"o": T(["id", "amount"], [["1", "5"], ["2", "20"]])}
 
-    def test_quantity_declared_as_text_is_still_probed(self):
-        for q in ("SELECT id FROM o WHERE amount > 10", "SELECT MAX(amount) AS m FROM o",
-                  "SELECT id FROM o WHERE amount BETWEEN '5' AND '20'"):
-            self.assertIsNone(SP.run_on_fixture(q, self.O, (), ["o.amount"])[0], q)
+    def test_quantity_declared_as_text_numeric_use_refused_text_use_is_a_known_limit(self):
+        self.assertIsNone(F.run_typed("SELECT id FROM o WHERE amount > 10", self.O, (), ["o.amount"])[0])
+        # rc13 (review recheck v12, SQL): MAX and text-to-text ranges are text operations; a quantity declared text is a
+        # documented mis-declaration (v12 A2)
+        for q in ("SELECT MAX(amount) AS m FROM o", "SELECT id FROM o WHERE amount BETWEEN '5' AND '20'"):
+            self.assertIsNotNone(F.run_typed(q, self.O, (), ["o.amount"])[0], q)
 
     def test_odd_quoted_number_on_an_undeclared_column_is_refused(self):                # rc8-fail (hint)
+        # rc13 (review recheck v12, SQL): undeclared columns are refused (missing declaration)
         header, prob = SP.run_on_fixture("SELECT id FROM o WHERE amount BETWEEN '1.50' AND '20'", self.O)
         self.assertIsNone(header)
         self.assertIn("o.amount", prob)
-        # the text order of "1.5" and '1.50' differs from the number order; the second probe never forgives it
         t = {"o": T(["id", "amount"], [["1", "1.5"], ["2", "20"]])}
         header, prob = SP.run_on_fixture("SELECT id FROM o WHERE amount >= '1.50' AND amount < '3'", t)
         self.assertIsNone(header)
-        self.assertIn("'1.5'", prob)
+        self.assertIn("o.amount", prob)
 
     def test_text_codes_compared_with_a_quoted_number_keep_rc8_behaviour(self):
         t = {"c": T(["code"], [["1.50"], ["2.00"]])}
-        self.assertEqual(SP.run_on_fixture("SELECT code FROM c WHERE code = '1.50'", t), (["code"], [["1.50"]]))
+        self.assertEqual(F.run_typed("SELECT code FROM c WHERE code = '1.50'", t), (["code"], [["1.50"]]))
 
     def test_second_probe_reads_odd_quoted_numbers_as_numbers(self):                   # rc8-fail (no round-trip rule)
         self.assertEqual(SP._numeric_literals("SELECT '5', '1.50', '1.0' FROM t"), "SELECT 5, '1.50', 1.0 FROM t")
@@ -79,19 +84,19 @@ class StillFailClosed(unittest.TestCase):
         for q, want in (("SELECT id FROM o WHERE amount = '5'", [["1"]]),
                         ("SELECT id FROM o WHERE amount BETWEEN '5' AND '20'", [["1"], ["2"]]),
                         ("SELECT id FROM o WHERE amount BETWEEN '1.50' AND '20'", [["1"], ["2"]])):
-            self.assertEqual(SP.run_on_fixture(q, self.O, ["o.amount"]), (["id"], want), q)
+            self.assertEqual(F.run_typed(q, self.O, ["o.amount"]), (["id"], want), q)
 
     def test_text_stays_exact(self):                                                    # rc8-fail (text_columns)
         t = {"a": T(["id"], [["001"], ["1"]]), "b": T(["id", "name"], [["1", "x"]])}
-        self.assertEqual(SP.run_on_fixture("SELECT a.id, b.name FROM a JOIN b ON a.id = b.id", t)[1], [["1", "x"]])
-        self.assertEqual(SP.run_on_fixture("SELECT id FROM a WHERE id = '001'", t)[1], [["001"]])
+        self.assertEqual(F.run_typed("SELECT a.id, b.name FROM a JOIN b ON a.id = b.id", t)[1], [["1", "x"]])
+        self.assertEqual(F.run_typed("SELECT id FROM a WHERE id = '001'", t)[1], [["001"]])
         t2 = {"a": T(["id"], [["1"], ["001"]]), "b": T(["id"], [["1.0"], ["001"]])}
-        self.assertEqual(SP.run_on_fixture("SELECT a.id FROM a WHERE a.id = 1", t2, (), ["a.id", "b.id"])[1], [["1"]])
+        self.assertEqual(F.run_typed("SELECT a.id FROM a WHERE a.id = 1", t2, (), ["a.id", "b.id"])[1], [["1"]])
 
     def test_unknown_text_column_is_refused(self):                                       # rc8-fail
-        self.assertIn("text_columns", SP.run_on_fixture("SELECT id FROM o", self.O, (), ["o.nope"])[1] or "")
+        self.assertIn("text_columns", F.run_typed("SELECT id FROM o", self.O, (), ["o.nope"])[1] or "")
         self.assertIn("both numeric and text",
-                      SP.run_on_fixture("SELECT id FROM o", self.O, ["o.amount"], ["o.amount"])[1] or "")
+                      F.run_typed("SELECT id FROM o", self.O, ["o.amount"], ["o.amount"])[1] or "")
 
 
 class ContractRun(unittest.TestCase):
@@ -110,7 +115,7 @@ class ContractRun(unittest.TestCase):
         x = {"id": "C1", "kind": "check", "fixture_runs": [
             {"tables": {"a": a1, "b": b1}, "expected": e1, "text_columns": tc},
             {"tables": {"a": a2, "b": b2}, "expected": e2, "text_columns": tc}]}
-        self.assertIsNone(CC.sql_result_problem(self.r, x, JOIN, "sql/c1.sql"))
+        self.assertIsNone(CC.sql_result_problem(self.r, F.typed(self.r, x), JOIN, "sql/c1.sql"))
 
 
 if __name__ == "__main__":

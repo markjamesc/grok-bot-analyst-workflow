@@ -9,6 +9,9 @@ fixtures/ and data/); under fixtures/ and data/ only data tables (.csv, .tsv, .s
 and any other file the producer names or loads is refused unless declared in producer.helpers (which hashes it). An unused
 literal path string still refuses until declared (by design, v09 F6). Synthetic files only. Tests marked rc9-fail fail on
 rc9 (06c1492) and pass on rc10."""
+# rc13 (review recheck v12): explicit types, no inference. Gate calls go through fixture_project.run_typed / typed, which
+# write out in the test's contract the declarations this test left implicit (undeclared input columns were text and
+# undeclared output columns were compared by value on rc4-rc12); the gate itself now refuses any missing declaration.
 from __future__ import annotations
 
 import contextlib
@@ -177,7 +180,7 @@ class ContractUsesReads(unittest.TestCase):
             p["reads"] = reads
         x = {"id": "C_neg", "rule": "flag negative amounts", "producer": p, "columns": ["order_id", "amount"],
              "kind": "check", "fixture_outputs": runs}
-        return CC._producer_problem(self.r, x, None)[0]
+        return CC._producer_problem(self.r, F.typed(self.r, x), None)[0]
 
     def test_producer_reads_flows_into_the_contract_check(self):                        # rc9-fail
         # rc11 (review recheck v10, M6): supersedes the rc10 static refusal; the producer runs under file tracing

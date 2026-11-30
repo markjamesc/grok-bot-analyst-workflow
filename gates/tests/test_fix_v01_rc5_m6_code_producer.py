@@ -6,6 +6,9 @@ producer_sha256}]; the output the producer wrote on the fixture must equal the e
 columns and come from the current producer (a producer edited after its run is stale); runs must include rows and no rows
 (or the aggregate pair); a stop's `when` must agree with the output. Data-file producers keep the column check.
 Synthetic files in a temporary folder only. Tests marked rc4-fail fail on rc4 (6e0f647) and pass on rc5."""
+# rc13 (review recheck v12): explicit types, no inference. Gate calls go through fixture_project.run_typed / typed, which
+# write out in the test's contract the declarations this test left implicit (undeclared input columns were text and
+# undeclared output columns were compared by value on rc4-rc12); the gate itself now refuses any missing declaration.
 from __future__ import annotations
 
 import os
@@ -43,7 +46,7 @@ class CodeProducer(unittest.TestCase):
         if runs is not None:
             x["fixture_outputs"] = runs
         x.update(k)
-        return CC._producer_problem(self.r, x, None)[0]
+        return CC._producer_problem(self.r, F.typed(self.r, x), None)[0]
 
     def run_(self, tab, out_text, exp, name, sha=None):
         out = F.wt(self.r, f"fixtures/outputs/{name}.csv", out_text)
@@ -100,7 +103,7 @@ class CodeProducer(unittest.TestCase):
     def test_data_file_producer_keeps_the_column_check(self):
         F.wt(self.r, "fixtures/lookup.csv", "order_id,amount\n")
         x = {"id": "C_lookup", "producer": {"path": "fixtures/lookup.csv"}, "columns": ["order_id"], "kind": "check"}
-        self.assertIsNone(CC._producer_problem(self.r, x, None)[0])
+        self.assertIsNone(CC._producer_problem(self.r, F.typed(self.r, x), None)[0])
 
 
 if __name__ == "__main__":

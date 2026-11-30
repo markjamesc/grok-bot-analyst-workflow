@@ -7,6 +7,9 @@ valid producer. rc8: producer_sha256 is taken over the producer, every code file
 producer.helpers and every code file under the contract's declared helper_roots. Parsing only warns, never refuses.
 A producer in the project root is refused (its folder tree would be the whole project). Synthetic files only. Tests marked
 rc7-fail fail on rc7 (9fe3873) and pass on rc8."""
+# rc13 (review recheck v12): explicit types, no inference. Gate calls go through fixture_project.run_typed / typed, which
+# write out in the test's contract the declarations this test left implicit (undeclared input columns were text and
+# undeclared output columns were compared by value on rc4-rc12); the gate itself now refuses any missing declaration.
 from __future__ import annotations
 
 import contextlib
@@ -55,7 +58,7 @@ class FolderHash(unittest.TestCase):
             p["helpers"] = helpers
         x = {"id": "C_neg", "rule": "flag negative amounts", "producer": p, "columns": ["order_id", "amount"],
              "kind": "check", "fixture_outputs": runs}
-        return CC._producer_problem(self.r, x, None)[0]
+        return CC._producer_problem(self.r, F.typed(self.r, x), None)[0]
 
     def test_v07_reproduction_helper_beside_the_script_imported_from_a_package(self):   # rc7-fail
         prod = "analysis/checks/flag.py"

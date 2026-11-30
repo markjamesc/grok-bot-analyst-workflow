@@ -5,6 +5,9 @@ results are compared exactly, so "001" never equals 1 and edge spaces are never 
 Item 4: an aggregate/count producer (aggregate: true) passes with a zero-count run and a non-empty run that differ; it no
 longer needs an empty-result run (rc3 could never pass a COUNT producer). A stop is never an aggregate.
 Synthetic fixture CSVs in a temporary folder only. Tests marked rc3-fail fail on rc3 (5cc198a) and pass on rc4."""
+# rc13 (review recheck v12): explicit types, no inference. Gate calls go through fixture_project.run_typed / typed, which
+# write out in the test's contract the declarations this test left implicit (undeclared input columns were text and
+# undeclared output columns were compared by value on rc4-rc12); the gate itself now refuses any missing declaration.
 from __future__ import annotations
 
 import shutil
@@ -28,17 +31,17 @@ class _Root(unittest.TestCase):
 
     def problem(self, sql, runs, **extra):
         x = dict({"id": "C1", "kind": "check", "fixture_runs": runs}, **extra)
-        return CC.sql_result_problem(self.r, x, sql, "sql/contract/c1.sql")
+        return CC.sql_result_problem(self.r, F.typed(self.r, x), sql, "sql/contract/c1.sql")
 
 
 class ExactValues(_Root):
     def test_edge_spaces_reach_the_query_unchanged(self):                                   # rc3-fail
-        header, rows = SP.run_on_fixture("SELECT name FROM c WHERE name <> TRIM(name)",
+        header, rows = F.run_typed("SELECT name FROM c WHERE name <> TRIM(name)",
                                          {"c": (["name"], [{"name": " Alice "}, {"name": "Bob"}])})
         self.assertEqual(rows, [[" Alice "]])
 
     def test_leading_zero_identifier_stays_text_in_the_input(self):                         # rc3-fail
-        header, rows = SP.run_on_fixture("SELECT id FROM c WHERE id = '001'", {"c": (["id"], [{"id": "001"}])})
+        header, rows = F.run_typed("SELECT id FROM c WHERE id = '001'", {"c": (["id"], [{"id": "001"}])})
         self.assertEqual(rows, [["001"]])
 
     def test_result_1_does_not_match_expected_001(self):                                    # rc3-fail
@@ -50,7 +53,8 @@ class ExactValues(_Root):
         sql = "SELECT CAST(id AS INTEGER) AS id FROM t"
         p = self.problem(sql, [{"tables": {"t": rows_in}, "expected": exp_rows}, {"tables": {"t": empty_in}, "expected": exp_none}])
         self.assertIsNotNone(p)
-        self.assertIn("differs from the expected result", p)
+        # rc13 (review recheck v12, SQL): t.id is text ("001"), so CAST(id AS INTEGER) is refused before the result is compared
+        self.assertIn("declared as text but used as a number", p)
 
     def test_trimmed_result_does_not_match_expected_edge_spaces(self):                      # rc3-fail
         rows_in = self.csv("n_rows.csv", "name\n Alice \n")

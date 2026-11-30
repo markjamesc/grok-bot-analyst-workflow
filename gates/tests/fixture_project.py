@@ -307,6 +307,17 @@ FIXTURE_TABLES = {
 }
 # rc8 (review recheck v07, SQL): every fixture column is text unless the run declares it numeric ("table.column")
 SQL_NUMERIC = {"STOP_negative_amount": ["orders.amount"]}
+# rc13 (review recheck v12, SQL): explicit types, no inference: every column of every fixture table is declared, and every
+# output column is declared text (compared exactly) or numeric (compared by value)
+SQL_TYPES = {"numeric_columns": ["orders.amount"], "text_columns": ["orders.id", "orders.customer_id", "customers.id"]}
+SQL_OUTPUT_TYPES = {"completeness": ([], ["problem"]), "keys": (["n"], ["id"]), "joins": ([], ["id"]), "counts": ([], ["t"]),
+                    "STOP_negative_amount": (["amount"], ["id"])}
+
+
+def output_types(pid):
+    """rc13: {numeric_output_columns, text_output_columns} of a synthetic SQL check."""
+    n, t = SQL_OUTPUT_TYPES.get(pid, ([], SQL_COLUMNS.get(pid, ["violations"])))
+    return {"numeric_output_columns": list(n), "text_output_columns": list(t)}
 SQL_RUNS = {   # producer id -> [(orders, customers, expected csv)]
     "completeness": [("orders_ok", "customers_ok", "problem\n"), ("orders_dup", "customers_ok", "problem\norders short\n")],
     "keys": [("orders_ok", "customers_ok", "id,n\n"), ("orders_dup", "customers_ok", "id,n\n3,2\n")],
@@ -325,7 +336,7 @@ def fixture_runs(root, pid):
     for i, (o, c, exp) in enumerate(SQL_RUNS[pid]):
         e = wt(root, f"fixtures/sql/expected_{pid}_{i + 1}.csv", exp)
         out.append({"tables": {"orders": ref(root, f"fixtures/sql/{o}.csv"), "customers": ref(root, f"fixtures/sql/{c}.csv")},
-                    "expected": e, **({"numeric_columns": SQL_NUMERIC[pid]} if pid in SQL_NUMERIC else {})})
+                    "expected": e, **{k: list(v) for k, v in SQL_TYPES.items()}})
     return out
 
 
@@ -335,13 +346,13 @@ def add_check_contract(root, gates, extra=None, negatives=None):
     negative is a fixture that holds the case or a verifiable not_applicable."""
     checks = [{"id": f"C_{g['id']}", "rule": f"{g['check']} check on the frozen snapshot", "producer": {"path": g["sql"]["path"]},
                "columns": SQL_COLUMNS.get(g["id"], ["violations"]), "consumer": "G3S", "stage": "3", "scope": "snapshot",
-               "failing_example": "one violating row makes the gate FAIL", "kind": "check",
+               "failing_example": "one violating row makes the gate FAIL", "kind": "check", **output_types(g["id"]),
                **({"fixture_runs": fixture_runs(root, g["id"])} if g["id"] in SQL_RUNS else {})} for g in gates]
     stop = wt(root, "sql/stops/negative_amount.sql", STOP_SQL + "\n")
     checks.append({"id": "STOP_negative_amount", "rule": "stop when any amount is negative", "producer": {"path": stop["path"]},
                    "columns": ["id", "amount"], "consumer": "Stage 4 implementation", "stage": "4", "scope": "snapshot",
                    "failing_example": "an order with amount -1 stops the run", "kind": "stop",
-                   "when": {"column": "amount", "op": "<", "value": 0}, "hits_fixtures": [],
+                   "when": {"column": "amount", "op": "<", "value": 0}, "hits_fixtures": [], **output_types("STOP_negative_amount"),
                    "fixture_runs": fixture_runs(root, "STOP_negative_amount")})
     checks += list(extra or [])
     na = {"reason": "the synthetic schema has no name or free-text column", "absent_columns": ["customer_name"]}
@@ -658,3 +669,65 @@ def traced(root, prod, tables, helpers=None, helper_roots=None, reads=None):
     from gates import check_contract as CC
     paths = {k: (v["path"] if isinstance(v, dict) else v) for k, v in tables.items()}
     return CC.traced_closure(root, prod, paths, helpers, helper_roots, reads)
+
+
+# rc13 (review recheck v12, SQL/M6): explicit types, no inference. The rc4-rc12 tests left some columns undeclared and
+# relied on the defaults of those builds (an undeclared fixture column was text; an undeclared output column was compared
+# by value). These helpers write those declarations out explicitly in the test's contract before calling the gate, so
+# each older test keeps checking what it was written for; the gate itself refuses any missing declaration.
+def declare_rest_text(tables, num=(), text=()):
+    """(numeric_columns, text_columns) with every fixture column not already declared added to text_columns."""
+    from gates import sql_preflight as SP
+    cover = set()
+    for d in num or ():
+        hit = SP._resolve(tables, *d.split(".")) if isinstance(d, str) and d.count(".") == 1 else None
+        if hit:
+            cover.add(hit)
+    for d in text or ():
+        cover |= set(SP._text_targets(tables, d)) if isinstance(d, str) else set()
+    rest = [f"{t}.{c}" for t, (h, _r) in tables.items() for c in h if (t, c) not in cover]
+    return list(num or ()), list(text or ()) + rest
+
+
+def run_typed(sql, tables, num_decl=(), text_columns=()):
+    """sql_preflight.run_on_fixture with the rc4-rc12 implicit text declarations written out (declare_rest_text)."""
+    from gates import sql_preflight as SP
+    n, t = declare_rest_text(tables, num_decl, text_columns)
+    return SP.run_on_fixture(sql, tables, n, t)
+
+
+def typed(root, x):
+    """A copy of check x with the rc4-rc12 implicit declarations written out: in every fixture run, each input column not
+    declared is declared text; each output column not in text_output_columns is declared in numeric_output_columns."""
+    import copy
+    from gates import check_contract as CC
+    x = copy.deepcopy(x)
+    if not isinstance(x, dict):
+        return x
+    header = None
+    for key in ("fixture_runs", "fixture_outputs"):
+        for run in x.get(key) or []:
+            if not isinstance(run, dict) or not isinstance(run.get("tables"), dict):
+                continue
+            loaded = {}
+            for name, ref in run["tables"].items():
+                tb, prob = CC._fixture_table(root, ref)
+                if tb is not None and not prob:
+                    loaded[name] = tb
+            chk_n = x.get("numeric_columns") if isinstance(x.get("numeric_columns"), list) else []
+            chk_t = x.get("text_columns") if isinstance(x.get("text_columns"), list) else []
+            run_n = run.get("numeric_columns") if isinstance(run.get("numeric_columns"), list) else []
+            run_t = run.get("text_columns") if isinstance(run.get("text_columns"), list) else []
+            if isinstance(run.get("numeric_columns", []), list) and isinstance(run.get("text_columns", []), list):
+                _n, t = declare_rest_text(loaded, chk_n + run_n, chk_t + run_t)
+                extra = t[len(chk_t + run_t):]
+                if extra:
+                    run["text_columns"] = run_t + extra
+            for k in ("expected", "output"):
+                tb, prob = CC._fixture_table(root, run.get(k)) if isinstance(run.get(k), dict) else (None, "x")
+                if tb is not None and not prob and header is None:
+                    header = tb[0]
+    tout = x.get("text_output_columns", [])
+    if header is not None and isinstance(tout, list) and "numeric_output_columns" not in x:
+        x["numeric_output_columns"] = [c for c in header if c not in tout]
+    return x

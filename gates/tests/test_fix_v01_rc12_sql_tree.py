@@ -10,13 +10,17 @@ and every column resolves to its origin through brackets, unary +, COLLATE, CTE 
 aliases (an origin that cannot be resolved is refused); each printf/format argument is judged by its own conversion;
 MIN/MAX on text are allowed; the refusal gives both repairs. Synthetic tables in memory only. Tests marked rc11-fail fail
 on rc11 (43ec493) and pass on rc12; unmarked tests are controls."""
+# rc13 (review recheck v12): explicit types, no inference. Gate calls go through fixture_project.run_typed / typed, which
+# write out in the test's contract the declarations this test left implicit (undeclared input columns were text and
+# undeclared output columns were compared by value on rc4-rc12); the gate itself now refuses any missing declaration.
 from __future__ import annotations
 
 import unittest
 
 from gates import sql_preflight as SP
+from gates.tests import fixture_project as F
 
-MSG = "declared as text but used as a number; declare it numeric"
+MSG = "declared as text but used as a number"            # rc13 (review recheck v12, SQL): the repair now follows the use
 LOOK = "values look numeric; declare it numeric"
 
 
@@ -29,36 +33,34 @@ def ORD():
     return {"o": T(["id", "amount", "code", "n"], [["a", "20", "007", "3"], ["b", "5", "AB", "4"], ["c", "5.0", "1.50", "5"]])}
 
 
-class DeclarationValueCheck(unittest.TestCase):
-    def test_all_numeric_column_cannot_be_declared_text(self):                          # rc11-fail
+class DeclarationValueCheckRemoved(unittest.TestCase):
+    """rc13 (review recheck v12, SQL): supersedes rc12: explicit types, no inference; the rc12 value test on text
+    declarations is removed (v12 A5: codes such as "1.50" must be declarable as text). A quantity declared text is a
+    mis-declaration, a documented known limit (v12 A2)."""
+    def test_all_numeric_column_can_be_declared_text(self):
         t = {"o": T(["id", "amount"], [["a", "5"], ["b", "20"]])}
-        header, prob = SP.run_on_fixture("SELECT id FROM o", t, (), ["o.amount"])
-        self.assertIsNone(header)
-        self.assertIn(LOOK, prob)
-        self.assertIn("o.amount", prob)
+        self.assertEqual(F.run_typed("SELECT id FROM o", t, (), ["o.amount"]), (["id"], [["a"], ["b"]]))
 
-    def test_v11_r1_reproduction_quantity_declared_text_with_equality(self):           # rc11-fail
+    def test_v11_r1_quantity_declared_text_is_a_documented_mis_declaration(self):
         t = {"o": T(["id", "amount"], [["a", "5"], ["b", "20"]])}
-        header, prob = SP.run_on_fixture("SELECT id FROM o WHERE amount = '5.0'", t, (), ["o.amount"])
-        self.assertIsNone(header)
-        self.assertIn(LOOK, prob)
-        self.assertEqual(SP.run_on_fixture("SELECT id FROM o WHERE amount = '5.0'", t, ["o.amount"]), (["id"], [["a"]]))
+        self.assertEqual(F.run_typed("SELECT id FROM o WHERE amount = '5.0'", t, (), ["o.amount"]), (["id"], []))
+        self.assertEqual(F.run_typed("SELECT id FROM o WHERE amount = '5.0'", t, ["o.amount"]), (["id"], [["a"]]))
 
-    def test_judged_per_column_never_pooled(self):                                      # rc11-fail
+    def test_text_declarations_need_no_particular_values(self):
         t = {"o": T(["id", "amount", "batch"], [["a", "5", "5.0"], ["b", "20", "x"]])}
-        self.assertIn(LOOK, SP.run_on_fixture("SELECT id FROM o", t, (), ["o.amount", "o.batch"])[1])
+        self.assertIsNotNone(F.run_typed("SELECT id FROM o", t, (), ["o.amount", "o.batch"])[0])
         t = {"a": T(["id"], [["1"], ["2"]]), "b": T(["id"], [["1.0"], ["2"]])}
-        self.assertIn(LOOK, SP.run_on_fixture("SELECT a.id FROM a JOIN b ON a.id = b.id", t, (), ["a.id", "b.id"])[1])
+        self.assertEqual(F.run_typed("SELECT a.id FROM a JOIN b ON a.id = b.id", t, (), ["a.id", "b.id"]), (["id"], [["2"]]))
 
-    def test_empty_column_cannot_be_declared_text(self):                                # rc11-fail
+    def test_empty_column_can_be_declared_text(self):
         t = {"o": T(["id", "code"], [["a", ""], ["b", ""]])}
-        self.assertIn(LOOK, SP.run_on_fixture("SELECT id FROM o", t, (), ["o.code"])[1])
+        self.assertIsNotNone(F.run_typed("SELECT id FROM o", t, (), ["o.code"])[0])
 
     def test_non_numeric_value_or_two_spellings_accept_the_declaration(self):
         t = {"o": T(["id", "code"], [["a", "007"], ["b", "12"]])}
-        self.assertEqual(SP.run_on_fixture("SELECT id FROM o WHERE code = '12'", t, (), ["o.code"]), (["id"], [["b"]]))
+        self.assertEqual(F.run_typed("SELECT id FROM o WHERE code = '12'", t, (), ["o.code"]), (["id"], [["b"]]))
         t = {"a": T(["id"], [["1"], ["1.0"], ["001"]]), "b": T(["id"], [["1.0"], ["001"], ["1"]])}
-        self.assertEqual(SP.run_on_fixture("SELECT a.id FROM a JOIN b ON a.id = b.id ORDER BY a.id", t, (), ["a.id", "b.id"]),
+        self.assertEqual(F.run_typed("SELECT a.id FROM a JOIN b ON a.id = b.id ORDER BY a.id", t, (), ["a.id", "b.id"]),
                          (["id"], [["001"], ["1"], ["1.0"]]))
 
 
@@ -66,9 +68,13 @@ class TreeSeesThroughWrappers(unittest.TestCase):
     O = {"o": T(["id", "amount"], [["a", "20"], ["b", "5"]])}
 
     def refused_probe(self, q):
+        # rc13 (review recheck v12, SQL): an undeclared column is refused (missing declaration); declared numeric, the
+        # query runs on the declared types with SQLite's own semantics (no literal rewriting; e.g. unary + removes the
+        # column's affinity, as on the real database), and the expected-result comparison judges the rows
         header, prob = SP.run_on_fixture(q, self.O)
         self.assertIsNone(header, q)
         self.assertIn("o.amount", prob, q)
+        self.assertIsNotNone(F.run_typed(q, self.O, ["o.amount"])[0], q)
 
     def test_v11_n1_reproduction_bracketed_column(self):                                # rc11-fail
         self.refused_probe("SELECT id FROM o WHERE (amount) < '9'")
@@ -86,13 +92,13 @@ class TreeSeesThroughWrappers(unittest.TestCase):
 
     def test_literal_without_an_undeclared_column_is_left_alone(self):
         t = {"c": T(["code"], [["AB"]])}
-        self.assertEqual(SP.run_on_fixture("SELECT 'USD ' || '1.50' AS label FROM c", t), (["label"], [["USD 1.50"]]))
-        self.assertEqual(SP.run_on_fixture("SELECT ('1.50') AS label FROM c", t), (["label"], [["1.50"]]))
+        self.assertEqual(F.run_typed("SELECT 'USD ' || '1.50' AS label FROM c", t), (["label"], [["USD 1.50"]]))
+        self.assertEqual(F.run_typed("SELECT ('1.50') AS label FROM c", t), (["label"], [["1.50"]]))
 
 
 class TextUseThroughRenames(unittest.TestCase):
     def refused(self, q, decl=("o.amount",), msg=MSG):
-        header, prob = SP.run_on_fixture(q, ORD(), (), list(decl))
+        header, prob = F.run_typed(q, ORD(), (), list(decl))
         self.assertIsNone(header, q)
         self.assertIn(msg, prob, q)
         return prob
@@ -112,32 +118,33 @@ class TextUseThroughRenames(unittest.TestCase):
 
     def test_truth_value_and_cast_as_text_ordering_are_refused(self):                   # rc11-fail
         self.refused("SELECT id FROM o WHERE code", ("o.code",))
-        self.refused("SELECT id FROM o WHERE CAST(code AS TEXT) > '10'", ("o.code",))
+        # rc13 (review recheck v12, SQL): text ordered against text is allowed under explicit types (v12 A4)
+        self.assertIsNotNone(F.run_typed("SELECT id FROM o WHERE CAST(code AS TEXT) > '10'", ORD(), (), ["o.code"])[0])
 
     def test_unresolved_origin_is_refused(self):                                        # rc11-fail
-        header, prob = SP.run_on_fixture('SELECT id FROM o WHERE code = "AB"', ORD(), (), ["o.code"])
+        header, prob = F.run_typed('SELECT id FROM o WHERE code = "AB"', ORD(), (), ["o.code"])
         self.assertIsNone(header)
         self.assertIn("cannot be resolved", prob)
 
     def test_v11_n3_reproduction_mixed_printf_and_lexical_min_max(self):               # rc11-fail
         t = {"o": T(["n", "code"], [["3", "ABC"], ["4", "XY"]])}
-        self.assertEqual(SP.run_on_fixture("SELECT printf('%d: %s', n, code) AS label FROM o", t, ["o.n"], ["o.code"]),
+        self.assertEqual(F.run_typed("SELECT printf('%d: %s', n, code) AS label FROM o", t, ["o.n"], ["o.code"]),
                          (["label"], [["3: ABC"], ["4: XY"]]))
-        self.assertEqual(SP.run_on_fixture("SELECT MIN(code) AS lo, max(code) AS hi FROM o", t, ["o.n"], ["o.code"]),
+        self.assertEqual(F.run_typed("SELECT MIN(code) AS lo, max(code) AS hi FROM o", t, ["o.n"], ["o.code"]),
                          (["lo", "hi"], [["ABC", "XY"]]))
 
     def test_each_printf_argument_by_its_own_conversion(self):                          # rc11-fail (* width)
         t = {"o": T(["n", "code"], [["3", "ABC"], ["4", "XY"]])}
         for q in ("SELECT printf('%s: %d', n, code) AS s FROM o", "SELECT printf('%*s', code, n) AS s FROM o",
                   "SELECT format('%s %.1f', n, code) AS s FROM o"):
-            header, prob = SP.run_on_fixture(q, t, ["o.n"], ["o.code"])
+            header, prob = F.run_typed(q, t, ["o.n"], ["o.code"])
             self.assertIsNone(header, q)
             self.assertIn("o.code", prob)
 
     def test_refusal_gives_both_repairs(self):                                          # rc11-fail
         p = self.refused("SELECT id FROM o WHERE amount > 10")
-        self.assertIn("declare it numeric if it is a quantity", p)
-        self.assertIn("if it is a code, use it only as text", p)
+        self.assertIn("declare it numeric (numeric_columns) if it is a quantity", p)
+        self.assertIn("if it is a code, compare it with text", p)                       # rc13 (review recheck v12, SQL): v12 A4 wording
 
     def test_text_uses_of_declared_columns_pass(self):
         t = ORD()
@@ -145,7 +152,7 @@ class TextUseThroughRenames(unittest.TestCase):
                         ("SELECT id FROM o WHERE code IN ('007', 'AB') ORDER BY code", [["a"], ["b"]]),
                         ("SELECT id FROM o WHERE code LIKE 'A%'", [["b"]]),
                         ("SELECT coalesce(code, '-') AS c FROM o WHERE id = 'a'", [["007"]])):
-            self.assertEqual(SP.run_on_fixture(q, t, (), ["o.code"])[1], want, q)
+            self.assertEqual(F.run_typed(q, t, (), ["o.code"])[1], want, q)
 
 
 class ParserCoverage(unittest.TestCase):
@@ -167,7 +174,7 @@ class ParserCoverage(unittest.TestCase):
                   "SELECT * FROM (VALUES (1, 'x'), (2, 'y'))",
                   "SELECT id, (SELECT name FROM c WHERE c.cust = o.cust) AS nm FROM o",
                   "SELECT COUNT(DISTINCT cust) FILTER (WHERE amount > 5) AS n FROM o"):
-            header, rows = SP.run_on_fixture(q, t, nd)
+            header, rows = F.run_typed(q, t, nd)
             self.assertIsNotNone(header, f"{q}: {rows}")
 
 

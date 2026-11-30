@@ -9,6 +9,9 @@ and what they load literally are read, and any project file they name (source()/
 the hashed files is refused unless declared in producer.helpers or put under helper_roots. Files under fixtures/ and
 data/ are inputs and are not hashed. Computed loads stay warnings. Synthetic files only. Tests marked rc8-fail fail on
 rc8 (c46fd7f) and pass on rc9."""
+# rc13 (review recheck v12): explicit types, no inference. Gate calls go through fixture_project.run_typed / typed, which
+# write out in the test's contract the declarations this test left implicit (undeclared input columns were text and
+# undeclared output columns were compared by value on rc4-rc12); the gate itself now refuses any missing declaration.
 from __future__ import annotations
 
 import shutil
@@ -55,7 +58,7 @@ class DeclaredOrRefused(unittest.TestCase):
             p["helpers"] = helpers
         x = {"id": "C_neg", "rule": "flag negative amounts", "producer": p, "columns": ["order_id", "amount"],
              "kind": "check", "fixture_outputs": runs}
-        return CC._producer_problem(self.r, x, None, roots)[0]
+        return CC._producer_problem(self.r, F.typed(self.r, x), None, roots)[0]
 
     def test_v08_reproduction_data_file_under_a_helper_root_is_hashed(self):             # rc8-fail
         F.wt(self.r, PROD, "import json\nT = json.load(open('shared/lookup.json'))['t']  # order_id amount\n" + PY_IO)
