@@ -437,11 +437,13 @@ selects, `USING`/`NATURAL`, redundant brackets), plus 6 `SELECT *` comparison su
 | A3 brackets | `sql_tree` | Redundant brackets around a row value or a row-value subquery are removed before the column-by-column match (a wrongful refusal in rc14); the twin with a number column is still refused. | `test_fix_v01_rc15_findings.py` |
 | replace() | `sql_select_only` | `replace()` is allowed: a read-only scalar text function (owner decision). Every write is still refused, including writes named after it (`REPLACE INTO`, `INSERT OR REPLACE`, `ON CONFLICT ... REPLACE`); the SQLite authorizer still allows reads only. | `test_fix_v01_rc15_findings.py` |
 | A4 literal paths | `path_literals`, `check_contract` | Literal paths are read from the parsed code, not by text matching: Python through its syntax tree (`os.path.join`, `pathlib` parts, `/` and `joinpath`, `str()`/`abspath()` wrappers, `+`, constant f-strings, keyword arguments), R through a tokenizer and call parser (`file.path`, `here`, `fs::path`, `paste0`, `paste(..., sep=)`, `normalizePath`, raw strings, keyword arguments, comments). Trailing commas, line breaks and nested joins count the same. A file that cannot be parsed is refused ("fix its syntax"). | `test_fix_v01_rc15_findings.py`, `test_fix_v01_rc15_path_forms.py` |
-| A5 writes | `check_contract`, `producer_trace` | rc13 behaviour is restored: every file the traced runs open is bound and hashed, written or read (rc14's written-file exemption is removed). Only a literal path in a plain write call (`open(p, 'w')`, `write_text`, `writeLines(con = p)`, `write.csv`, ...) is not a literal read; the same path named in a read on any branch is refused. | `test_fix_v01_rc15_findings.py`, `test_fix_v01_rc15_path_forms.py` |
+| A5 writes | `check_contract`, `producer_trace` | rc13 behaviour is restored: every file the traced runs open for reading (read-only or read-write) is bound and hashed; a file opened write-only is not hashed, and a path that is only written is not a read (rc16 wording; the behaviour is unchanged since rc13, and rc14's written-file exemption is removed). Only a literal path in a plain write call (`open(p, 'w')`, `write_text`, `writeLines(con = p)`, `write.csv`, ...) is not a literal read; the same path named in a read on any branch is refused. | `test_fix_v01_rc15_findings.py`, `test_fix_v01_rc15_path_forms.py` |
 | A6/A7 every table typed | `check_contract` | A table read directly in any format other than a run table (`.json`, `.jsonl`, `.csv.gz`, `.tsv`, `.parquet`, `.sqlite`, `.rds`, `.xlsx`, ..., and any non-run file under `fixtures/` or `data/`) is refused, declared in `producer.reads` or not, with a repair that works: convert it to a CSV under `fixtures/`, add it to the run's tables and declare its columns. No format is traced without being typed. A settings file (`.json`, `.yaml`, `.toml`, `.ini`, `.txt`, ...) outside `fixtures/` and `data/` must be declared in `producer.reads` (hashed) before it is read. | `test_fix_v01_rc15_findings.py`, `test_fix_v01_rc15_path_forms.py` |
 | Docs | `docs/gates.md`, role docs | The rc15 rules and known limits below; the SQL Analyst's `replace()`, `SELECT *` and `USING` notes; the Lead Designer's tables and settings files. | `test_fix_v01_rc15_docs.py` |
 
 ## Known limits (rc15)
+
+Superseded by the rc16 list below.
 
 These are logged, not fixed. Each entry says its class and what happens:
 
@@ -465,3 +467,45 @@ These are logged, not fixed. Each entry says its class and what happens:
 - residual gaps (stated plainly): inside the project, `.git`, bytecode caches and package libraries are ignored; the
   query runs with SQLite's own semantics on the declared types, as on the real database; the expected-result comparison
   judges the rows.
+
+## Review fixes (release candidate rc16)
+
+rc16 answers the v15 review by class, not by instance. Its rule is total and fail closed: what the gate cannot prove is
+refused, with a repair. No check is loosened; the two rc15 corpus shapes that compared a text column with a number
+literal ("compared as text") are now refused, with the repair "a quoted literal".
+
+| Fix | Module | What changed | Tests |
+|---|---|---|---|
+| N1 total typing | `sql_tree`, `sql_preflight` | Every SQL expression has a type: text, number, or unknown. Literals, columns, CTE and subquery columns, `CAST` (text types give text, number types give a number, anything else unknown), `CASE` (all branches), compound branches, functions (a fixed table of text and number functions; any other function is unknown), parameters and blobs (unknown). A comparison, `BETWEEN`, `IN`, join key, `USING`/`NATURAL` key or `CASE x WHEN y` that puts a declared text column against anything not provably text is refused. Unknown counts as not text. A number literal against a text column is refused: quote it (`code = '10'`). | `test_fix_v01_rc16_findings.py`, `test_fix_v01_rc16_sql_corpus.py` |
+| N2 brackets | `sql_tree` | Every redundant bracket is removed on both sides before a row comparison or `IN` is classified: `((id, amount)) IN (SELECT id, amount ...)` passes and its text-against-number twin is refused. | `test_fix_v01_rc16_findings.py`, `test_fix_v01_rc16_sql_corpus.py` |
+| N3 write destination | `path_literals` | Only the exact write destination is a write: a literal is written only when every expression between it and the destination is part of the path itself (a join, `Path()`, `/`). A read nested anywhere inside a destination (`open(Path('a').read_text(), 'w')`, `to_csv(open('a'))`, `writeLines(con = readLines('a'))`) is a read, as in rc14. | `test_fix_v01_rc16_path_forms.py` |
+| N4 unresolved paths | `path_literals`, `check_contract` | A path built at run time that the scanner cannot resolve to literal strings is refused on any branch: a join or `Path()` call (Python `os.path.join`, `pathlib`, `/`, `joinpath`; R `file.path`, `here`, `fs::path`, `normalizePath`, `path.expand`) with a variable, an unknown function, a named argument (other than `sep`/`fsep`) or `collapse`, and string building (`+`, f-strings, `%`, `.format`, `paste`, `paste0`, `sprintf`, `glue`, `str_c`) whose literal part looks like a path. The repair: build it from string literals only, one literal path per file; a file chosen at run time must be one of the run's tables (`GATE_TABLE_<name>`). The run's own paths (`GATE_...` variables) count as resolved. | `test_fix_v01_rc16_findings.py`, `test_fix_v01_rc16_path_forms.py` |
+| N5 untyped files | `check_contract` | The settings extension list is dropped. Every non-code file the producer reads, traced or named by a literal path, that is not one of the run's typed tables must be declared in `producer.reads` (hashed), whatever its extension or lack of one (`lookup.hdf`, `lookup`). A file of rows (a table, data or compressed format, or any non-run file under `fixtures/` or `data/`) is refused even when declared. | `test_fix_v01_rc16_findings.py`, `test_fix_v01_rc16_path_forms.py` |
+| N6 parse failures | `path_literals` | The R parser is strict: an unclosed or mismatched bracket or an unterminated string makes the file unparseable, and the gate refuses it ("fix its syntax"), as it already did for Python. | `test_fix_v01_rc16_findings.py`, `test_fix_v01_rc16_path_forms.py` |
+| Docs | `docs/gates.md`, role docs | The rc16 rules and known limits below; the hashing wording (write-only opens are not hashed); the SQL Analyst's quoted-literal and "not provably text" notes; the Lead Designer's literal paths and declared files. | `test_fix_v01_rc16_docs.py` |
+
+## Known limits (rc16)
+
+These are logged, not fixed. Each entry says its class and what happens:
+
+- declared fail-closed refusals (each with a repair, not a wrong result): everything in the rc15 list; a number literal
+  against a text column (quote it); a text column against an expression of unknown type (a function outside the gate's
+  type table, a parameter, a blob, a cast to an unusual type: compare text with text, for example `CAST(x AS TEXT)`); a
+  path built from a variable, a named argument, `collapse` or `Path(__file__)` (build it from string literals only); a
+  non-code file of any extension read without being declared (declare it in `producer.reads`); a file of rows that is
+  not a run table, declared or not (convert it to a declared fixtures CSV); R code the strict parser cannot read (fix
+  its syntax);
+- structural limits (stated plainly; outside what a gate can decide from the project alone):
+  - 4b, a path computed at run time on a branch the fixtures never take: rc16 refuses every path-building call it cannot
+    resolve, so what remains is a path obtained without such a call (read from another file, built by `eval`/`parse`,
+    `do.call`, `getattr`, slicing or a string with no path-like literal part): it is neither hashed nor checked.
+    Mitigated by the fixture-coverage requirement (rows and no-rows runs, every stop and negative);
+  - 4c (A2), an honest but wrong explicit type (for example a quantity declared text, or a table declared as a settings
+    file): the gate takes the declaration as written. Mitigated by the independent R-A/R-B builds and the SQL Analyst's
+    independent query, which would all need to share the same misreading. Planned mitigation (future work, not built): a
+    locked, trusted data dictionary, maintained by the workflow's Data Dictionary role, as the type source;
+  - 4d, mutable external inputs off the fixture path (files outside the project root, a home-directory config, a network
+    or database connection, package behaviour): not bound;
+- residual gaps (stated plainly): inside the project, `.git`, bytecode caches and package libraries are ignored;
+  a file opened write-only is not hashed; the query runs with SQLite's own semantics on the declared types; the
+  expected-result comparison judges the rows.
