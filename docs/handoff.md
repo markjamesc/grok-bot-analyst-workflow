@@ -47,7 +47,7 @@ Gate runs (G0 included), captures, promotes, seals and closes are done by the Ga
 - Build each sent packet from the template as a new file; never send the template. G0 rejects `TEMPLATE` text, `{{placeholders}}` and the format's `<...>` placeholders.
 - A packet is answered only when the child's reply arrives and ends with `ANSWERED <PACKET_ID>` then `END_REPLY <SEND_ID> <nonce>`, and the Gate Runner's `gates.handoff intake` promotes it on a G0 PASS. A file appearing on disk is not a completed send.
 - Record send time, the packet hash, and the captured reply hash in the run ledger.
-- Name the output paths in each packet under EXPECTED OUTPUT. The child writes only to those paths.
+- Name the output paths in each packet under EXPECTED OUTPUT, in a directory of their own that does not exist yet or is empty (for example `work/risk_reviewer/<PACKET_ID>/`). `prepare` and `send-record` refuse a packet whose output directory already holds a file. The child writes only to those paths.
 - Check the reply against EXPECTED OUTPUT before the Gate Runner seals it.
 - A correction is a new packet with a `-vN` suffix that names what it supersedes.
 - When a packet is replaced (for example a sent packet that failed G0), mark the old row in `artifacts/packets/index.json` with `superseded_by` (the newer packet id), `superseded_reason` and `superseded_at` (ISO timestamp with zone). Never edit or reseal the old packet.
