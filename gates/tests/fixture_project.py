@@ -549,13 +549,41 @@ def reply_text(pid, produced=("artifacts/stage4/reviews/risk_reviewer_g4c.json",
     return body + (last if last is not None else f"ANSWERED {pid}") + "\n"
 
 
+def bind_texts(pid, body, rep):
+    """rc2 m11: every packet governed by this release is bound. A synthetic packet without SEND_ID gets this send's id and
+    nonce (as the runner's renderer adds them) and its reply gets the END_REPLY line, unless it already has one."""
+    import hashlib
+    from gates import reply_binding as RB
+    if "SEND_ID:" in body:
+        return body, rep
+    sid, nonce = f"{pid}-S000001", hashlib.sha256(pid.encode()).hexdigest()[:32]
+    out = []
+    for line in body.splitlines(keepends=True):
+        if line.startswith("REPLY ENDS WITH:"):
+            out.append(RB.contract_line(pid, sid, nonce) + "\n")
+            continue
+        out.append(line)
+        if line.startswith("PACKET_ID:"):
+            out.append(f"SEND_ID: {sid}\n")
+    if rep is not None and "END_REPLY" not in rep:
+        rep = rep.rstrip("\n") + "\n" + f"END_REPLY {sid} {nonce}\n"
+    return "".join(out), rep
+
+
 def add_packets(root, packets=None):
-    """One answered Stage 4 packet (G4c review) by default. packets: list of (id, packet text, status, reply text|None)."""
+    """One answered Stage 4 packet (G4c review) by default. packets: list of (id, packet text, status, reply text|None
+    [, {"pre_fix_history": True}]). rc2 m11: packets are bound (bind_texts) unless the row is marked pre-fix history."""
     packets = packets if packets is not None else [("CASE-4-01", packet_text(root, "CASE-4-01"), "answered", reply_text("CASE-4-01"))]
     rows = []
-    for pid, body, status, rep in packets:
+    for item in packets:
+        pid, body, status, rep = item[:4]
+        opt = item[4] if len(item) > 4 else {}
+        if not opt.get("pre_fix_history"):
+            body, rep = bind_texts(pid, body, rep)
         pr = wt(root, f"packets/grok/{pid}.md", body)
         row = {"id": pid, "path": pr["path"], "status": status, "sha256": pr["sha256"]}
+        if opt.get("pre_fix_history"):
+            row["pre_fix_history"] = True
         if rep is not None:
             row["reply"] = wt(root, f"replies/grok/{pid}_reply.md", rep)
         rows.append(row)

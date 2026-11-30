@@ -151,13 +151,16 @@ class EndReply(unittest.TestCase):
         self.assertEqual(c["Packet send ids and nonces unique"], "FAIL")
 
     def test_legacy_unbound_packet_unchanged(self):
+        # rc2 review m11 (stricter): an unbound packet passes G0 only when its index row is marked pre-fix history
         root = self.root
         F.wt(root, "work/risk_reviewer/L-1_review.json", "{}\n")
-        F.add_packets(root, [("L-1", packet_body(root, "L-1").replace("work/risk_reviewer/L-1_review.json", "work/risk_reviewer/L-1_review.json"),
-                              "answered", F.reply_text("L-1", produced=("work/risk_reviewer/L-1_review.json",)))])
+        F.add_packets(root, [("L-1", packet_body(root, "L-1"), "answered",
+                              F.reply_text("L-1", produced=("work/risk_reviewer/L-1_review.json",)), {"pre_fix_history": True})])
         rec = g0(root)
         self.assertEqual(rec["reply_binding"], "legacy")
-        self.assertEqual({x["check"]: x["result"] for x in rec["checks"]}["Packet L-1 reply ends with ANSWERED"], "PASS")
+        res = {x["check"]: x["result"] for x in rec["checks"]}
+        self.assertEqual(res["Packet L-1 reply ends with ANSWERED"], "PASS")
+        self.assertEqual(res["Packet L-1 pre-fix history packet"], "PASS")
 
     def test_shared_rule_matches_r_trimws(self):
         self.assertTrue(RB.end_reply_ok("x\nEND_REPLY s1 abcdefgh\n\t \n", "s1", "abcdefgh"))

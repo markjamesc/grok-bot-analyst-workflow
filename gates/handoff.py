@@ -803,8 +803,9 @@ def intake(root, pid, reply_bytes, expect, ledger=None, phase=None):
 def reply_binding(root, pid, fields, reply_bytes):
     """END_REPLY binding before anything is saved (item 3). Intake never fabricates or repairs a marker."""
     sid, nonce = RB.packet_binding(fields)
-    if not (sid or nonce) and _index(root).get(RB.INDEX_FLAG[0]) != RB.INDEX_FLAG[1]:
-        return {"bound": None, "note": "legacy packet without a binding"}
+    row = _row(_index(root), pid) or {}
+    if not (sid or nonce) and row.get("pre_fix_history") is True:
+        raise Stop(f"{pid} is marked pre-fix history; no new reply is taken in for it")   # rc2 review m11
     try:
         body = reply_bytes.decode("utf-8")
     except UnicodeDecodeError:

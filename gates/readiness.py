@@ -56,6 +56,10 @@ STAGE3_RULES = [
     (re.compile(r"^(?P<gid>G3S|G3K) PASS and current"), "first_candidate", "gate_record"),
     (re.compile(r"^No stale nested references"), "first_candidate", "ops"),
     (re.compile(r"^Decision fit"), "first_candidate", "receipts"),
+    # rc2 review m11: prerequisites classified per check, keyed to the check's own evidence, so a malformed existing
+    # file FAILs at once instead of showing PENDING while the design receipts are absent.
+    (re.compile(r"^Check contract"), "first_candidate", "contract"),
+    (re.compile(r"^Changed operative SQL"), "first_candidate", "g3s_manifest"),
     (re.compile(r"^Repair matrices"), "first_candidate", "repairs"),
     (re.compile(r"^Package manifest"), "prelock", "package_manifest"),
 ]
@@ -91,6 +95,10 @@ def _evidence_exists(root, stage, kind, m):
         return _exists(root, STAGE3_REVIEWS.get(m.group("label"), "")) if m else True
     if kind == "gate_record":
         return _exists(root, f"artifacts/gates/{m.group('gid')}.json") if m else True
+    if kind == "contract":
+        return _exists(root, "artifacts/stage3/check_contract.json")
+    if kind == "g3s_manifest":
+        return _exists(root, "artifacts/stage3/source_gates/manifest.json")
     if kind == "repairs":
         d = os.path.join(root, "artifacts/stage3/repairs")
         return os.path.isdir(d) and any(n.endswith(".json") for n in os.listdir(d))

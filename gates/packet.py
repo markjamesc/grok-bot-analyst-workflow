@@ -140,7 +140,7 @@ def g0(root):
                 if val in seen and seen[val] != p.get("id"):
                     dup.append(f"{p.get('id')} reuses the {'nonce' if seen is seen_n else 'send id'} of {seen[val]}")
                 seen.setdefault(val, p.get("id"))
-    if bound_run or seen_n:
+    if pk:
         g.add("Packet send ids and nonces unique", not dup, "; ".join(dup[:4]) if dup else "one send id and one nonce per send")
     for p in pk:
         if not isinstance(p, dict):
@@ -269,7 +269,15 @@ def _check_packet(g, root, p, all_ids, forbidden_strings, forbidden_prefixes, bo
     g.add(f"{lab} reply contract", f"ANSWERED {pid}" in rew and "produced files" in rew.lower(),
           f"REPLY ENDS WITH must require `ANSWERED {pid}` and a list of produced files")
     sid, nonce = RB.packet_binding(f)
-    if bound_run or sid or nonce:
+    # rc2 review m11: END_REPLY binding is required for every packet governed by this release, whatever the index flag
+    # says; only an index row marked pre_fix_history (an answered packet from before the fix) is exempt.
+    legacy = p.get("pre_fix_history") is True
+    if legacy:
+        g.add(f"{lab} pre-fix history packet", status in ("answered",) and not (sid or nonce),
+              "pre_fix_history is allowed only for an answered packet from before END_REPLY (no binding fields); "
+              "a new, sent or captured packet always needs its binding")
+    need = not legacy
+    if need or sid or nonce:
         okb, detb = RB.contract_ok(f)
         g.add(f"{lab} END_REPLY binding in the reply contract", okb, detb)
     expected = _list_paths(f.get("EXPECTED OUTPUT") or [])
@@ -280,7 +288,7 @@ def _check_packet(g, root, p, all_ids, forbidden_strings, forbidden_prefixes, bo
         sup = (f.get("SUPERSEDES") or [""])[0].strip()
         g.add(f"{lab} names what it supersedes", text(sup) and sup in all_ids and sup != pid, "SUPERSEDES: <earlier packet id in the index>")
     if status in ("captured", "answered"):
-        _check_reply(g, root, p, pid, lab, expected, (sid, nonce) if (bound_run or sid or nonce) else None)
+        _check_reply(g, root, p, pid, lab, expected, (sid, nonce) if (need or sid or nonce) else None)
 
 
 G5P_HISTORY_PREFIX = "G5P-"
