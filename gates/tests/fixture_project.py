@@ -279,9 +279,40 @@ def add_check_contract(root, gates, extra=None):
 
 def before_gate(root, gate_id):
     """The workflow step a good-path run takes right before a gate (FIX_PLAN_v01 item 1): the Stage 3 lock step runs
-    after G3S and G3K have PASSed, because the lock precheck and the receipt check now run the full readiness checks."""
+    after G3S and G3K have PASSed, because the lock precheck and the receipt check now run the full readiness checks.
+    FIX_PLAN_v01 item 5 (lock split): that step is the Gate Runner's technical lock; no owner approval is written."""
     if gate_id == "G3":
-        approve_design(root)
+        lock_design(root)
+    if gate_id in ("G5P", "G5", "G6"):
+        lock_stage4(root)
+
+
+def _technical_lock(root, stage):
+    """Lock the stage technically (gates.techlock); a current receipt is superseded first. Returns the receipt or None
+    when the tool refuses (a test of a broken project then sees the gate FAIL on the lock too)."""
+    from gates import techlock as TL
+    from gates import handoff as H
+    if os.path.exists(os.path.join(root, TL.RECEIPT[stage])):
+        if all(ok for _, ok, _ in TL.validate(root, stage)):
+            return rj(root, TL.RECEIPT[stage])
+        TL.supersede(root, stage, "re-lock after a change (test fixture)")
+    led = H.ledger_path(root)
+    try:
+        return TL.lock(root, stage, expect=H.ledger_prefix(led))
+    except TL.Refused:
+        return None
+
+
+def lock_design(root):
+    """The Stage 3 lock step: receipt views, the lock precheck, then the technical lock."""
+    from gates import lockprecheck as LP
+    render_receipt_views(root, "3")
+    LP.record(root, LP.run(root))
+    return _technical_lock(root, "3")
+
+
+def lock_stage4(root):
+    return _technical_lock(root, "4")
 
 
 def approve_design(root, text="Approved: design hash as listed", timestamp=None):
@@ -298,6 +329,7 @@ def approve_design(root, text="Approved: design hash as listed", timestamp=None)
                                                      "capture": owner_capture(root, "3", text, ts),
                                                      "receipt_precheck": RC.precheck_record(root, "3"),
                                                      "lockprecheck": LP.history_ref(root)})
+    _technical_lock(root, "3")   # item 5: the Stage 3 lock is technical; an approval present is validated as well
 
 
 def add_stage4_outputs(root, overrides=None):
@@ -377,6 +409,7 @@ def claims_ledger(root, claims=None):
 
 
 def add_stage5(root, claims=None):
+    lock_stage4(root)            # item 5: Stage 5 starts after the Stage 4 technical lock
     claims_ledger(root, claims)
     subj = ["artifacts/stage5_claims.json"] + list(DELIVERABLES)
     # Role-prefixed finding ids (case02 change A9): the two Stage 5 reviews never share a finding id.

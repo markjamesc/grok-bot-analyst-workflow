@@ -291,15 +291,17 @@ class StageGates(unittest.TestCase):
         self.assertFailsOn("G3K", r, "Repair count consistent with status")
 
     # ---------------------------------------------------------------- G3
-    def test_g3_owner_approval_missing(self):
+    # FIX_PLAN_v01 item 5 (lock split): Stage 3 is locked technically; the two tests below were "owner approval missing"
+    # and "design changed after approval". They now check the same two failures against the technical lock.
+    def test_g3_technical_lock_missing(self):
         r = self.copy()
-        os.remove(os.path.join(r, "artifacts/stage3_owner_approval.json"))
-        self.assertFailsOn("G3", r, "Owner approved the exact design hash")
+        os.remove(os.path.join(r, "artifacts/stage3_technical_lock.json"))
+        self.assertFailsOn("G3", r, "Stage 3 technical lock: receipt written by the lock tool")
 
-    def test_g3_design_changed_after_approval(self):
+    def test_g3_design_changed_after_technical_lock(self):
         r = self.copy()
         d = F.rj(r, "artifacts/stage3_grok_design.json"); d["note"] = "late edit"; F.wj(r, "artifacts/stage3_grok_design.json", d)
-        self.assertFailsOn("G3", r, "Owner approved the exact design hash")
+        self.assertFailsOn("G3", r, "Stage 3 technical lock: bound evidence current")
 
     def test_g3_placeholder_approval(self):
         r = self.copy()
@@ -412,7 +414,7 @@ class StageGates(unittest.TestCase):
         d["reconciliation"]["outputs"][0]["tolerance"] = {"fields": ["total"], "absolute_tolerance": 1e-6, "relative_tolerance": 0,
                                                        "rounding_reason": "R and SQL round the summed amount differently"}
         F.wj(r, "artifacts/stage3_grok_design.json", d)
-        F.approve_design(r)
+        # item 5: no owner approval at Stage 3 (lock split); the technical lock is made by before_gate below
         F.review(r, "artifacts/stage3/reviews/second_designer_compare.json", "second_designer", d["review_subjects"])
         F.review(r, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", d["review_subjects"])
         self.assertFailsOn("G3", r, "G3K PASS and current")  # G3K read the old design

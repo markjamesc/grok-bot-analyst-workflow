@@ -18,6 +18,8 @@ from decimal import Decimal, InvalidOperation
 
 from gates import check_contract as CC
 from gates import package as PKG
+from gates import techlock as TL
+from gates import feasibility_ruling as FR
 from gates import methodology as M
 from gates import procedure as P
 from gates import guards, reconcile, repair, sql_select_only
@@ -232,12 +234,23 @@ def g2f(root):
               "question feasibility equals its weakest term, or an owner_decision records the ruling"
               + (f"; weaker terms: {below}" if below else ""))
     needs_owner = any(isinstance(q, dict) and q.get("feasibility") in ("partly", "no") for q in qs) or bool(weak_terms)
+    # FIX_PLAN_v01 item 5/7: a conditional 2F ruling captured at the Stage 2 lock lets limits within the owner's stated
+    # conditions proceed without pause; anything outside them escalates to the owner (owner_decision, as before).
+    present, valid, conds, rdet = FR.load(g)
+    if present:
+        g.add("Owner's conditional 2F ruling captured at the Stage 2 lock", valid, rdet)
     if needs_owner:
         od = fz.get("owner_decision")
-        g.add("Owner decision on partly/no", approval_ok(od) and isinstance(od, dict) and od.get("decision") in ("proceed", "stop"),
-              "owner_decision {decision: proceed|stop, approval_text, approval_timestamp} required when any answer is partly or no")
-        if isinstance(od, dict) and od.get("decision") == "stop":
-            g.add("Owner decided to proceed", False, "owner chose stop")
+        esc = FR.outside(qs, conds) if valid else None
+        if valid and not esc:
+            g.add("Limits within the owner's stated 2F conditions proceed", True,
+                  f"every partly/no limit is within the ruling ({rdet}); no pause")
+        else:
+            g.add("Owner decision on partly/no", approval_ok(od) and isinstance(od, dict) and od.get("decision") in ("proceed", "stop"),
+                  "owner_decision {decision: proceed|stop, approval_text, approval_timestamp} required when any answer is partly or no"
+                  + (f"; outside the owner's stated conditions, escalate to the owner: {esc}" if esc else ""))
+            if isinstance(od, dict) and od.get("decision") == "stop":
+                g.add("Owner decided to proceed", False, "owner chose stop")
     review_checks(g, "artifacts/stage2f/reviews/risk_reviewer_feasibility.json", "risk_reviewer", [FEASIBILITY], "Risk Reviewer feasibility")
     return g.result()
 
@@ -473,8 +486,14 @@ def g3_core_checks(g):
 
 
 def g3_lock_checks(g):
-    """The lock checks of G3 (approval); kept apart from the readiness checks, which never include them."""
+    """The lock checks of G3; kept apart from the readiness checks, which never include them.
+    FIX_PLAN_v01 item 5 (lock split): Stage 3 is locked technically by the Gate Runner (gates.techlock) after every check
+    passes; no owner approval is needed. An owner approval file that is present is still validated in full (a fabricated
+    or stale "owner approved" record FAILs; it never substitutes for the technical lock)."""
     root = g.root
+    TL.gate_checks(g, "3")
+    if not os.path.exists(os.path.join(root, "artifacts/stage3_owner_approval.json")):
+        return
     ap = g.load("artifacts/stage3_owner_approval.json", "Owner design approval") or {}
     cur_design = ref_of(root, R_STEP["G3"][1])["sha256"]
     cur_grok = ref_of(root, GROK_DESIGN)["sha256"]
@@ -837,6 +856,8 @@ def _design_and_outputs(g):
     o = g.load(OUTPUTS, "Stage 4 outputs record") or {}
     ok3, det3, _ = gate_record_current(g.root, "G3")
     g.add("G3 PASS and current (design locked)", ok3, det3)
+    bad3 = [f"{n}: {d}" for n, ok, d in TL.validate(g.root, "3") if not ok]
+    g.add("Stage 3 technical lock valid", not bad3, f"{bad3[:3]}" if bad3 else "valid; bound evidence current")
     snapshot_binding_checks(g, g.root, o)
     return d, o
 
@@ -1059,6 +1080,7 @@ def sealed_evidence(root):
 
 def g5(root):
     g = Gate("G5", root)
+    TL.gate_checks(g, "4")
     r5 = r_stage_checks(g, "finish")
     ok4, det4, _ = gate_record_current(root, "G4d")
     g.add("G4d PASS and current (release)", ok4, det4)
@@ -1399,6 +1421,7 @@ def g5p(root, ledger=CLAIMS):
     """G5P: the G5 claim and content checks on any claims ledger (e.g. a child's reply before placement). Writes nothing unless run
     through gates.run with a record; no R, review or G4d checks. A clean G5P means these G5 checks will pass on the placed ledger."""
     g = Gate("G5P", root)
+    TL.gate_checks(g, "4")    # FIX_PLAN_v01 item 5: Stage 5 starts only after the Stage 4 technical lock
     # repair round 4: the ledger's hash is taken from the same read that is parsed (Gate.load), and compared again at the end
     c = g.load(ledger, "Claims ledger") or {}
     ledger_start = dict(getattr(g, "last_loaded", None) or ref_of(root, ledger))
@@ -1449,6 +1472,7 @@ def _t(rec):
 
 def g6(root):
     g = Gate("G6", root)
+    TL.gate_checks(g, "4")
     recs, refs = {}, {}
     for gid in CHAIN:
         ok, det, ref, rec = gate_record_read(root, gid)   # repair round 4: verdict, hash and inputs from one read

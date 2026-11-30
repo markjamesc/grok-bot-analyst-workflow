@@ -37,8 +37,10 @@ GROK_DESIGN = "artifacts/stage3_grok_design.json"
 LOCKED_DESIGN = "artifacts/stage3_locked_design.json"
 NOT_COUNTED = {
     "G4a": {"G3 PASS and current (design locked)": "the design is being locked now",
+            "Stage 3 technical lock valid": "the technical lock is made after this precheck",
             "Stage 4 snapshot is the one G3S checked": "no Stage 4 run exists before the lock"},
     "G4b": {"G3 PASS and current (design locked)": "the design is being locked now",
+            "Stage 3 technical lock valid": "the technical lock is made after this precheck",
             "Stage 4 snapshot is the one G3S checked": "no Stage 4 run exists before the lock",
             "G4a PASS and current": "the mirror G4a run is not a recorded gate run"},
 }

@@ -65,8 +65,10 @@ class Round2(unittest.TestCase):
         counted = {c["check"] for c in rec["checks"] if c["counted"]}
         self.assertIn("Fixture F1 ra matches worked answer", counted)
         self.assertIn("summary: ra vs rb exact match", counted)
+        # item 5: the Stage 3 technical lock is made after this precheck, so its G4a/G4b check is not counted here
         self.assertEqual({c["check"] for c in rec["checks"] if not c["counted"]},
-                         {"G3 PASS and current (design locked)", "Stage 4 snapshot is the one G3S checked", "G4a PASS and current"})
+                         {"G3 PASS and current (design locked)", "Stage 4 snapshot is the one G3S checked", "G4a PASS and current",
+                          "Stage 3 technical lock valid"})
 
     def test_c9_bare_float_fixture_tolerance_fails_and_no_card(self):
         r = self.c.copy()
@@ -106,7 +108,7 @@ class Round2(unittest.TestCase):
 
     def test_c9_approval_tool_refuses_without_current_precheck(self):
         r = self.c.copy()
-        os.remove(os.path.join(r, AP.APPROVAL["3"]))
+        self.assertFalse(os.path.exists(os.path.join(r, AP.APPROVAL["3"])))  # item 5: Stage 3 owner approval is optional; when present it is validated in full
         self.edit(r, SG.GROK_DESIGN, lambda d: d["fixtures"][0].update(tolerance=1e-9))
         F.render_receipt_views(r, "3")
         LP.record(r, LP.run(r))
@@ -119,25 +121,31 @@ class Round2(unittest.TestCase):
 
     def test_c9_design_changed_after_precheck_fails_g3(self):
         r = self.c.copy()
+        F.approve_design(r)  # item 5: Stage 3 owner approval is optional; when present it is validated in full
         self.edit(r, SG.GROK_DESIGN, lambda d: d.update(note="edited after the lock precheck"))
         rec = run_gate("G3", r, record=False)
         self.assertEqual(check_result(rec, AP_LP)["result"], "FAIL")
 
     def test_c9_approval_citing_no_precheck_fails_g3(self):
         r = self.c.copy()
+        F.approve_design(r)  # item 5: Stage 3 owner approval is optional; when present it is validated in full
         self.edit(r, AP.APPROVAL["3"], lambda d: d.pop("lockprecheck"))
         rec = run_gate("G3", r, record=False)
         self.assertEqual(check_result(rec, AP_LP)["result"], "FAIL")
 
     def test_c9_precheck_after_approval_fails_g3(self):
         r = self.c.copy()
+        F.approve_design(r)  # item 5: Stage 3 owner approval is optional; when present it is validated in full
         self.edit(r, AP.APPROVAL["3"], lambda d: d.update(approval_timestamp="2026-01-01T00:00:00Z"))
         rec = run_gate("G3", r, record=False)
         self.assertIn("is not before", check_result(rec, AP_LP)["detail"])
         self.assertEqual(rec["result"], "FAIL")
 
     def test_c9_base_g3_passes_with_precheck(self):
-        rec = run_gate("G3", self.c.copy(), record=False)
+        r = self.c.copy()
+        self.assertEqual(run_gate("G3", r, record=False)["result"], "PASS")   # item 5: no owner approval needed
+        F.approve_design(r)  # item 5: Stage 3 owner approval is optional; when present it is validated in full
+        rec = run_gate("G3", r, record=False)
         self.assertEqual(rec["result"], "PASS", failed(rec))
         self.assertEqual(check_result(rec, AP_LP)["result"], "PASS")
 

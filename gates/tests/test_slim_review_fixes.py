@@ -288,11 +288,13 @@ class Stage35Approvals(unittest.TestCase):
 
     def test_design_approval_without_owner_capture_fails(self):
         r = self.copy()
+        F.approve_design(r)  # item 5: Stage 3 owner approval is optional; when present it is validated in full
         ap = F.rj(r, AP.APPROVAL["3"]); ap.pop("capture"); F.wj(r, AP.APPROVAL["3"], ap)
         self.assertIn("Owner design approval: owner's own words captured", failed(run_gate("G3", r, record=False)))
 
     def test_design_approval_minute_precision_fails(self):
         r = self.copy()
+        F.approve_design(r)  # item 5: Stage 3 owner approval is optional; when present it is validated in full
         ap = F.rj(r, AP.APPROVAL["3"]); ap["approval_timestamp"] = ap["approval_timestamp"][:16] + "Z"; F.wj(r, AP.APPROVAL["3"], ap)
         self.assertIn("Owner design approval: timestamp with seconds equals the capture time", failed(run_gate("G3", r, record=False)))
 
@@ -315,7 +317,7 @@ class Stage35Approvals(unittest.TestCase):
 
     def test_approval_tool(self):
         r = self.copy()
-        os.remove(os.path.join(r, AP.APPROVAL["3"]))
+        self.assertFalse(os.path.exists(os.path.join(r, AP.APPROVAL["3"])))  # item 5: Stage 3 owner approval is optional; when present it is validated in full
         ts = F._now_ts()
         AP.capture(r, "3", "A3-90", ts, b"Refused: I do not approve this design.", "REHEARSAL MOCK")
         AP.capture(r, "3", "A3-91", ts, b"Approved: design as listed.", "REHEARSAL MOCK")

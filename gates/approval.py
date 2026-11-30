@@ -65,15 +65,17 @@ def _stage2_lock_time(root):
     return SH.parse_ts(c.get("timestamp")) if c else None
 
 
-def _stage3_approval_time(root):
-    ap, err = load_json_strict(os.path.join(root, APPROVAL["3"]))
-    return SH.parse_ts(ap.get("approval_timestamp")) if isinstance(ap, dict) else None
+def _stage4_lock_time(root):
+    from gates import techlock as TL
+    return TL.lock_time(root, "4")
 
 
 def previous_stage_time(root, stage):
     """(time, basis): when the previous stage was done. The R run_state completion of the previous step when recorded;
-    Stage 3 also never earlier than the Stage 2 owner lock capture. Without R run_state, Stage 5 falls back to the Stage 3
-    owner approval. None when nothing records it (the approval then FAILs)."""
+    Stage 3 also never earlier than the Stage 2 owner lock capture. Without R run_state, Stage 5 uses the time of a valid
+    Stage 4 technical lock (FIX_PLAN_v01 item 5: the old fallback to the Stage 3 owner approval is removed; G5, G5P and G6
+    also require the valid Stage 4 technical lock itself). None when nothing records it
+    (the approval then FAILs)."""
     r = prior_step_completed_at(root, stage)
     if stage == "3":
         cands = [(t, b) for t, b in ((r, f"R {PRIOR_STEP[stage]} completion"), (_stage2_lock_time(root), "Stage 2 owner lock"))
@@ -81,8 +83,8 @@ def previous_stage_time(root, stage):
         return max(cands, key=lambda x: x[0]) if cands else (None, "nothing records Stage 2 as done")
     if r is not None:
         return r, f"R {PRIOR_STEP[stage]} completion"
-    t = _stage3_approval_time(root)
-    return (t, "Stage 3 owner approval") if t is not None else (None, "nothing records Stage 4 as done")
+    t = _stage4_lock_time(root)
+    return (t, "Stage 4 technical lock") if t is not None else (None, "nothing records Stage 4 as done")
 
 
 def read_capture(root, ref):
