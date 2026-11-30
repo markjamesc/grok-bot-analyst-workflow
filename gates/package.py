@@ -5,9 +5,11 @@ The manifest is generated, never typed: every operative file of the stage packag
 bind by {path, sha256}, every file named in their text, the G3S manifest and its SQL, fixtures, receipt views), with its
 hash, kind, logical name (the path without its _vNN), version and the files it depends on. From it:
   - the reference lint walks the whole dependency closure (an indirect reference two files deep is checked like a
-    direct one) and FAILs any reference to another version of an operative file, or to a versioned file that does not
-    exist. Lines that say a path was superseded, replaced or is history, and SQL authorship/history header comments, may
-    name an older version (historical labels never trigger a round);
+    direct one) and FAILs any reference to another version of an operative file, or to a file (versioned or not) that
+    does not exist. rc2 review M8: the closure starts from every operative root (receipts, G3S manifest, the review
+    conclusions, the check contract, repair matrices); only a token with an explicit marker right before it
+    ("historical: <path>", "superseded: <path>", "[historical] <path>") and the leading SQL authorship/history header
+    comment block may name an older version (historical labels never trigger a round);
   - decision outputs (fixture worked answers and the design's decision_outputs) must carry no display or provenance
     labels (versioned file names, project paths);
   - changed operative SQL must have a G3S rerun on its current bytes;
@@ -30,6 +32,7 @@ from gates.common import FAIL, PASS, load_json_strict, now_utc, ref_of, safe_rel
 
 MANIFEST = {"3": "artifacts/stage3/package_manifest.json"}
 REPAIRS = "artifacts/stage3/repairs"
+CONTRACT = "artifacts/stage3/check_contract.json"
 ROOTS3 = ("artifacts/stage3_locked_design.json", "artifacts/stage3_grok_design.json", "artifacts/stage3/source_gates/manifest.json")
 REVIEWS3 = ("artifacts/stage3/reviews/second_designer_compare.json", "artifacts/stage3/reviews/risk_reviewer_red_team.json",
             "artifacts/stage3/reviews/risk_reviewer_source_gates.json")
@@ -37,7 +40,11 @@ SKIP_PREFIXES = ("artifacts/operations/", "artifacts/gates/", "artifacts/handoff
                  "artifacts/stage3/lockprecheck")
 TOKEN = re.compile(r"(?<![\w/.-])((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+?_v(\d+)\.[A-Za-z0-9]+)(?![\w/])")
 PATHISH = re.compile(r"(?<![\w/.-])((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9]+)(?![\w/])")
-HISTORICAL_LINE = re.compile(r"supersed|replaced by|replaces\b|history|historical", re.IGNORECASE)
+# rc2 review M8: a reference is historical only when an explicit marker stands right before the token on the same line
+# ("history: <path>", "historical: <path>", "superseded: <path>", "[historical] <path>", "[superseded] <path>"); a word
+# such as "history"
+# anywhere on the line no longer exempts the whole line.
+HISTORICAL_MARK = re.compile(r"(?:\[(?:historical|superseded)\]|\b(?:history|historical|superseded):)\s*[`'\"(]?$", re.IGNORECASE)
 SQL_HEADER = re.compile(r"^\s*--.*\b(author|authored|written|history|historical|previous|origin|originally|changelog|revision)\b",
                         re.IGNORECASE)
 LABEL_IN_OUTPUT = re.compile(r"(?:[A-Za-z0-9_.-]+_v\d+\.[A-Za-z0-9]+)|(?:\b(?:docs|work|artifacts|sql|fixtures|packets)/)")
@@ -96,17 +103,39 @@ def _skip(rel):
 
 
 def _historical(rel, line, lineno, body_lines):
-    if HISTORICAL_LINE.search(line):
-        return True
+    """Whole-line exemption: only the plan-allowed historical SQL authorship header (the leading comment block)."""
     if rel.endswith(".sql") and SQL_HEADER.match(line):
         # only the leading comment block counts as the authorship header
         return all(x.strip() == "" or x.lstrip().startswith("--") for x in body_lines[:lineno])
     return False
 
 
+def _marked_historical(line, start):
+    """True when an explicit historical marker stands right before the token that starts at `start` (rc2 review M8)."""
+    return bool(HISTORICAL_MARK.search(line[:start]))
+
+
+_TOOL_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _tool_file(p):
+    """A reference to this tool's own source (e.g. a view's "rendered by gates/receipt.py"), resolved in the tool repo."""
+    return p.startswith("gates/") and os.path.isfile(os.path.join(_TOOL_ROOT, p))
+
+
+def roots(root, stage="3"):
+    """Every operative root of the Stage 3 package: the receipts and G3S manifest, the review conclusions, the check
+    contract and the repair matrices (rc2 review M8: closure starts from all operative files, reviews included)."""
+    rs = list(ROOTS3) + list(REVIEWS3) + [CONTRACT]
+    rdir = os.path.join(root, REPAIRS)
+    if os.path.isdir(rdir):
+        rs += sorted(f"{REPAIRS}/{n}" for n in os.listdir(rdir) if n.endswith(".json"))
+    return [r for r in rs if safe_rel(root, r) and os.path.isfile(os.path.join(root, r))]
+
+
 def closure(root, stage="3"):
     """{path: {"deps": [...], "bound": bool}} for every file reachable from the stage roots (JSON refs + text names)."""
-    todo = [(r, True) for r in ROOTS3 if safe_rel(root, r) and os.path.isfile(os.path.join(root, r))]
+    todo = [(r, True) for r in roots(root, stage)]
     seen = {}
     while todo:
         rel, bound = todo.pop(0)
@@ -127,6 +156,8 @@ def closure(root, stage="3"):
                     continue
                 for m in PATHISH.finditer(line):
                     p = m.group(1)
+                    if _marked_historical(line, m.start(1)):
+                        continue
                     if safe_rel(root, p) and os.path.isfile(os.path.join(root, p)):
                         deps.append((p, False))
         seen[rel] = {"deps": sorted({d for d, _ in deps}), "bound": bound}
@@ -173,9 +204,11 @@ def lint(root, stage="3", manifest=None):
         for i, line in enumerate(lines):
             if _historical(rel, line, i, lines):
                 continue
+            seen_tok = set()
             for m in TOKEN.finditer(line):
                 p = m.group(1)
-                if p == rel:
+                seen_tok.add(m.start(1))
+                if p == rel or _marked_historical(line, m.start(1)):
                     continue
                 lg = logical(p)
                 cur = current.get(lg)
@@ -184,6 +217,14 @@ def lint(root, stage="3", manifest=None):
                     out.append({"file": rel, "line": i + 1, "names": p, "current": cur, "problem": "stale reference to another version"})
                 elif cur is None and not exists and "/" in p:
                     out.append({"file": rel, "line": i + 1, "names": p, "current": None, "problem": "versioned file does not exist"})
+            # rc2 review M8: every operative dependency is validated, versioned or not; a dangling path FAILs
+            for m in PATHISH.finditer(line):
+                p = m.group(1)
+                if m.start(1) in seen_tok or p == rel or _marked_historical(line, m.start(1)) or version(p) is not None:
+                    continue
+                full = safe_rel(root, p)
+                if (full is None or not os.path.exists(full)) and not _tool_file(p):
+                    out.append({"file": rel, "line": i + 1, "names": p, "current": None, "problem": "referenced file does not exist"})
     return out
 
 
@@ -289,6 +330,8 @@ def dependents(root, changed, stage="3"):
     while todo:
         x = todo.pop()
         for y in rev.get(x, ()):
+            if y.startswith(REPAIRS + "/"):
+                continue        # the repair matrices and recheck records are the repair's own records, not dependents
             if y not in out and y not in changed:
                 out.add(y)
                 todo.append(y)

@@ -786,8 +786,9 @@ def assembled_version_checks(g, root, s3, d):
     """Slimming review change 8 (case02 FR-01: the assembled deliverables still named the v02 design files after the
     design was locked at a later version; the Risk Reviewer caught it, G3 did not). Every versioned docs/stage3 path
     named INSIDE an assembled design file (deliverables, stage records, review subjects, the design receipts) carries the
-    locked design version (fixture files: the fixture version). A line that says the path was superseded or replaced, or
-    that it is history, may name an older version. The file-name check of case02 change A7 stays as it is."""
+    locked design version (fixture files: the fixture version). rc2 review M8: a path may name an older version only with
+    an explicit marker right before it ("history: <path>", "superseded: <path>", "[historical] <path>"); a word such as
+    "superseded" elsewhere on the line no longer exempts it. The file-name check of case02 change A7 stays as it is."""
     s3 = s3 if isinstance(s3, dict) else {}
     dv, fv = _version_number(s3.get("design_version")), _version_number(s3.get("fixture_version"))
     wrong, unreadable = [], []
@@ -803,9 +804,9 @@ def assembled_version_checks(g, root, s3, d):
             continue   # binary files name no paths
         g.use(rel)
         for line in body.splitlines():
-            if SUPERSEDE_LINE.search(line):
-                continue
             for m in VERSIONED_STAGE3_REF.finditer(line):
+                if PKG._marked_historical(line, m.start(1)):
+                    continue        # rc2 review M8: only an explicit marker right before the path, never a whole line
                 want = fv if "/fixtures/" in m.group(1) else dv
                 if want is not None and int(m.group(2)) != want:
                     wrong.append(f"{rel} names {m.group(1)} (locked v{want:02d})")
