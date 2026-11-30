@@ -257,11 +257,24 @@ def add_stage3(root, sql_overrides=None):
                   {"kind": "duplicate_join", "fixture": "F1", "flips": "a duplicated customer row would double c2's total to 14"}],
               "review_subjects": ["artifacts/stage3_grok_design.json", "artifacts/stage3_locked_design.json"]}
     wj(root, "artifacts/stage3_grok_design.json", design)
+    add_check_contract(root, gates)
     subj = design["review_subjects"]
     review(root, "artifacts/stage3/reviews/second_designer_compare.json", "second_designer", subj)
     review(root, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", subj)
     review(root, "artifacts/stage3/reviews/risk_reviewer_source_gates.json", "risk_reviewer",
            ["artifacts/stage3/source_gates/manifest.json"] + [g["sql"]["path"] for g in gates])
+
+
+def add_check_contract(root, gates, extra=None):
+    """Synthetic check contract (FIX_PLAN_v01 item 4): every rule names its producer, columns, consumer, stage, scope."""
+    checks = [{"id": f"C_{g['id']}", "rule": f"{g['check']} check on the frozen snapshot", "producer": {"path": g["sql"]["path"]},
+               "columns": ["violations"], "consumer": "G3S", "stage": "3", "scope": "snapshot",
+               "failing_example": "one violating row makes the gate FAIL", "kind": "check"} for g in gates]
+    checks.append({"id": "STOP_negative_amount", "rule": "stop when any amount is negative", "producer": {"path": gates[0]["sql"]["path"]},
+                   "columns": ["violations"], "consumer": "Stage 4 implementation", "stage": "4", "scope": "snapshot",
+                   "failing_example": "an order with amount -1 stops the run", "kind": "stop"})
+    checks += list(extra or [])
+    return wj(root, "artifacts/stage3/check_contract.json", {"checks": checks})
 
 
 def before_gate(root, gate_id):

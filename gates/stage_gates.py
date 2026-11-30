@@ -16,6 +16,8 @@ import os
 import re
 from decimal import Decimal, InvalidOperation
 
+from gates import check_contract as CC
+from gates import package as PKG
 from gates import methodology as M
 from gates import procedure as P
 from gates import guards, reconcile, repair, sql_select_only
@@ -458,6 +460,8 @@ def g3_core_checks(g):
     design_version_checks(g, _plain(R_STEP["G3"][1], g))
     assembled_version_checks(g, root, _plain(R_STEP["G3"][1], g), d)
     stale_nested_ref_checks(g, root, "design")
+    PKG.package_checks(g)          # FIX_PLAN_v01 item 4: manifest-backed reference lint, decision labels, G3S rerun
+    CC.contract_checks(g, d)       # FIX_PLAN_v01 item 4: check contract (producers, scopes, overbroad stops)
     review_checks(g, "artifacts/stage3/reviews/second_designer_compare.json", "second_designer", subj, "Second Designer compare")
     review_checks(g, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", subj, "Risk Reviewer red-team")
     review_checks(g, "artifacts/stage3/reviews/risk_reviewer_source_gates.json", "risk_reviewer",
