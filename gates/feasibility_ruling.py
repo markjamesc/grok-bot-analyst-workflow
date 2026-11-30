@@ -30,6 +30,9 @@ one, `limit` equal to the owner's stated limit. A question answered partly/no is
 weakest term and every weak term is within. An explicit owner_decision "stop" is always honoured (G2F FAILs).
 Anything else escalates: G2F then requires the owner's own decision captured in his words (owner_decision_checks).
 A ruling that is present but not valid FAILs G2F (never ignored). The weakest-term rule is unchanged.
+rc8 (review recheck v07, B1): the bound is read with one fixed grammar (parse_owner_bound): a supported comparator phrase
+next to digits with an optional %, or 'N out of M' in digits, as the one numeric expression of the limit. Number words,
+spelled-out percent, other ratio forms, a second number or glued suffixes make the ruling invalid (it escalates).
 """
 from __future__ import annotations
 

@@ -135,11 +135,23 @@ G3S and G3K are Stage 3 gates and must PASS before G3 locks the design. G3K is P
 
 | Finding | Module | What changed | Test |
 |---|---|---|---|
-| SQL typing collision | `sql_preflight`, `check_contract` | rc6 pooled every column name across tables, so a descriptive text column (`labels.value` = "red") turned another table's amounts (`orders.value`) into text. rc7 types each table's column on its own (rc5) and pools a name as text across tables only when some table holds it as an identifier-like MIXED column (plain numbers next to other text, such as "001" next to "1"), so id joins keep matching. `text_columns` and `numeric_columns` accept `table.column`; a declared numeric column must hold only plain numbers; a result mismatch names any numeric column typed as text by pooling. | `test_fix_v01_rc7_sql_typing.py` |
-| B1 share scale | `feasibility_ruling` | The owner's share is converted to a fraction of 1 (10% -> 0.10; 3 out of 100 -> 0.03; a decimal under 1 with a share word -> itself) and a share measurement is recorded as `{"count": n, "of": d}`, compared as n/d. A bare number for a share measure, or a malformed {count, of}, does not proceed (the limit escalates). Counts are unchanged. | `test_fix_v01_rc7_b1_share_scale.py` |
-| M6 package and folder lookups | `check_contract` | Package `__init__.py` files are hashed; a module or relative path found both from the producer's folder and from the project root is hashed in both places; a computed dependency is accepted when `producer.helpers` lists the files it loads, and then every code file (.R, .Rmd, .py, .sql) under the producer's folder is hashed too. Without helpers a computed dependency still fails; a missing literal dependency always fails. | `test_fix_v01_rc7_m6_closure.py` |
+| SQL typing collision | `sql_preflight`, `check_contract` | (Superseded by rc8: no inference.) rc6 pooled every column name across tables, so a descriptive text column (`labels.value` = "red") turned another table's amounts (`orders.value`) into text. rc7 types each table's column on its own (rc5) and pools a name as text across tables only when some table holds it as an identifier-like MIXED column (plain numbers next to other text, such as "001" next to "1"), so id joins keep matching. `text_columns` and `numeric_columns` accept `table.column`; a declared numeric column must hold only plain numbers; a result mismatch names any numeric column typed as text by pooling. | `test_fix_v01_rc7_sql_typing.py` |
+| B1 share scale | `feasibility_ruling` | (rc8 replaces the wording reader with a fixed grammar.) The owner's share is converted to a fraction of 1 (10% -> 0.10; 3 out of 100 -> 0.03; a decimal under 1 with a share word -> itself) and a share measurement is recorded as `{"count": n, "of": d}`, compared as n/d. A bare number for a share measure, or a malformed {count, of}, does not proceed (the limit escalates). Counts are unchanged. | `test_fix_v01_rc7_b1_share_scale.py` |
+| M6 package and folder lookups | `check_contract` | (Superseded by rc8: folder-tree hash, parsing only warns.) Package `__init__.py` files are hashed; a module or relative path found both from the producer's folder and from the project root is hashed in both places; a computed dependency is accepted when `producer.helpers` lists the files it loads, and then every code file (.R, .Rmd, .py, .sql) under the producer's folder is hashed too. Without helpers a computed dependency still fails; a missing literal dependency always fails. | `test_fix_v01_rc7_m6_closure.py` |
 | M9 superseded drafts | `handoff.packet_closed`, `handoff child-stopped` | A superseded draft is not closed (a packet is delivered before its send is recorded): it reserves its directories until `child-stopped` records that its child is stopped or never started, or its reply is captured. | `test_fix_v01_rc7_m9_draft_reservation.py` |
 | Docs | `docs/gates.md`, `docs/handoff.md`, role docs | The known-limits intro states each limit's class and effect (rc6 said all non-forgery limits escalate). | `test_fix_v01_rc7_docs.py` |
+
+## Review fixes (release candidate rc8)
+
+rc8 replaces three heuristics (number words, type inference, dependency tracing) with explicit declarations that fail
+closed.
+
+| Finding | Module | What changed | Test |
+|---|---|---|---|
+| B1 fixed bound grammar | `feasibility_ruling` | rc7 read "3 out of a million" as a share but could not read "a million", so the bound fell back to 3 and 20 of 100 passed. rc8 reads the owner's bound with one fixed grammar: a comparator phrase from the supported list next to digits with an optional `%` (`10%`, `10`, `1,000`), or `N out of M` with both in digits. The limit holds exactly that one numeric expression. Anything else (a number word such as `a million`, `ten`, `half` or `dozen`; `percent` spelled out; `per`, `of every` or `in every` ratios; a second number; a number glued to letters such as `10k`) makes the ruling invalid, so every partly/no limit escalates to the owner and his captured decision governs. `10%` is the share 0.10 and `3 out of 100` the share 0.03; a plain number is a count or amount; a plain number next to a share word (share, rate, percent, ...) is ambiguous and invalid (rc6/rc7 read a decimal next to a share word as a share; rc8 does not). | `test_fix_v01_rc8_b1_fixed_grammar.py` |
+| SQL declared types | `sql_preflight`, `check_contract` | No inference within or across tables: every fixture column is text unless the run declares it in `numeric_columns` as `"table.column"` (a bare name is refused; the column must exist in the run's tables and hold only plain numbers). Text is compared exactly ("001" is not "1", no trim). A query whose result on the fixture changes when the undeclared plain-number cells are read as numbers (a numeric comparison, range, `MIN`/`MAX`, numeric literal, or the same on a wrapped column such as `COALESCE(x, 0) > 10`) is refused, naming the columns: declare them or compare them as text. Equality reads the same both ways, so joins and text comparisons need no declaration. `text_columns` is still accepted and changes nothing. | `test_fix_v01_rc8_sql_declared_types.py` |
+| M6 folder-tree hash | `check_contract` | `producer_sha256` is declared, not traced: the producer, every code file (.R, .Rmd, .py, .sql) under the producer's folder tree, every file in `producer.helpers`, and every code file under the contract's `helper_roots` folders (top-level `helper_roots` [folders] in `check_contract.json`). `source()`/import calls are parsed only to warn (a PASS check "code producer loads outside the hashed files (warning only)" lists a local file named outside the hashed set, a named file that does not exist, or a computed load); parsing never refuses. A stray or unfinished script in the folder only changes the hash. A producer in the project root is refused (put it in its own folder). Get the value with `python3 -m gates.check_contract closure <root> <producer> [helper ...] [--helper-root DIR ...]`. | `test_fix_v01_rc8_m6_folder_hash.py` |
+| Docs | `docs/gates.md`, role docs | The rc8 rules and known limits below; the role docs name the bound grammar, `numeric_columns` with `table.column`, and the folder-tree hash. | `test_fix_v01_rc8_docs.py` |
 
 ## Known limits (rc5)
 
@@ -152,32 +164,38 @@ accurate for the dependency and typing limits.
 
 ## Known limits (rc7)
 
-These are logged, not fixed. Each entry says what it needs and what happens:
-- forged records (adversarial only): recorded code-producer outputs; ledger forgery;
-- deliberate restrictions that never pass a wrong result: unrecognised bound wording, ambiguous share wording and bare
-  measure names make the ruling invalid, so the limit escalates to the owner, whose captured decision then governs;
-- declaration duties, where an omitted declaration could leave a stale or mistyped fixture result: code loaded other than
-  by the literal calls the reader follows, outside the producer's folder and not listed in `producer.helpers`; a column
-  name pooled as an identifier that is a number in another table (the mismatch message names it; declare
-  `numeric_columns`).
+Superseded by the rc8 list below. rc7 said unrecognised bound wording always escalates, but "3 out of a million" was read
+with a wrong scale; and its typing and dependency limits relied on name pooling and call tracing, which rc8 removes.
+
+## Known limits (rc8)
+
+These are logged, not fixed. Each entry says its class and what happens:
+- forged records (class b, adversarial only): recorded code-producer outputs; ledger forgery;
+- deliberate restrictions, which fail closed and never pass a wrong result: owner wording outside the fixed bound grammar
+  and bare measure names make the 2F ruling invalid, so the limit escalates to the owner, whose captured decision then
+  governs; a SQL query that reads undeclared text as numbers is refused; a code producer in the project root is refused;
+- declaration duties (class b, a misdeclaration): a code file loaded from outside the producer's folder tree that is
+  neither in `producer.helpers` nor under `helper_roots`; a data file a producer reads (not code), unless listed in
+  `producer.helpers`; a numeric SQL column that is not declared in `numeric_columns`.
 - **Recorded code-producer outputs.** G3 does not run R or Python itself; it compares the output a code producer recorded on
   the fixture (bound to the producer's hash) with the expected result. A hand-written output would be a forged record.
   The producer's real behaviour is also tested where it runs: G4a (fixtures with worked answers) and G4b (independent
   R-A / R-B / SQL reconciliation).
 - **Ledger forgery.** `pre_fix_history` proof is ledger order (a line naming the packet before the fix-pin line). Someone
   who rewrites the run ledger by hand could invent that order; the ledger is not independently authenticated.
-- **Natural-language bounds.** The 2F bound reader handles the listed comparison phrases and measure kinds; other wording
-  makes the ruling invalid, so every partly/no limit escalates to the owner, whose captured decision then governs.
+- **Fixed bound grammar.** The 2F bound reader accepts only a supported comparator phrase next to digits with an optional
+  `%`, or `N out of M` in digits, as the one numeric expression of the limit. Other wording (number words, `percent`
+  spelled out, other ratio forms, a second number) makes the ruling invalid, so every partly/no limit escalates to the
+  owner, whose captured decision then governs. Nothing outside the grammar is guessed.
 - **Bare measure names.** A bound measure with no distinctive word (for example just `count`) is invalid; name what is
   counted (`missing_customers`, `row_count`).
-
-- **Code dependencies the reader cannot see.** The dependency reader follows literal R `source()` / `sys.source()` /
-  `parse(file = ...)` calls and Python imports (with package `__init__.py` files); data or code loaded in other ways (for
-  example `load()` of an `.RData` file, an R Markdown `child =` chunk) must be listed in `producer.helpers`. With a
-  computed dependency and helpers listed, the producer's folder is hashed as well; a file outside it must be listed.
-- **Join keys under different names.** A key held under two different names, one of them identifier-like ("001" next to
-  "1") and the other all plain numbers, needs `text_columns` (name or `table.column`) to join.
-- **Pooled identifier names.** A name pooled as an identifier is text in every table; if another table holds real numbers
-  under that name, declare `numeric_columns` [`table.column`] (the result mismatch names the column).
+- **Undeclared numeric SQL columns.** Every fixture column is text unless declared. A query whose fixture result changes
+  when undeclared plain-number cells are read as numbers is refused. When the fixture does not show a difference, the
+  result on that fixture is the same either way, so that run's verdict is unaffected; a fixture meant to test a numeric
+  rule should hold values where text and number order differ (for example 5 and 20).
+- **Code outside the hashed locations.** The hash covers the producer's folder tree, `producer.helpers` and
+  `helper_roots`. A file loaded from elsewhere that is not declared is not hashed, so an edit to it does not make the
+  recorded outputs stale. A literal `source()`/import that names such a file is reported as a warning; a computed load
+  is reported as a warning too. Declaring the file is the role's duty.
 
 (The rc4 known limits on non-SQL producers and pre-fix migration are fixed in rc5; the rc4 list is in the rc4 report.)
