@@ -2,8 +2,10 @@
 
 - prepare refuses a packet whose output directory already holds files (fresh file names alone do not isolate earlier
   outputs);
-- send_record runs the full preflight again and refuses a packet whose output (or output directory) was filled between
-  prepare and send.
+- rc4 (Codex recheck v03r2): freshness is checked at prepare only. send_record runs after the delivery acknowledgement,
+  when the child may already be writing, so an output (or another file in the output directory) written between prepare
+  and send is accepted at send. The two send-time tests below were rc3's opposite rule; they now assert the rc4 rule
+  (see test_fix_v01_rc4_m9_send_after_child_writes.py for the rc3-fail proof).
 Synthetic projects only. Every test marked rc2-fail fails on rc2 (f5c2108) and passes on rc3."""
 from __future__ import annotations
 
@@ -48,20 +50,17 @@ class FreshOutputDir(unittest.TestCase):
         self.assertIn("fresh output directory", str(cm.exception))
         self.assertFalse(os.path.exists(os.path.join(self.root, "packets/stage3/FD-2.md")))
 
-    def test_output_written_before_send_is_refused_at_send(self):                       # rc2-fail
+    def test_output_written_before_send_record_is_accepted_at_send(self):               # rc4 rule (was rc3's refusal)
         H.prepare(self.root, "FD-3", self.body("FD-3", "work/risk_reviewer/FD-3/review.json"), self.exp(), ledger=self.ledger)
-        F.wt(self.root, "work/risk_reviewer/FD-3/review.json", "{}\n")
-        with self.assertRaises(H.Stop) as cm:
-            H.send_record(self.root, "FD-3", "delivered", self.exp(), ai="provider-a", ledger=self.ledger)
-        self.assertIn("already exist", str(cm.exception))
-        self.assertEqual(self.row("FD-3")["status"], "draft")
+        F.wt(self.root, "work/risk_reviewer/FD-3/review.json", "{}\n")      # the child started writing after delivery
+        H.send_record(self.root, "FD-3", "delivered", self.exp(), ai="provider-a", ledger=self.ledger)
+        self.assertEqual(self.row("FD-3")["status"], "sent")
 
-    def test_other_file_in_the_output_directory_before_send_is_refused(self):           # rc2-fail
+    def test_other_file_in_the_output_directory_before_send_record_is_accepted(self):   # rc4 rule (was rc3's refusal)
         H.prepare(self.root, "FD-4", self.body("FD-4", "work/risk_reviewer/FD-4/review.json"), self.exp(), ledger=self.ledger)
-        F.wt(self.root, "work/risk_reviewer/FD-4/notes.md", "an earlier note\n")
-        with self.assertRaises(H.Stop) as cm:
-            H.send_record(self.root, "FD-4", "delivered", self.exp(), ai="provider-a", ledger=self.ledger)
-        self.assertIn("fresh output directory", str(cm.exception))
+        F.wt(self.root, "work/risk_reviewer/FD-4/notes.md", "the child's working note\n")
+        H.send_record(self.root, "FD-4", "delivered", self.exp(), ai="provider-a", ledger=self.ledger)
+        self.assertEqual(self.row("FD-4")["status"], "sent")
 
 
 if __name__ == "__main__":
