@@ -25,6 +25,9 @@ rc2 review M6: what is checked is what is done, not what is declared.
     rc5: "3.0" and "1.50" are numbers (trailing zeros are ordinary numeric spelling), and fixture input columns are typed
     per column (numeric only when every non-empty cell is a plain decimal number; an identifier such as "001" keeps the
     column as text).
+  * rc5: a code producer (R or Python script) is verified by its recorded result on synthetic fixtures (fixture_outputs:
+    output equals the expected result, produced by the current producer hash; rows and no-rows runs; a stop's `when`
+    agrees with its output). Data-file producers keep the column check.
     An aggregate or count producer declares "aggregate": true and gives, instead of an empty-result run, a zero-count
     run (every input table has no data rows) and a run on non-empty tables with a different result; a stop is never
     an aggregate.
@@ -41,7 +44,7 @@ import os
 import re
 
 from gates import sql_preflight as SP
-from gates.common import PLACEHOLDER_RE, load_json_strict, safe_rel, text
+from gates.common import PLACEHOLDER_RE, load_json_strict, safe_rel, sha256_file, text
 
 CONTRACT = "artifacts/stage3/check_contract.json"
 SCOPES = ("snapshot", "fixtures", "both")
@@ -239,7 +242,87 @@ def _producer_problem(root, x, tables):
             return f"{p} does not produce {gone} (result columns {names})", p
         return sql_result_problem(root, x, body, p), p
     gone = [c for c in cols if not re.search(r"(?<![A-Za-z0-9_])" + re.escape(c) + r"(?![A-Za-z0-9_])", body)]
-    return (f"{p} never names {gone}" if gone else None), p
+    if gone:
+        return f"{p} never names {gone}", p
+    if os.path.splitext(p)[1].lower() in CODE_EXT:
+        return code_result_problem(root, x, full, p), p
+    return None, p
+
+
+# rc5 (review recheck v04, M6): a code producer (R or Python script) is verified by its recorded result on synthetic
+# fixtures, as a SQL producer is verified by its executed result. Each check gives fixture_outputs
+# [{tables {name: fixtures/*.csv ref} (required for a stop), output: fixtures/*.csv ref (what the producer wrote when run
+# on those fixtures), expected: fixtures/*.csv ref, producer_sha256: the producer's sha256 when it was run}]. The output
+# must equal the expected result exactly, carry the declared columns, and come from the current producer (a producer
+# changed after its run makes the output stale); one run must return rows and one none (or, for aggregate: true, a run on
+# empty tables and a differing run); a stop's `when` must agree with whether the output has rows. G3 does not run R or
+# Python itself: a hand-written output would be a forged record (known limit (b)); an honest wrong producer shows as a
+# mismatch against the expected result.
+CODE_EXT = (".r", ".py", ".rmd")
+
+
+def code_result_problem(root, x, full, p):
+    runs = x.get("fixture_outputs")
+    if not (isinstance(runs, list) and runs):
+        return (f"{p}: no fixture_outputs (a code producer is verified by its recorded result on synthetic fixtures: "
+                f"[{{tables, output, expected, producer_sha256}}])")
+    agg = x.get("aggregate") is True
+    if agg and x.get("kind") == "stop":
+        return f"{p}: a stop cannot be an aggregate producer"
+    cur = sha256_file(full)
+    cols = [c for c in x.get("columns") or [] if isinstance(c, str)]
+    fired, empty_in, results = [], [], []
+    for i, run in enumerate(runs):
+        run = run if isinstance(run, dict) else {}
+        lab = f"{p} fixture output {i + 1}"
+        if run.get("producer_sha256") != cur:
+            return f"{lab}: stale (producer_sha256 is not the current producer {cur[:12]}; rerun it on the fixture)"
+        out, prob = _fixture_table(root, run.get("output"))
+        if prob or out is None:
+            return f"{lab}: output {prob or 'not readable'}"
+        exp, prob = _fixture_table(root, run.get("expected"))
+        if prob or exp is None:
+            return f"{lab}: expected result {prob or 'not readable'}"
+        if out[0] != exp[0]:
+            return f"{lab}: output columns {out[0]} != expected {exp[0]}"
+        miss = [c for c in cols if c not in out[0]]
+        if miss:
+            return f"{lab}: output lacks the declared columns {miss}"
+        got = sorted(tuple(_typed_str(r.get(c)) for c in out[0]) for r in out[1])
+        want = sorted(tuple(_typed_str(r.get(c)) for c in exp[0]) for r in exp[1])
+        if got != want:
+            return f"{lab}: output ({len(got)} row(s)) differs from the expected result ({len(want)} row(s))"
+        tabs = run.get("tables") if isinstance(run.get("tables"), dict) else {}
+        loaded = {}
+        for name, ref in tabs.items():
+            tb, prob = _fixture_table(root, ref)
+            if prob or tb is None:
+                return f"{lab}: table {name}: {prob or 'not readable'}"
+            loaded[name] = tb
+        fired.append(bool(out[1]))
+        empty_in.append(bool(loaded) and all(not t[1] for t in loaded.values()))
+        results.append(got)
+        if x.get("kind") == "stop":
+            w = x.get("when") if isinstance(x.get("when"), dict) else {}
+            col = w.get("column")
+            hit = [t for t in loaded.values() if col in t[0]]
+            if not hit:
+                return f"{lab}: a stop's run names its input tables, and the when column {col!r} is in none of them"
+            by_when = any(_match(r.get(col), w.get("op"), w.get("value")) for t in hit for r in t[1])
+            if by_when != bool(out[1]):
+                return (f"{lab}: the stop's condition `when` {'holds' if by_when else 'does not hold'} but the output "
+                        f"{'has rows' if out[1] else 'has none'} (when is not the producer's behaviour)")
+    if agg:
+        zero = [results[i] for i, e in enumerate(empty_in) if e]
+        rest = [results[i] for i, e in enumerate(empty_in) if not e]
+        if not zero or not rest:
+            return f"{p}: an aggregate producer needs a run on empty fixture tables and a run on non-empty tables"
+        if all(f == z for f in rest for z in zero):
+            return f"{p}: an aggregate producer gives the same result on empty and non-empty fixtures (it reacts to nothing)"
+        return None
+    if not (any(fired) and not all(fired)):
+        return f"{p}: fixture_outputs must include a run whose output has rows and one whose output has none"
+    return None
 
 
 NAME_LIKE = re.compile(r"name", re.I)
