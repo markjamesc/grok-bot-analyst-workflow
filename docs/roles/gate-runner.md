@@ -18,6 +18,7 @@
 - Before sending a Stage 4 packet, run `python3 -m gates.packet_kind check <root> <packet>`; a build packet carries the locked contract sections and no peer output.
 - In Stage 4, produce the versioned test reports with `python3 -m gates.versioned_reports` (never by hand), and supersede every FAIL receipt a later PASS replaced with `python3 -m gates.stage4_receipts supersede` before G4d.
 - Run G5P on every Stage 5 ledger before review and before placement; the G5P record binds the ledger and every report it reviewed, and goes into each Stage 5 review packet.
+- rc11: the check contract runs every R or Python code producer on its fixture runs under file tracing (`strace`), so G3 (which checks the contract) needs `strace` and, for R producers, Rscript on the machine. If tracing is unavailable the check is refused: report the refusal and its message to the Coordinator; never record a pass without tracing, and never run a producer by hand in its place.
 - Never edit a gate during a live run, never substitute a manual stand-in for an implemented gate, and never waive or soften a FAIL.
 
 ## Inputs

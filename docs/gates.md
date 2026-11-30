@@ -259,6 +259,8 @@ These are logged, not fixed. Each entry says its class and what happens:
 
 ## Known limits (rc10)
 
+Superseded by the rc11 list below.
+
 These are logged, not fixed. Each entry says its class and what happens:
 - forged records (class b, adversarial only): recorded code-producer outputs; ledger forgery (as in rc8); a deliberately
   false `producer.reads`, `text_columns` or `numeric_columns` declaration;
@@ -275,3 +277,33 @@ These are logged, not fixed. Each entry says its class and what happens:
   reads through a call outside the fixed list of reading functions are not seen as reads (a literal path string in them
   still is); a column listed in `text_columns` that is really a quantity is exact text only where it shares a spelling
   with another declared text column or is used only inside text functions; elsewhere it is still probed.
+
+## Review fixes (release candidate rc11)
+
+rc11 answers the v10 review by changing the approach: the gate observes what a code producer reads instead of guessing
+from its text, and SQL text use is decided by declarations instead of by values.
+
+| Finding | Module | What changed | Test |
+|---|---|---|---|
+| M6 runtime tracing | `check_contract`, `producer_trace` | rc10 guessed reads from the producer's text with fixed lists of reading functions: any `producer.reads` silenced every computed-path check (A1), reads written another way were missed (A2), a lookup under `fixtures/` was an unhashed input (A3), and a computed write was refused. rc11: for each fixture run the gate runs the producer (`.py` with Python, `.R` with Rscript; working directory the project root; `GATE_TABLES`, `GATE_TABLE_<name>`, `GATE_OUTPUT`, `GATE_ROOT` in the environment) under OS-level file tracing (`strace -f` on `open`, `openat`, `openat2`, with descriptor decoding). Every project file it opened for reading (code, config and data, input tables too) is hashed together with the static files (producer folder tree, `producer.helpers`, `helper_roots`, `producer.reads`); the hash is recomputed at gate time, so editing any file it read makes the recorded output stale. A read outside the producer's folder, `helper_roots`, `fixtures/`, `data/`, `producer.helpers` and `producer.reads` is refused. Opens for writing only, failed opens and directories are not reads; system, library, interpreter and temporary paths (outside the project) and dot folders, `__pycache__`, `.pyc` and package libraries inside it are ignored. The output of the gate's run must equal the recorded output. Tracing unavailable, a run that fails or a timeout: refused. The fixed read-function lists and `computed_paths` are removed; literal and computed references are advisory hints only. New command `trace-run` prints the `producer_sha256` to record. | `test_fix_v01_rc11_m6_traced.py` |
+| SQL text use | `sql_preflight` | rc10 let a declaration take effect through a spelling collision pooled across declared columns, so a quantity wrongly declared text was compared as text (A4); refused a declared text column used in the output and a text function (A5); and refused a pure literal expression (A6). rc11: a column in `text_columns` is exact text by its own declaration, per column, never pooled. It may be used only as text: output, `=` / `IN` / `IS` / joins with other text, `LIKE`/`GLOB`, `||` and text functions. An ordering comparison (`<`, `>`, `<=`, `>=`, `BETWEEN`), arithmetic, a numeric aggregate or function (`SUM`, `AVG`, `MIN`, `MAX`, `TOTAL`, `ABS`, `ROUND`, ...), `CAST` to a number, or a numeric `printf`/`format` on it is refused with "declared as text but used as a number; declare it numeric", also through parentheses, `COALESCE`-like wrappers, `CASE` results and select-list aliases. In the numeric probe a quoted number is rewritten only where it is compared or combined with an undeclared column (comparison, arithmetic, `IN` list, `BETWEEN`, `CASE` operand); pure literal expressions and literals next to declared columns stay as written. The rc9/rc10 literal forgiveness is removed. | `test_fix_v01_rc11_sql_text_use.py` |
+| Docs | `docs/gates.md`, role docs | The rc11 rules and known limits below; the Lead Designer role names tracing, `trace-run` and the run convention, the SQL Analyst role the text-use rule, the Gate Runner role tracing at gate time. | `test_fix_v01_rc11_docs.py` |
+
+## Known limits (rc11)
+
+These are logged, not fixed. Each entry says its class and what happens:
+
+- declared fail-closed refusals (each with a fix message, not a wrong result): file tracing unavailable at gate time
+  (`strace` missing or not permitted); a producer that is not a `.py` or `.R` script, fails, or runs longer than 300 s
+  on a fixture run; a read outside the producer's folder, `helper_roots`, `fixtures/` and `data/` until it is declared
+  in `producer.reads` or `producer.helpers`; a gate run whose output differs from the recorded output (a producer must
+  be deterministic on its fixtures); a declared text column used as a number; a join of a declared text column with an
+  undeclared column of plain numbers until both sides are declared; a text function on an undeclared plain-number
+  column until it is declared; a query that reads undeclared text as numbers; a code producer in the project root;
+- residual gaps (stated plainly): tracing sees only what the producer opens on the fixture runs, so a file read only
+  on a branch the fixtures never take is neither hashed nor checked; files outside the project root (a home-directory
+  config, a network or database connection) are treated as system paths and ignored; inside the project, dot folders,
+  `__pycache__`, `.pyc` files and package libraries (`site-packages`, `renv/library`) are ignored. The SQL text-use rule
+  reads the query's tokens: it follows parentheses, `COALESCE`-like wrappers, `CASE` results and select-list aliases,
+  but not a CTE column list (`WITH w(a) AS ...`) or an implicit truth test (`WHERE code`); `=` and `IN` on a declared
+  text column compare exact text by declaration, so a quantity declared text matches only identical spellings there.
