@@ -120,6 +120,20 @@ def numeric_columns(header, rows):
             if all(_is_num_text(str(r.get(c))) for r in rows if r.get(c) not in (None, ""))}
 
 
+def numeric_names(tables, text_columns=()):
+    """rc6 (review recheck v05): a column NAME is numeric only when every non-empty cell under that name, in EVERY fixture
+    table of the run, is a plain decimal number, and the run does not declare it text. So an id that is "001" in one table
+    stays text in every table and joins on "1" still match. Columns joined under different names should use the same
+    spelling, or the run declares them in `text_columns`."""
+    seen, bad = set(), set(text_columns or ())
+    for header, rows in tables.values():
+        for c in header:
+            seen.add(c)
+            if any(not _is_num_text(str(r.get(c))) for r in rows if r.get(c) not in (None, "")):
+                bad.add(c)
+    return seen - bad
+
+
 def canon_value(v):
     """Comparison key for one fixture or result value (rc4): ('z', '') NULL/empty, ('n', Decimal) a number (Python int or
     float, or text in canonical number form), ('t', text) anything else, exactly as written (no strip, no case change)."""
@@ -140,7 +154,7 @@ def canon_value(v):
     return ("t", t)
 
 
-def run_on_fixture(sql, tables):
+def run_on_fixture(sql, tables, text_columns=()):
     """rc3 review M6: run a query, under the pinned SELECT-only rules and read-only authorizer, on synthetic fixture tables
     loaded into an in-memory database (tables: {name: (header, rows as dicts)}). Never opens a snapshot or any file.
     Returns (header, rows as lists) or (None, problem)."""
@@ -148,12 +162,12 @@ def run_on_fixture(sql, tables):
     if probs:
         return None, "; ".join(probs)
     con = sqlite3.connect(":memory:")
+    num = numeric_names(tables, text_columns)
     try:
         for t, (header, rows) in tables.items():
             if not (NAME_RE.match(t) and header):
                 return None, f"fixture table {t!r} has no valid name or header"
             con.execute(f"CREATE TABLE {_q(t)} ({', '.join(_q(c) for c in header)})")
-            num = numeric_columns(header, rows)
             con.executemany(f"INSERT INTO {_q(t)} VALUES ({', '.join('?' for _ in header)})",
                             [[_typed(r.get(c), c in num) for c in header] for r in rows])
         con.execute("PRAGMA query_only = ON")

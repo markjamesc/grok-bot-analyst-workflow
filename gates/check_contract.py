@@ -25,6 +25,8 @@ rc2 review M6: what is checked is what is done, not what is declared.
     rc5: "3.0" and "1.50" are numbers (trailing zeros are ordinary numeric spelling), and fixture input columns are typed
     per column (numeric only when every non-empty cell is a plain decimal number; an identifier such as "001" keeps the
     column as text).
+    rc6: typed by column NAME across every fixture table of the run (one "001" under a name keeps that name text in every
+    table, so joins on "1" match); a run may declare `text_columns`.
   * rc5: a code producer (R or Python script) is verified by its recorded result on synthetic fixtures (fixture_outputs:
     output equals the expected result, produced by the current producer hash; rows and no-rows runs; a stop's `when`
     agrees with its output). Data-file producers keep the column check.
@@ -185,7 +187,8 @@ def sql_result_problem(root, x, body, sql_path):
         if prob or exp is None or not loaded:
             return f"{sql_path} run {i + 1}: expected result {prob or 'not readable'}" if (prob or exp is None) else \
                 f"{sql_path} run {i + 1}: no fixture tables"
-        header, rows = SP.run_on_fixture(body, loaded)
+        tc = run.get("text_columns") if isinstance(run.get("text_columns"), list) else []
+        header, rows = SP.run_on_fixture(body, loaded, [c for c in tc if isinstance(c, str)])
         if header is None:
             return f"{sql_path} run {i + 1}: {rows}"
         if header != exp[0]:
