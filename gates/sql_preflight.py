@@ -120,18 +120,44 @@ def numeric_columns(header, rows):
             if all(_is_num_text(str(r.get(c))) for r in rows if r.get(c) not in (None, ""))}
 
 
-def numeric_names(tables, text_columns=()):
-    """rc6 (review recheck v05): a column NAME is numeric only when every non-empty cell under that name, in EVERY fixture
-    table of the run, is a plain decimal number, and the run does not declare it text. So an id that is "001" in one table
-    stays text in every table and joins on "1" still match. Columns joined under different names should use the same
-    spelling, or the run declares them in `text_columns`."""
-    seen, bad = set(), set(text_columns or ())
-    for header, rows in tables.values():
+def _decl(table, col, names):
+    """a run's column declaration entry is a column name (every table) or `table.column` (rc7)."""
+    names = set(names or ())
+    return col in names or f"{table}.{col}" in names
+
+
+def column_typing(tables, text_columns=(), num_decl=()):
+    """rc7 (review recheck v06): ({table: numeric column set}, pooled names, changed [table.column], problem).
+
+    Each table's column is typed on its own (rc5: numeric when every non-empty cell is a plain decimal number). A column
+    NAME is pooled as text in every table when some table holds it as a MIXED column (plain numbers and other text, such
+    as "001" next to "1": an identifier) or the run declares the bare name in `text_columns`; so a join on that name
+    compares text with text and "1" matches "1" (rc6's join fix). A purely descriptive text column ("red") that only
+    shares its name with a numeric column of another table changes nothing there (rc6 pooled every name). `text_columns`
+    and `numeric_columns` entries may be `table.column`; a declared numeric column must hold only plain numbers."""
+    per, mixed = {}, set()
+    for t, (header, rows) in tables.items():
+        per[t] = numeric_columns(header, rows)
         for c in header:
-            seen.add(c)
-            if any(not _is_num_text(str(r.get(c))) for r in rows if r.get(c) not in (None, "")):
-                bad.add(c)
-    return seen - bad
+            cells = [str(r.get(c)) for r in rows if r.get(c) not in (None, "")]
+            if any(_is_num_text(v) for v in cells) and not all(_is_num_text(v) for v in cells):
+                mixed.add(c)
+    pooled = mixed | {c for c in (text_columns or ()) if isinstance(c, str) and "." not in c}
+    out, changed = {}, []
+    for t, (header, rows) in tables.items():
+        num = set()
+        for c in header:
+            if _decl(t, c, num_decl):
+                if c not in per[t]:
+                    return None, pooled, changed, f"declared numeric column {t}.{c} holds a cell that is not a plain number"
+                num.add(c)
+            elif _decl(t, c, text_columns) or c in pooled:
+                if c in per[t]:
+                    changed.append(f"{t}.{c}")
+            elif c in per[t]:
+                num.add(c)
+        out[t] = num
+    return out, pooled, changed, None
 
 
 def canon_value(v):
@@ -154,19 +180,22 @@ def canon_value(v):
     return ("t", t)
 
 
-def run_on_fixture(sql, tables, text_columns=()):
+def run_on_fixture(sql, tables, text_columns=(), num_decl=()):
     """rc3 review M6: run a query, under the pinned SELECT-only rules and read-only authorizer, on synthetic fixture tables
     loaded into an in-memory database (tables: {name: (header, rows as dicts)}). Never opens a snapshot or any file.
     Returns (header, rows as lists) or (None, problem)."""
     probs = [f"pinned SELECT-only rule: {p}" for p in S.lint(sql)]
     if probs:
         return None, "; ".join(probs)
+    typing, _pooled, _changed, tprob = column_typing(tables, text_columns, num_decl)
+    if tprob:
+        return None, tprob
     con = sqlite3.connect(":memory:")
-    num = numeric_names(tables, text_columns)
     try:
         for t, (header, rows) in tables.items():
             if not (NAME_RE.match(t) and header):
                 return None, f"fixture table {t!r} has no valid name or header"
+            num = typing[t]
             con.execute(f"CREATE TABLE {_q(t)} ({', '.join(_q(c) for c in header)})")
             con.executemany(f"INSERT INTO {_q(t)} VALUES ({', '.join('?' for _ in header)})",
                             [[_typed(r.get(c), c in num) for c in header] for r in rows])

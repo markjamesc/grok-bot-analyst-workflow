@@ -27,6 +27,8 @@ rc2 review M6: what is checked is what is done, not what is declared.
     column as text).
     rc6: typed by column NAME across every fixture table of the run (one "001" under a name keeps that name text in every
     table, so joins on "1" match); a run may declare `text_columns`.
+    rc7: only an identifier-like (mixed) column pools its name as text across tables; a descriptive text column never
+    changes a numeric column of another table; `text_columns` / `numeric_columns` accept `table.column`.
   * rc6: producer_sha256 covers the producer and every local file it runs as code (R source(), Python local imports,
     producer.helpers), recursively; an unresolvable dependency fails the check (`python3 -m gates.check_contract closure`).
   * rc5: a code producer (R or Python script) is verified by its recorded result on synthetic fixtures (fixture_outputs:
@@ -190,7 +192,9 @@ def sql_result_problem(root, x, body, sql_path):
             return f"{sql_path} run {i + 1}: expected result {prob or 'not readable'}" if (prob or exp is None) else \
                 f"{sql_path} run {i + 1}: no fixture tables"
         tc = run.get("text_columns") if isinstance(run.get("text_columns"), list) else []
-        header, rows = SP.run_on_fixture(body, loaded, [c for c in tc if isinstance(c, str)])
+        nc = run.get("numeric_columns") if isinstance(run.get("numeric_columns"), list) else []
+        tc, nc = [c for c in tc if isinstance(c, str)], [c for c in nc if isinstance(c, str)]
+        header, rows = SP.run_on_fixture(body, loaded, tc, nc)
         if header is None:
             return f"{sql_path} run {i + 1}: {rows}"
         if header != exp[0]:
@@ -198,7 +202,11 @@ def sql_result_problem(root, x, body, sql_path):
         got = sorted(tuple(_typed_str(v) for v in r) for r in rows)
         want = sorted(tuple(_typed_str(r.get(c)) for c in exp[0]) for r in exp[1])
         if got != want:
-            return f"{sql_path} run {i + 1}: result ({len(got)} row(s)) differs from the expected result ({len(want)} row(s))"
+            _t, pooled, changed, _p = SP.column_typing(loaded, tc, nc)
+            hint = (f"; note: numeric column(s) {changed} are typed as text because their name is an identifier elsewhere "
+                    f"in the run (declare `numeric_columns` [\"table.column\"] if they are numbers)") if changed else ""
+            return (f"{sql_path} run {i + 1}: result ({len(got)} row(s)) differs from the expected result ({len(want)} "
+                    f"row(s)){hint}")
         fired.append(bool(rows))
         empty_in.append(all(not t[1] for t in loaded.values()))
         results.append(got)
