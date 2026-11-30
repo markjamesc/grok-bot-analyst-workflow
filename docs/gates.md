@@ -486,6 +486,8 @@ literal ("compared as text") are now refused, with the repair "a quoted literal"
 
 ## Known limits (rc16)
 
+Superseded by the rc17 list below.
+
 These are logged, not fixed. Each entry says its class and what happens:
 
 - declared fail-closed refusals (each with a repair, not a wrong result): everything in the rc15 list; a number literal
@@ -509,3 +511,51 @@ These are logged, not fixed. Each entry says its class and what happens:
 - residual gaps (stated plainly): inside the project, `.git`, bytecode caches and package libraries are ignored;
   a file opened write-only is not hashed; the query runs with SQLite's own semantics on the declared types; the
   expected-result comparison judges the rows.
+
+## Review fixes (release candidate rc17)
+
+rc17 answers the v16 review by switching both areas from spotting bad cases to allow-lists: only what is on a list is
+allowed, everything else is refused, with a repair.
+
+| Fix | Module | What changed | Tests |
+|---|---|---|---|
+| F1 same-type rule | `sql_tree` | A return-type table (`FUNC_TYPES`) gives every SQLite scalar, aggregate, date, math and window function the gate knows a result type: text, number, same as its arguments (`coalesce`, `ifnull`, `min`, `max`, `any_value`), same as its first argument (`nullif`, `first_value`, `last_value`, `nth_value`, `likely`, `unlikely`, `likelihood`), the merge of the value and the default (`lag`, `lead`), `iif` (its branches), `substr`/`substring` (text, unknown on an unknown argument), or unknown (`zeroblob`, `randomblob`, `unhex`, the JSON functions). A function not in the table is unknown. One rule for every comparison operator, `BETWEEN`, `IN`, `CASE x WHEN y`, join key (`ON`, `USING`, `NATURAL`) and `lag()`/`lead()` default: both sides provably the same type, text with text or number with number; NULL goes with either. Text against a number is refused wherever it comes from, including a quoted literal against a number column. Unknown is refused next to a declared text column or text derived from one. The derived-text flag (`upper(code)`) is carried through CTE, subquery and compound columns, and derived text used as a number (arithmetic, a numeric function, a `CAST` to a number, a truth value) is refused as the declared column is. | `test_fix_v01_rc17_findings.py`, `test_fix_v01_rc17_sql_corpus.py` |
+| F2 read-call allow-list | `path_literals`, `check_contract` | Only the path argument of a known read call is judged. Python: `open`, `io.open`, `codecs.open`, `gzip`/`bz2`/`lzma.open`, `tarfile.open`, `zipfile.ZipFile`, `shelve.open`, `sqlite3.connect`, `shutil.copy`/`copy2`/`copyfile` (source), `linecache.getline`, `fileinput.input`, numpy `load`/`loadtxt`/`genfromtxt`/`fromfile`, `Image.open`, `h5py.File`, `os.open`, pandas / polars / pyarrow `read_*` and `scan_*`, `Path.read_text`/`read_bytes`/`open`, and the code loads `runpy.run_path` and `spec_from_file_location`. R: `read.csv`/`csv2`/`table`/`delim`/`fwf`/`dcf`, `readLines`, `readRDS`, `load`, `scan`, `readChar`, `readBin`, `file`/`gzfile`/`bzfile`/`xzfile` (read mode), `file.copy` (source), readr `read_*`, `vroom`, `fread`, `fromJSON`/`read_json`, `read_yaml`/`yaml.load_file`, `read_excel`/`read_xlsx`/`read_xls`/`read.xlsx`, arrow `read_parquet`/`read_feather`/`read_csv_arrow`/`read_ipc_file`, haven `read_dta`/`read_sav`/`read_sas`, and the code loads `source`/`sys.source`. The path is allowed only when it is exactly the run's table or output path (`os.environ['GATE_TABLE_<name>']` for a table some fixture run supplies, `os.environ.get`/`os.getenv` with no default, `Sys.getenv('GATE_TABLE_<name>')` with no `unset`, or `GATE_OUTPUT`; an identity wrapper such as `Path()`, `str()` or `normalizePath()` may surround it), or when it resolves to one literal path naming a declared run table, a settings file declared in `producer.reads` or `producer.helpers`, or a hashed code file (for a code load). A name the file assigns exactly once, to a value that resolves, is followed. Everything else is refused on any branch: other `GATE_` variables, `GATE_ROOT` joins, defaults, `start =`, function parameters, loop variables, names assigned more than once, unknown functions. Any other call that opens a file is found by tracing, as before, and a literal string that names an existing project file is still treated as a read wherever it appears (the rc12 backstop for calls not on the lists). An imported alias (`from pandas import read_csv as rc`) is read as its full name. | `test_fix_v01_rc17_findings.py`, `test_fix_v01_rc17_path_forms.py` |
+| F3 hashed is not declared | `check_contract` | A non-code file named by a literal path or a read call must be a run table or declared in `producer.reads` / `producer.helpers`; a file in the producer's folder is hashed but that no longer counts as declared. | `test_fix_v01_rc17_findings.py`, `test_fix_v01_rc17_path_forms.py` |
+| F4 R parser | `path_literals`, `check_contract` | Every R helper (and the R chunks of an `.Rmd`) is parsed by R itself (`Rscript`, `parse(file =)`); a parse failure is refused ("cannot be parsed by R"). Without Rscript the R file is refused. | `test_fix_v01_rc17_findings.py`, `test_fix_v01_rc17_path_forms.py` |
+| F5 messages | `path_literals`, `check_contract` | The rc16 string-building check (`unresolved_paths`, path-like literal parts) is removed: string building that never reaches a read call's path is not judged, so messages such as `f'{n} rows/sec'` and `sprintf('%.1f kg/day', n)` pass. | `test_fix_v01_rc17_path_forms.py` |
+| Docs | `docs/gates.md`, role docs | The rc17 rules and known limits below; the Lead Designer's rc15 hashing wording ("written or read") corrected; the SQL Analyst's same-type note; the Lead Designer's read-path allow-list. | `test_fix_v01_rc17_docs.py` |
+
+Allow-list effects on existing shapes (reported, not widened): a quoted number against a number column
+(`amount = '5.0'`, `amount BETWEEN '5' AND '20'`, `(amount) < '9'`) passed before and is refused now by the same-type
+rule (write the number unquoted); a read of a system file (`open('/etc/hostname')`) or of a temporary file through a
+variable (`open(f.name)`) was left to tracing before and is refused now; a path taken from the `GATE_TABLES` map
+(`read.csv(tabs$orders)`) is refused (read each table through its own `GATE_TABLE_<name>`; parsing the map itself,
+`json.loads(os.environ['GATE_TABLES'])` or `fromJSON(Sys.getenv('GATE_TABLES'))`, is not a file read).
+
+## Known limits (rc17)
+
+These are logged, not fixed. Each entry says its class and what happens:
+
+- declared fail-closed refusals (each with a repair, not a wrong result): everything in the rc15 list; text against a
+  number anywhere (quote a code, unquote a quantity, or `CAST`); unknown against a text column or text derived from one
+  (compare text with text, for example `CAST(x AS TEXT)`); a read whose path is not the exact run table or output path
+  and does not resolve to a declared file (use `GATE_TABLE_<name>`, or a literal path to a declared settings file); a
+  non-code file of any extension read without being declared, including one in the producer's own folder (declare it
+  in `producer.reads`); a file of rows that is not a run table, declared or not (convert it to a declared fixtures
+  CSV); R code R's own parser rejects (fix its syntax);
+- structural limits (stated plainly; outside what a gate can decide from the project alone):
+  - 4b, a file opened at run time on a branch the fixtures never take by a call that is not on the read-call lists
+    (an unlisted library reader, `eval`/`parse`, `do.call`, `getattr`): it is neither hashed nor checked.
+    A known read call's path is judged on every branch. Mitigated by the fixture-coverage requirement (rows and no-rows
+    runs, every stop and negative) and by tracing on every branch the fixtures take;
+  - 4c (A2), an honest but wrong explicit type (for example a quantity declared text, or a table declared as a settings
+    file): the gate takes the declaration as written. Mitigated by the independent R-A/R-B builds and the SQL Analyst's
+    independent query, which would all need to share the same misreading. Planned mitigation (future work, not built): a
+    locked, trusted data dictionary, maintained by the workflow's Data Dictionary role, as the type source;
+  - 4d, mutable external inputs off the fixture path (files outside the project root, a home-directory config, a network
+    or database connection, package behaviour): not bound;
+- residual gaps (stated plainly): inside the project, `.git`, bytecode caches and package libraries are ignored;
+  a file opened write-only is not hashed; a variable is followed only when the file assigns it exactly once (scope is
+  not tracked, so the same name assigned in two functions is refused); the query runs with SQLite's own semantics on the
+  declared types; the expected-result comparison judges the rows.
