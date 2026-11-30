@@ -317,7 +317,7 @@ def _recheck_ledger(ledger, tx):
 
 # Steps that judge the current state (gates, preflight, readiness). On a resume they are always run again: a cached PASS
 # from before the interruption never advances (rc2 review M4).
-PREDICATE_STEPS = {"preflight", "g0_presend", "g0", "readiness"}
+PREDICATE_STEPS = {"preflight", "g0_presend", "preflight_send", "g0", "readiness"}
 
 
 def _step(root, tx, name, fn):
@@ -467,6 +467,7 @@ CONTRACT = "artifacts/stage3/check_contract.json"
 # contract) and the fixture-import contract (the design's fixtures). A project may add more in REQUIRED_ATTACH_FILE.
 REQUIRED_ATTACH = {("3", "lead-designer"): (FRAMING,), ("3", "second-designer"): (FRAMING,),
                    ("3", "sql-analyst"): (FRAMING, CONTRACT),
+                   ("3", "risk-reviewer"): (FRAMING, CONTRACT),       # rc2 review M9: the Stage 3 Risk Reviewer too
                    ("4", "analyst-r-a"): (FRAMING, DESIGN, CONTRACT), ("4", "analyst-r-b"): (FRAMING, DESIGN, CONTRACT),
                    ("4", "sql-analyst"): (FRAMING, DESIGN, CONTRACT)}
 REQUIRED_ATTACH_FILE = "artifacts/handoff/required_attachments.json"
@@ -487,12 +488,32 @@ def _listed_paths(fields, name):
     return out
 
 
+def _resolved_rel(root, rel):
+    """The path as the filesystem resolves it (symlinks followed, also for a not-yet-existing tail), relative to the
+    resolved root; None when it leaves the root (rc2 review M9)."""
+    rr = os.path.realpath(root)
+    full = os.path.realpath(os.path.join(rr, rel))
+    if full != rr and not full.startswith(rr + os.sep):
+        return None
+    out = os.path.relpath(full, rr).replace(os.sep, "/")
+    return out + ("/" if rel.endswith("/") and not out.endswith("/") else "")
+
+
 def _protected(root, rel, prefixes=NEVER_NAMED):
+    """rc2 review M9: checked on the lexical path AND on the canonical path (an internal symlink alias of a protected
+    folder is protected too); a path that resolves outside the project is treated as protected."""
     idx = _index(root)
     extra = [p for k in ("forbidden_path_prefixes", "forbidden_prefixes", "trap_prefixes") for p in (idx.get(k) or [])
              if isinstance(p, str) and p]
+    pre = tuple(prefixes) + tuple(extra)
+    hit = lambda low: any(low == p.rstrip("/") or low.startswith(p) for p in pre)
     low = rel[2:] if rel.startswith("./") else rel
-    return any(low == p.rstrip("/") or low.startswith(p) for p in tuple(prefixes) + tuple(extra))
+    if hit(low):
+        return True
+    if os.path.isabs(rel) or ".." in rel.split("/"):
+        return False                      # refused separately as not root-relative
+    res = _resolved_rel(root, low)
+    return res is None or hit(res)
 
 
 def preflight(root, pid, data, fields):
@@ -558,6 +579,19 @@ def preflight(root, pid, data, fields):
                 stale.append(f"{p} (current {c})")
     add("Packet preflight: versioned names are the current versions", not stale,
         f"stale version typed: {stale[:5]}" if stale else "every versioned name is the current one in the package manifest")
+    # rc2 review M9: every SQL attachment passes the SQL preflight (pinned SELECT-only rules on the names-only schema)
+    from gates import sql_preflight as SP
+    sqls = [p for p in ins if p.endswith(".sql") and p not in gone]
+    bad_sql = []
+    if sqls:
+        tables = SP.schema_from_feasibility(root)
+        for p in sqls:
+            with open(os.path.join(root, p), encoding="utf-8", errors="replace") as fh:
+                probs = SP.check(fh.read(), tables)
+            if probs:
+                bad_sql.append(f"{p}: {probs[0]}")
+    add("Packet preflight: SQL attachments pass the SQL preflight", not bad_sql,
+        f"refused before send: {bad_sql[:3]}" if bad_sql else f"{len(sqls)} SQL attachment(s)")
     failing = [c["check"] + ": " + c["detail"] for c in checks if c["result"] != PASS]
     return {"result": PASS if not failing else FAIL, "checks": checks, "failing": failing}
 
@@ -594,6 +628,18 @@ def send_record(root, pid, ack, expect, ai=None, ops_role=None, ledger=None):
             raise Stop(f"G0 FAIL before send for {pid}: {mine[:6]}")
         return {"result": rec["result"], "failing_other_packets": [c["check"] for c in rec["checks"] if c["result"] != PASS][:6]}
     _step(root, tx, "g0_presend", g0_presend)
+
+    def preflight_send():
+        # rc2 review M9: the packet and SQL preflight are revalidated at send, on the current dispatch inputs
+        with open(os.path.join(root, row["path"]), "rb") as fh:
+            data = fh.read()
+        pre = preflight(root, pid, data, fields)
+        bad = [c for c in pre["failing"] if not c.startswith("Packet preflight: fresh, writable output paths")
+               or "not writable" in c]
+        if bad:
+            raise Stop(f"preflight FAIL before send for {pid}: {bad[:4]}")
+        return {"result": PASS}
+    _step(root, tx, "preflight_send", preflight_send)
 
     def seal():
         idx2 = _index(root)

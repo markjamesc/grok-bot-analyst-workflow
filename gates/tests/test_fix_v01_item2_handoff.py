@@ -16,9 +16,12 @@ from gates.tests import fixture_project as F
 PID = "CASE-3-01"
 
 
+REQUIRED_S3_RISK = ["artifacts/stage2_framing.json", "artifacts/stage3/check_contract.json"]   # rc2 review M9
+
+
 def packet_body(root, pid, extra=""):
-    return F.packet_text(root, pid, role="Risk Reviewer", stage="3", inputs=["docs/design_note.md"], extra=extra,
-                         expected=f"work/risk_reviewer/{pid}_review.json")
+    return F.packet_text(root, pid, role="Risk Reviewer", stage="3", inputs=["docs/design_note.md"] + REQUIRED_S3_RISK,
+                         extra=extra, expected=f"work/risk_reviewer/{pid}_review.json")
 
 
 ROOTS = {}
@@ -40,6 +43,9 @@ def reply_body(pid, note="Findings recorded.", tail=None, root=None):
 def base_project():
     root = tempfile.mkdtemp(prefix="fix2-")
     F.wt(root, "docs/design_note.md", "Synthetic design note.\n")
+    # the Stage 3 Risk Reviewer's required attachments (rc2 review M9): definitions and validation components
+    F.wj(root, "artifacts/stage2_framing.json", {"stage": 2, "decision": "synthetic framing"})
+    F.wj(root, "artifacts/stage3/check_contract.json", {"checks": [], "negatives": []})
     F.wj(root, "artifacts/packets/index.json", {"packets": [], "forbidden_path_prefixes": ["keys/"]})
     ROOTS["cur"] = root
     os.makedirs(os.path.join(root, "control"), exist_ok=True)

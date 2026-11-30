@@ -22,8 +22,14 @@ SCHEMA = {"orders": ["id", "customer_id", "amount"], "customers": ["id", "name"]
 SECRET_NAME = "zz_hidden_name_v01.csv"
 
 
-def body(root, pid, role="Risk Reviewer", stage="3", inputs=("docs/design_note.md",), expected=None, extra=""):
-    return F.packet_text(root, pid, role=role, stage=stage, inputs=list(inputs), extra=extra,
+def body(root, pid, role="Risk Reviewer", stage="3", inputs=("docs/design_note.md",), expected=None, extra="", attach_required=True):
+    """attach_required: the (stage, role) required attachments that exist are added to INPUTS (rc2 review M9 added the
+    Stage 3 Risk Reviewer to the built-in map); tests of the required-attachment refusal pass False."""
+    inputs = list(inputs)
+    if attach_required:
+        slug = role.strip().lower().replace(" ", "-")
+        inputs += [p for p in H.REQUIRED_ATTACH.get((stage, slug), ()) if p not in inputs and os.path.isfile(os.path.join(root, p))]
+    return F.packet_text(root, pid, role=role, stage=stage, inputs=inputs, extra=extra,
                          expected=expected or f"work/risk_reviewer/{pid}_review.json")
 
 
@@ -78,7 +84,7 @@ class PacketPreflight(unittest.TestCase):
     def test_missing_definition_or_contract_refused(self):
         F.wt(self.root, "artifacts/stage2_framing.json", "{}\n")
         msg = self.refused("PF-5", body(self.root, "PF-5", role="SQL Analyst", inputs=("docs/design_note.md", "artifacts/stage2_framing.json"),
-                                        expected="work/sql/PF-5_out.sql"))
+                                        expected="work/sql/PF-5_out.sql", attach_required=False))
         self.assertIn("artifacts/stage3/check_contract.json", msg)
         F.wj(self.root, "artifacts/stage3/check_contract.json", {"checks": []})
         self.prep("PF-6", body(self.root, "PF-6", role="SQL Analyst", expected="work/sql/PF-6_out.sql",
