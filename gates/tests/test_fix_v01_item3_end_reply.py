@@ -156,6 +156,7 @@ class EndReply(unittest.TestCase):
         F.wt(root, "work/risk_reviewer/L-1_review.json", "{}\n")
         F.add_packets(root, [("L-1", packet_body(root, "L-1"), "answered",
                               F.reply_text("L-1", produced=("work/risk_reviewer/L-1_review.json",)), {"pre_fix_history": True})])
+        F.pre_fix_pin(root, ["L-1"])          # rc3 NEW-2 (stricter): proof that L-1 predates the END_REPLY fix
         rec = g0(root)
         self.assertEqual(rec["reply_binding"], "legacy")
         res = {x["check"]: x["result"] for x in rec["checks"]}

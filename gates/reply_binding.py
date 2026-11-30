@@ -70,3 +70,52 @@ def reply_tail(body, pid, sid, nonce):
     if not end_reply_ok(body, sid, nonce):
         return False, "end marker rule (R bound) not met"
     return True, "ANSWERED then END_REPLY with this send's id and nonce"
+
+
+# rc3 review NEW-2: proof that an unbound packet predates the END_REPLY fix. The fix pin is a write-once file written by
+# the Gate Runner (python3 -m gates.handoff pin-fix) and named by one runner ledger line carrying its hash. A packet is
+# pre-fix history only when a ledger line naming it (packet / packet_id / pid) comes BEFORE that pin line in the same
+# hash-chained ledger. A timestamp alone is not accepted (a line appended after the pin could carry any time).
+FIX_PIN = "artifacts/handoff/reply_binding_fix_pin.json"
+FIX_PIN_EVENT = "END_REPLY binding fix pinned"
+_ID_KEYS = ("packet", "packet_id", "pid")
+
+
+def pre_fix_proof(root, pid):
+    """(ok, detail): pid is proven to predate the END_REPLY fix pin."""
+    import hashlib
+    import json
+    import os
+    full = os.path.join(root, FIX_PIN)
+    if not os.path.isfile(full):
+        return False, f"no fix pin ({FIX_PIN}); pre-fix history needs proof that the packet predates the fix"
+    with open(full, "rb") as fh:
+        raw = fh.read()
+    try:
+        pin = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return False, f"{FIX_PIN} is not valid JSON"
+    if os.stat(full).st_mode & 0o222:
+        return False, f"{FIX_PIN} is not read-only (write-once)"
+    led = pin.get("ledger") if isinstance(pin, dict) else None
+    if not (isinstance(led, str) and led):
+        return False, f"{FIX_PIN} names no ledger"
+    lp = led if os.path.isabs(led) else os.path.join(root, led)
+    if not os.path.isfile(lp):
+        return False, f"fix-pin ledger {led} missing"
+    sha = hashlib.sha256(raw).hexdigest()
+    lines = []
+    with open(lp, "rb") as fh:
+        for ln in fh.read().splitlines():
+            try:
+                lines.append(json.loads(ln.decode("utf-8")))
+            except (UnicodeDecodeError, ValueError):
+                lines.append(None)
+    pins = [i for i, o in enumerate(lines) if isinstance(o, dict) and o.get("event") == FIX_PIN_EVENT and o.get("pin_sha256") == sha]
+    if len(pins) != 1:
+        return False, f"{len(pins)} ledger line(s) record this fix pin (needs exactly one)"
+    before = [i for i, o in enumerate(lines[:pins[0]]) if isinstance(o, dict) and any(o.get(k) == pid for k in _ID_KEYS)]
+    if not before:
+        return False, f"no ledger line names {pid} before the fix pin (line {pins[0] + 1})"
+    return True, f"ledger line {before[0] + 1} names {pid} before the fix pin at line {pins[0] + 1}"
+

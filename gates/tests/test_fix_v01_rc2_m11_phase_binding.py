@@ -75,6 +75,7 @@ class PhaseAndBinding(unittest.TestCase):
     def test_marked_pre_fix_history_answered_packet_passes(self):
         body, rep = unbound(self.root, "L-4")
         F.add_packets(self.root, [("L-4", body, "answered", rep, {"pre_fix_history": True})])
+        F.pre_fix_pin(self.root, ["L-4"])     # rc3 NEW-2 (stricter): proof that L-4 predates the END_REPLY fix
         res = {c["check"]: c["result"] for c in g0(self.root)["checks"]}
         self.assertEqual(res["Packet L-4 pre-fix history packet"], "PASS")
         self.assertNotIn("Packet L-4 END_REPLY binding in the reply contract", res)

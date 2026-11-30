@@ -272,11 +272,15 @@ def _check_packet(g, root, p, all_ids, forbidden_strings, forbidden_prefixes, bo
     # rc2 review m11: END_REPLY binding is required for every packet governed by this release, whatever the index flag
     # says; only an index row marked pre_fix_history (an answered packet from before the fix) is exempt.
     legacy = p.get("pre_fix_history") is True
+    legacy_ok = False
     if legacy:
-        g.add(f"{lab} pre-fix history packet", status in ("answered",) and not (sid or nonce),
-              "pre_fix_history is allowed only for an answered packet from before END_REPLY (no binding fields); "
-              "a new, sent or captured packet always needs its binding")
-    need = not legacy
+        # rc3 review NEW-2: the flag never overrides a bound run, and it needs proof that the packet predates the fix
+        prf, prd = RB.pre_fix_proof(root, pid) if not bound_run else (False, "the index declares a bound run")
+        legacy_ok = status in ("answered",) and not (sid or nonce) and not bound_run and prf
+        g.add(f"{lab} pre-fix history packet", legacy_ok,
+              "pre_fix_history is allowed only for an answered packet from before END_REPLY (no binding fields), outside a "
+              f"bound run, with a ledger line naming it before the fix pin: {prd}")
+    need = not legacy_ok
     if need or sid or nonce:
         okb, detb = RB.contract_ok(f)
         g.add(f"{lab} END_REPLY binding in the reply contract", okb, detb)

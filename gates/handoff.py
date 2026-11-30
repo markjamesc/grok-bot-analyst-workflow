@@ -21,6 +21,9 @@ Commands (exit 0 done, 1 refused or stopped, 2 usage):
       close_check + record_close (refused on FAIL).
   python3 -m gates.handoff resume <root>
       completes any interrupted transaction from its journal (every step is idempotent).
+  python3 -m gates.handoff pin-fix <root> --commit SHA --expect-ledger LINES:SHA256
+      rc3: writes the write-once END_REPLY fix pin and its ledger line; only packets named in the ledger before that
+      line may be marked pre_fix_history (G0 checks the proof).
 
 Every write op first checks the ledger prefix the request was made on: the same line count and the same sha256 of those
 lines. A line added after the request (for example a new Parent decision) stops the runner before any write; the
@@ -863,6 +866,26 @@ def resume(root, ledger=None):
     return out
 
 
+def pin_fix(root, commit, expect, ledger=None):
+    """rc3 review NEW-2: write the write-once END_REPLY fix pin and its runner ledger line (Gate Runner only). Packets
+    named in the ledger before this line may be marked pre_fix_history; nothing sent after it can be."""
+    ledger = ledger_path(root, ledger)
+    check_prefix(ledger, expect)
+    full = os.path.join(root, RB.FIX_PIN)
+    if os.path.exists(full):
+        raise Stop(f"{RB.FIX_PIN} already exists (write-once)")
+    if not text(commit):
+        raise Stop("--commit <fix commit> is required")
+    os.makedirs(os.path.dirname(full), exist_ok=True)
+    data = (json.dumps({"commit": commit, "pinned_at": now_local(), "ledger": ledger}, indent=2) + "\n").encode("utf-8")
+    with open(full, "xb") as fh:
+        fh.write(data)
+    os.chmod(full, 0o444)
+    append_ledger(ledger, {"event": RB.FIX_PIN_EVENT, "actor": "gate_runner", "tool": "gates.handoff pin-fix",
+                           "pin": RB.FIX_PIN, "pin_sha256": hashlib.sha256(data).hexdigest()})
+    return {"pin": RB.FIX_PIN, "ledger": ledger}
+
+
 def request(root, op, pid=None, ledger=None):
     ledger = ledger_path(root, ledger)
     return {"op": op, "packet": pid, "ledger": ledger, "ledger_prefix": ledger_prefix(ledger), "parent_lines": parent_lines(ledger),
@@ -879,7 +902,7 @@ def _parse_expect(v):
 
 def main(argv=None):
     a = list(sys.argv[1:] if argv is None else argv)
-    if len(a) < 2 or a[0] not in ("request", "prepare", "send-record", "intake", "close", "resume") or not os.path.isdir(a[1]):
+    if len(a) < 2 or a[0] not in ("request", "prepare", "send-record", "intake", "close", "resume", "pin-fix") or not os.path.isdir(a[1]):
         print(__doc__)
         return 2
     op, root = a[0], a[1]
@@ -903,6 +926,8 @@ def main(argv=None):
             res = intake(root, opt("--packet-id"), rb, exp, led, opt("--phase"))
         elif op == "close":
             res = close(root, opt("--gate"), exp, led)
+        elif op == "pin-fix":
+            res = pin_fix(root, opt("--commit"), exp, led)
         else:
             res = {"resumed": resume(root, led)}
     except Stop as e:

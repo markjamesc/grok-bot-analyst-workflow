@@ -570,6 +570,19 @@ def bind_texts(pid, body, rep):
     return "".join(out), rep
 
 
+def pre_fix_pin(root, pids, after=()):
+    """rc3 NEW-2: ledger lines naming each pre-fix packet id (as the historical send log did), then the Gate Runner's
+    END_REPLY fix pin. Ids in `after` are named only after the pin (they cannot be pre-fix history)."""
+    from gates import handoff as H
+    led = H.ledger_path(root)
+    for pid in pids:
+        H.append_ledger(led, {"event": "packet sent (historical log)", "packet": pid})
+    out = H.pin_fix(root, "deadbee", H.ledger_prefix(led), ledger=led)
+    for pid in after:
+        H.append_ledger(led, {"event": "packet sent", "packet": pid})
+    return out
+
+
 def add_packets(root, packets=None):
     """One answered Stage 4 packet (G4c review) by default. packets: list of (id, packet text, status, reply text|None
     [, {"pre_fix_history": True}]). rc2 m11: packets are bound (bind_texts) unless the row is marked pre-fix history."""
