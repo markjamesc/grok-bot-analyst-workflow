@@ -156,6 +156,13 @@ def hold_triggers(oh):
                 return None, f"hold {h['id']} has no trigger {{field, value}}; with more than one hold each must name its trigger"
             out[h["id"]] = None
         elif isinstance(t, dict) and text(t.get("field")) and text(t.get("value")):
+            # rc3 NEW-1: a trigger names a configured action column and one of the hold values (never an arbitrary pair)
+            cols = {f for f in (do.get("rule_action_fields") or []) if text(f)} | ({do["final_action_field"]} if text(do.get("final_action_field")) else set())
+            hv = {v for v in do.get("hold_values") or [] if text(v)}
+            if t["field"] not in cols:
+                return None, f"hold {h['id']}: trigger field {t['field']!r} is not a configured rule or final action column"
+            if t["value"] not in hv:
+                return None, f"hold {h['id']}: trigger value {t['value']!r} is not one of the hold_values"
             out[h["id"]] = (t["field"], t["value"])
         else:
             return None, f"hold {h['id']}: trigger must be {{field, value}}"
@@ -169,6 +176,7 @@ def stage4_checks(g, d, o):
     root = g.root
     oh = d.get("owner_holds") if isinstance(d.get("owner_holds"), dict) else None
     suppressed, by_impl, sets, missing_cols, unread = 0, {}, {}, {}, []
+    unattributed = {}      # rc3 NEW-1: held rows that no hold's trigger accounts for
     trig, tprob = (hold_triggers(oh) if oh else ({}, None))
     if oh:
         do = oh.get("decision_output") if isinstance(oh.get("decision_output"), dict) else {}
@@ -194,9 +202,13 @@ def stage4_checks(g, d, o):
                 fin_hold = (row.get(fin) or "").strip() in hv
                 by_impl[impl] += 1 if (rule_hold or fin_hold) else 0
                 suppressed += 1 if (rule_hold and not fin_hold) else 0
+                hit = False
                 for hid, t in (trig or {}).items():
                     if (t is None and (rule_hold or fin_hold)) or (t is not None and (row.get(t[0]) or "").strip() == t[1]):
                         sets[impl].add(hid)
+                        hit = True
+                if (rule_hold or fin_hold) and not hit:
+                    unattributed[impl] = unattributed.get(impl, 0) + 1
         read = sorted(by_impl)
         ok = bool(read) and suppressed == 0 and not missing_cols and not unread
         detail = (f"{suppressed} row(s) where a rule action field holds a hold value but the final action does not "
@@ -239,6 +251,10 @@ def stage4_checks(g, d, o):
             problems.append(f"holds_exposed {sorted(exp)} != triggered holds {sorted(want)}")
         if not oh and exp:
             problems.append("holds exposed but the design has no owner hold")
+        if triggered > 0 and not exp:
+            problems.append(f"{triggered} row(s) hold a hold value but no hold is exposed")   # rc3 NEW-1 (rc1 rule restored)
+    if unattributed:
+        problems.append(f"held row(s) that no hold trigger accounts for: {dict(sorted(unattributed.items()))}")
     g.add("Decision fit: Risk Reviewer exposes every triggered owner hold", not problems,
           "; ".join(problems) if problems else
           f"exactly the triggered hold ids exposed ({sorted(want or [])}); {triggered} triggered row(s)")
