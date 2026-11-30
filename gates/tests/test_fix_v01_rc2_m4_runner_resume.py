@@ -35,7 +35,7 @@ class RunnerResume(unittest.TestCase):
         return [p for p in F.rj(self.root, H.INDEX)["packets"] if p["id"] == PID][0]
 
     def write_output(self):
-        F.wj(self.root, f"work/risk_reviewer/{PID}_review.json", {"role": "risk_reviewer", "findings": []})
+        F.wj(self.root, f"work/risk_reviewer/{PID}/review.json", {"role": "risk_reviewer", "findings": []})
 
     def crash(self, step, fn):
         H._CRASH_AT = step

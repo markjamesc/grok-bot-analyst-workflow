@@ -44,7 +44,7 @@ class ResumeIntake(unittest.TestCase):
     def start(self):
         H.prepare(self.root, PID, packet_body(self.root, PID), self.exp(), ledger=self.ledger)
         H.send_record(self.root, PID, "delivered msg-1", self.exp(), ai="provider-a", ledger=self.ledger)
-        F.wj(self.root, f"work/risk_reviewer/{PID}_review.json", {"role": "risk_reviewer", "findings": []})
+        F.wj(self.root, f"work/risk_reviewer/{PID}/review.json", {"role": "risk_reviewer", "findings": []})
 
     def test_positive_control_resume_after_promotion_completes(self):
         self.start()
