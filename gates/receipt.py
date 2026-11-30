@@ -125,6 +125,12 @@ def precheck(root, stage, expect=None):
         add(f"{vrel}: view rendered from the current receipt", vraw is not None and vraw == render(rel, raw),
             "view == render(receipt) byte for byte" if vraw is not None else f"{vrel} missing; run gates.receipt render")
     if str(stage) == "3":
+        # FIX_PLAN_v01 item 1: the card check runs the same readiness checks as G3 (incl. operations ledger, review
+        # coverage and closure), at the prelock phase: nothing PENDING, so no card prints while G3 would still FAIL.
+        from gates import readiness as RD
+        rd = RD.design_readiness_checks(root, "prelock", "3")
+        checks.extend(RD.as_gate_checks(rd))
+    if str(stage) == "3":
         # Change 9 (owner rule: no lock card until the next stage's entry gates pass on the exact files): no Stage 3 lock card until G4a/G4b pass on the exact fixtures.
         from gates import lockprecheck as LP
         ok_lp, det_lp = LP.current_ok(root)

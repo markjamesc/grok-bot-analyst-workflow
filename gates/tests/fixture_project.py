@@ -262,7 +262,13 @@ def add_stage3(root, sql_overrides=None):
     review(root, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", subj)
     review(root, "artifacts/stage3/reviews/risk_reviewer_source_gates.json", "risk_reviewer",
            ["artifacts/stage3/source_gates/manifest.json"] + [g["sql"]["path"] for g in gates])
-    approve_design(root)
+
+
+def before_gate(root, gate_id):
+    """The workflow step a good-path run takes right before a gate (FIX_PLAN_v01 item 1): the Stage 3 lock step runs
+    after G3S and G3K have PASSed, because the lock precheck and the receipt check now run the full readiness checks."""
+    if gate_id == "G3":
+        approve_design(root)
 
 
 def approve_design(root, text="Approved: design hash as listed", timestamp=None):

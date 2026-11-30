@@ -416,6 +416,15 @@ def g3k(root):
 # ------------------------------------------------------------------------------------------------ G3 design lock
 def g3(root):
     g = Gate("G3", root)
+    g3_core_checks(g)
+    g3_lock_checks(g)
+    return g.result()
+
+
+def g3_core_checks(g):
+    """Every non-lock G3 check (FIX_PLAN_v01 item 1). Shared by G3, gates.readiness (and through it gates.receipt check
+    --stage 3 and gates.lockprecheck), so the three entry points run the same checks under the same names."""
+    root = g.root
     s3 = r_stage_checks(g, "design")
     d = g.load(GROK_DESIGN, "Grok design") or {}
     g.add("ML mode explicit", M.is_list(s3) and M.dollar(s3, "ml_mode") in ("None", "A", "B"), "ml_mode None | A | B")
@@ -456,6 +465,12 @@ def g3(root):
     for gid in ("G3S", "G3K"):
         okg, det, _ = gate_record_current(root, gid)
         g.add(f"{gid} PASS and current", okg, det)
+    return s3
+
+
+def g3_lock_checks(g):
+    """The lock checks of G3 (approval); kept apart from the readiness checks, which never include them."""
+    root = g.root
     ap = g.load("artifacts/stage3_owner_approval.json", "Owner design approval") or {}
     cur_design = ref_of(root, R_STEP["G3"][1])["sha256"]
     cur_grok = ref_of(root, GROK_DESIGN)["sha256"]
@@ -464,7 +479,6 @@ def g3(root):
           "stage3_owner_approval.json design_sha256 and grok_design_sha256 must equal the current files")
     _use_capture(g, ap)
     AP.owner_approval_checks(g, root, ap, "3", "Owner design approval")
-    return g.result()
 
 
 def _use_capture(g, ap):
@@ -896,6 +910,13 @@ def g4b(root):
 # ------------------------------------------------------------------------------------------------ G4c post-reconciliation review
 def g4c(root):
     g = Gate("G4c", root)
+    g4c_core_checks(g)
+    return g.result()
+
+
+def g4c_core_checks(g):
+    """Every G4c check (shared with gates.readiness at Stage 4)."""
+    root = g.root
     okb, detb, refb = gate_record_current(root, "G4b")
     g.add("G4b PASS and current", okb, detb)
     o = _plain(OUTPUTS, g) or {}
@@ -906,7 +927,6 @@ def g4c(root):
                 files.append(r["path"])
     corr = corrections_checks(g, root)
     review_checks(g, "artifacts/stage4/reviews/risk_reviewer_g4c.json", "risk_reviewer", files + corr, "Risk Reviewer post-reconciliation")
-    return g.result()
 
 
 CORRECTIONS = "artifacts/stage4/corrections.json"

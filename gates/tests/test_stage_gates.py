@@ -40,6 +40,7 @@ class StageGates(unittest.TestCase):
         for g in ORDER:
             if g == "G4c":
                 F.add_g4c_review(cls.base)
+            F.before_gate(cls.base, g)
             rec = run_gate(g, cls.base)
             cls.records[g] = rec
         cls.n = 0
@@ -370,10 +371,11 @@ class StageGates(unittest.TestCase):
         d = F.rj(r, "artifacts/stage3_grok_design.json")
         d["reporting_rules"] = ["Report each group's rate and the difference in points, labeled descriptive (associational).",
                                 "Do not present the rate difference as a causal effect of the program."]
-        F.wj(r, "artifacts/stage3_grok_design.json", d); F.approve_design(r)
+        F.wj(r, "artifacts/stage3_grok_design.json", d)
         F.review(r, "artifacts/stage3/reviews/second_designer_compare.json", "second_designer", d["review_subjects"])
         F.review(r, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", d["review_subjects"])
         self.assertEqual(run_gate("G3K", r)["result"], "PASS")
+        F.before_gate(r, "G3")   # FIX_PLAN_v01 item 1: the lock step comes after the reviews and G3K are current
         rec = run_gate("G3", r)
         self.assertEqual(rec["result"], "PASS", failed(rec))
 
@@ -415,6 +417,7 @@ class StageGates(unittest.TestCase):
         F.review(r, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", d["review_subjects"])
         self.assertFailsOn("G3", r, "G3K PASS and current")  # G3K read the old design
         self.assertEqual(run_gate("G3K", r)["result"], "PASS")
+        F.before_gate(r, "G3")   # FIX_PLAN_v01 item 1: the lock step comes after the reviews and G3K are current
         self.assertEqual(run_gate("G3", r)["result"], "PASS")
         self.assertEqual(run_gate("G4a", r)["result"], "PASS")
         self.assertEqual(run_gate("G4b", r)["result"], "PASS")

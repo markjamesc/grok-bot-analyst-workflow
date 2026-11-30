@@ -64,7 +64,25 @@ def _header(root, ref):
 
 
 def run(root):
-    """Returns the lock precheck record (not written)."""
+    """Returns the lock precheck record (not written): the fixture exercise plus the shared readiness checks at the
+    prelock phase (FIX_PLAN_v01 item 1). The fixture exercise never calls readiness, and readiness never calls the
+    lock precheck, so there is no recursion."""
+    from gates import readiness as RD
+    rec = fixture_exercise(root)
+    rd = RD.design_readiness_checks(root, "prelock", "3")
+    rec["readiness"] = {"phase": rd["phase"], "result": rd["result"], "counts": rd["counts"],
+                        "failing": [c["check"] for c in rd["checks"] if c["result"] != PASS]}
+    rec["failing"] = rec["failing"] + [f"Readiness: {c}" for c in rec["readiness"]["failing"]]
+    if rd["result"] != PASS:
+        rec["result"] = FAIL
+    known = {(i.get("path"), i.get("sha256")) for i in rec["inputs"]}
+    rec["inputs"] += [i for i in rd["inputs"] if isinstance(i, dict) and i.get("sha256") and (i.get("path"), i.get("sha256")) not in known
+                      and not str(i.get("path", "")).startswith(CURRENT[:-5])]
+    return rec
+
+
+def fixture_exercise(root):
+    """The G4a/G4b rehearsal on a mirror of the locked fixtures (extracted from run(); FIX_PLAN_v01 item 1)."""
     from gates import stage_gates as SG
     problems, inputs = [], []
     d, err = load_json_strict(os.path.join(root, GROK_DESIGN))

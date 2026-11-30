@@ -48,6 +48,7 @@ def build_through_g4d(tmp):
     for g in ("G1", "G2", "G2F", "G3S", "G3K", "G3", "G4a", "G4b", "G4c", "G4d"):
         if g == "G4c":
             F.add_g4c_review(base)
+        F.before_gate(base, g)
         rec = run_gate(g, base)
         assert rec["result"] == "PASS", (g, failed(rec))
     F.add_stage5(base)

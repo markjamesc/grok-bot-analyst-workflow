@@ -69,6 +69,7 @@ class FinishGates(unittest.TestCase):
                 F.add_packets(cls.base)
             if g == "G6":
                 F.r_finalize(cls.base)
+            F.before_gate(cls.base, g)
             cls.records[g] = run_gate(g, cls.base)
         cls.n = 0
 
