@@ -100,7 +100,26 @@ G3S and G3K are Stage 3 gates and must PASS before G3 locks the design. G3K is P
 | M9 Output isolation | `handoff.preflight`, `send_record` | Every output directory must be absent or empty at prepare (a fresh directory per packet). (rc3 also refused at `send-record`; rc4 checks freshness at prepare only, see rc4 M9 timing.) | `test_fix_v01_rc3_m9_fresh_output_dir.py` |
 | M10 Coherent docs | `docs/roles/parent.md`, `docs/stages.md` | The Parent asks the Gate Runner to rerun G3S. Stage 3 has no routine owner approval. The docs test fails on contradicting text. | `test_fix_v01_rc3_m10_contradictions.py` |
 | minor G4b line | `readiness` | Stage 4 readiness lists "G4b PASS and current" once. | `test_fix_v01_rc3_g4b_readiness_unique.py` |
-| rc4 B1 bounds | `feasibility_ruling` | The phrase next to the number decides the bound key, longest phrase first: "no more than" / "not more than" / "at most" / "up to" are `max`; "less than" / "fewer than" / "under" / "below" are `max_exclusive` (the number itself is outside); "no less than" / "not less than" / "at least" are `min`; "more than" / "over" / "above" are `min_exclusive`. The bound's `measure` must be named in the owner's words (every distinctive word of the name in the limit or the term's clause). | `test_fix_v01_rc4_b1_bounds.py` |
-| rc4 SQL exact values | `sql_preflight.canon_value`, `check_contract` | Fixture inputs keep their exact text (only an empty cell is NULL, only a canonical number is a number); results are compared exactly ("001" is not 1, edge spaces are kept, large integers do not collapse). An aggregate or count producer declares `aggregate: true` and passes with a zero-count run and a non-empty run with a different result; a stop is never an aggregate. | `test_fix_v01_rc4_sql_exact_and_aggregate.py` |
-| rc4 M9 timing | `handoff.send_record` | Fresh output paths and an empty output directory are checked at prepare only. `send-record` runs after the delivery acknowledgement, so the child's files are accepted there; every other preflight check is re-run. | `test_fix_v01_rc4_m9_send_after_child_writes.py` |
-| rc4 docs | `docs/gates.md`, `docs/handoff.md`, `docs/stages.md` | G3 needs the Stage 3 technical lock and no routine owner approval of the design; the lock precheck is timed against the technical lock; the runner, not the Parent, keeps the index, the clerical ledger lines and supersession; the 2F owner touchpoint names the within-conditions exception. | `test_fix_v01_rc4_docs.py` |
+
+## Review fixes (release candidate rc4)
+
+| Finding | Module | What changed | Tests |
+|---|---|---|---|
+| B1 bounds | `feasibility_ruling` | The phrase next to the number decides the bound key, longest phrase first: "no more than" / "not more than" / "at most" / "up to" are `max`; "less than" / "fewer than" / "under" / "below" are `max_exclusive` (the number itself is outside); "no less than" / "not less than" / "at least" are `min`; "more than" / "over" / "above" are `min_exclusive`. The bound's `measure` must be named in the owner's words (every distinctive word of the name in the limit or the term's clause). | `test_fix_v01_rc4_b1_bounds.py` |
+| SQL exact values | `sql_preflight.canon_value`, `check_contract` | Fixture inputs keep their exact text (only an empty cell is NULL, only a canonical number is a number); results are compared exactly ("001" is not 1, edge spaces are kept, large integers do not collapse). An aggregate or count producer declares `aggregate: true` and passes with a zero-count run and a non-empty run with a different result; a stop is never an aggregate. | `test_fix_v01_rc4_sql_exact_and_aggregate.py` |
+| M9 timing | `handoff.send_record` | Fresh output paths and an empty output directory are checked at prepare only. `send-record` runs after the delivery acknowledgement, so the child's files are accepted there; every other preflight check is re-run. | `test_fix_v01_rc4_m9_send_after_child_writes.py` |
+| Docs | `docs/gates.md`, `docs/handoff.md`, `docs/stages.md` | G3 needs the Stage 3 technical lock and no routine owner approval of the design; the lock precheck is timed against the technical lock; the runner, not the Parent, keeps the index, the clerical ledger lines and supersession; the 2F owner touchpoint names the within-conditions exception. | `test_fix_v01_rc4_docs.py` |
+
+## Known limits (rc4)
+
+These are logged, not fixed, under the review stopping rule (they need forged records, or a path a fresh run does not take).
+- **Non-SQL check producers.** An R or Python producer in the check contract is checked only for existence and for naming
+  its declared columns; it is not executed on fixtures. Its behaviour is tested where it runs: G4a (fixtures with worked
+  answers) and G4b (independent R-A / R-B / SQL reconciliation).
+- **Pre-fix packet migration.** In a project migrated from before the END_REPLY fix, the first `prepare` declares the run
+  bound, after which `pre_fix_history` rows no longer pass G0. A fresh run has no pre-fix packets. Migrating a live run
+  needs a planned cut-over.
+- **Ledger forgery.** `pre_fix_history` proof is ledger order (a line naming the packet before the fix-pin line). Someone
+  who rewrites the run ledger by hand could invent that order; the ledger is not independently authenticated.
+- **Natural-language bounds.** The 2F bound reader handles the listed comparison phrases; wording outside them gives no
+  direction and makes the ruling invalid (so G2F escalates to the owner rather than passing).
