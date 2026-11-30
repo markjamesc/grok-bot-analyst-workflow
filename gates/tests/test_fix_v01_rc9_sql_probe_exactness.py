@@ -53,7 +53,7 @@ class StillFailClosed(unittest.TestCase):
                   "SELECT id FROM o WHERE amount BETWEEN '5' AND '20'"):
             self.assertIsNone(SP.run_on_fixture(q, self.O, (), ["o.amount"])[0], q)
 
-    def test_odd_quoted_number_on_an_undeclared_column_is_refused(self):
+    def test_odd_quoted_number_on_an_undeclared_column_is_refused(self):                # rc8-fail (hint)
         header, prob = SP.run_on_fixture("SELECT id FROM o WHERE amount BETWEEN '1.50' AND '20'", self.O)
         self.assertIsNone(header)
         self.assertIn("o.amount", prob)
@@ -78,7 +78,7 @@ class StillFailClosed(unittest.TestCase):
                         ("SELECT id FROM o WHERE amount BETWEEN '1.50' AND '20'", [["1"], ["2"]])):
             self.assertEqual(SP.run_on_fixture(q, self.O, ["o.amount"]), (["id"], want), q)
 
-    def test_text_stays_exact(self):
+    def test_text_stays_exact(self):                                                    # rc8-fail (text_columns)
         t = {"a": T(["id"], [["001"], ["1"]]), "b": T(["id", "name"], [["1", "x"]])}
         self.assertEqual(SP.run_on_fixture("SELECT a.id, b.name FROM a JOIN b ON a.id = b.id", t)[1], [["1", "x"]])
         self.assertEqual(SP.run_on_fixture("SELECT id FROM a WHERE id = '001'", t)[1], [["001"]])

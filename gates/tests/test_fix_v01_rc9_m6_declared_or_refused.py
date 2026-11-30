@@ -92,7 +92,7 @@ class DeclaredOrRefused(unittest.TestCase):
         self.assertIn("analysis/checks/old_draft.R", files)
         self.assertNotIn("data/frozen.csv", files)
 
-    def test_followed_helpers_are_read_too_and_computed_loads_warn(self):
+    def test_followed_helpers_are_read_too_and_computed_loads_warn(self):               # rc8-fail
         F.wt(self.r, PROD, "import shared_util\n")
         F.wt(self.r, "shared_util.py", "import importlib\nm = importlib.import_module(name)\nT = open('more/t.json')\n")
         F.wt(self.r, "more/t.json", "{}")
