@@ -194,6 +194,41 @@ def text_output_columns(x):
     return list(v), None
 
 
+def output_types(x, header):
+    """rc13 (review recheck v12, M6/SQL): explicit types, no inference: (set of text output columns, problem). Every output
+    column of the check must be declared in text_output_columns (compared exactly as text: "1.50" is not "1.5") or in
+    numeric_output_columns (compared by value: "1.50" equals "1.5"); a missing declaration is refused."""
+    tout, prob = text_output_columns(x)
+    nout = x.get("numeric_output_columns", [])
+    if prob or not (isinstance(nout, list) and all(isinstance(c, str) and c for c in nout)):
+        return set(), prob or "numeric_output_columns must be a list of output column names"
+    both = sorted(set(tout) & set(nout))
+    if both:
+        return set(), f"output columns {both} are declared both text and numeric: keep each in one list"
+    extra = [c for c in tout + nout if c not in header]
+    if extra:
+        return set(), f"declared output columns {extra} are not output columns {list(header)}: remove or rename them"
+    miss = [c for c in header if c not in tout and c not in nout]
+    if miss:
+        return set(), (f"output columns without a declared type: {miss}; declare each in text_output_columns (identifiers, "
+                       f"codes, labels: compared exactly as text) or numeric_output_columns (quantities: compared by value)")
+    return set(tout), None
+
+
+def declared_columns(x, run):
+    """rc13 (review recheck v12, M6/SQL): (numeric_columns, text_columns, problem) of one fixture run: the check's lists
+    (applying to every run) plus the run's own. Every column of every fixture table of the run must be in one of them
+    (sql_preflight.column_typing refuses a missing declaration)."""
+    nc, tc = [], []
+    for src in (x, run):
+        for k, acc in (("numeric_columns", nc), ("text_columns", tc)):
+            v = src.get(k, [])
+            if not (isinstance(v, list) and all(isinstance(d, str) for d in v)):
+                return [], [], f'{k} must be a list of "table.column"'
+            acc += [d for d in v if d not in acc]
+    return nc, tc, None
+
+
 def _fixture_table(root, ref):
     """(header, rows) of a synthetic fixture table: a current CSV under fixtures/ only (never data/, never a database)."""
     p = ref.get("path") if isinstance(ref, dict) else None
@@ -231,25 +266,25 @@ def sql_result_problem(root, x, body, sql_path):
         if prob or exp is None or not loaded:
             return f"{sql_path} run {i + 1}: expected result {prob or 'not readable'}" if (prob or exp is None) else \
                 f"{sql_path} run {i + 1}: no fixture tables"
-        tc = run.get("text_columns") if isinstance(run.get("text_columns"), list) else []
-        nc = run.get("numeric_columns") if isinstance(run.get("numeric_columns"), list) else []
-        if not isinstance(run.get("numeric_columns", []), list):
-            return f"{sql_path} run {i + 1}: numeric_columns must be a list of \"table.column\""
+        # rc13 (review recheck v12, SQL): explicit types: the check's and the run's declarations; every column declared
+        nc, tc, dprob = declared_columns(x, run)
+        if dprob:
+            return f"{sql_path} run {i + 1}: {dprob}"
         # rc8 (review recheck v07, SQL): every fixture column is text unless the run declares it in numeric_columns
         header, rows = SP.run_on_fixture(body, loaded, nc, tc)
         if header is None:
             return f"{sql_path} run {i + 1}: {rows}"
         if header != exp[0]:
             return f"{sql_path} run {i + 1}: result columns {header} != expected {exp[0]}"
-        tout, tprob = text_output_columns(x)
-        if tprob or any(c not in header for c in tout):
-            return f"{sql_path} run {i + 1}: {tprob or f'text_output_columns {tout} are not result columns'}"
-        # rc12 (review recheck v11, M6): a declared text output column is compared exactly as text
+        # rc13 (review recheck v12, SQL): every result column declared text (exact) or numeric (by value)
+        tout, tprob = output_types(x, header)
+        if tprob:
+            return f"{sql_path} run {i + 1}: {tprob}"
         got = sorted(tuple(_cell_key(v, c in tout) for c, v in zip(header, r)) for r in rows)
         want = sorted(tuple(_cell_key(r.get(c), c in tout) for c in exp[0]) for r in exp[1])
         if got != want:
             return (f"{sql_path} run {i + 1}: result ({len(got)} row(s)) differs from the expected result ({len(want)} "
-                    f"row(s)); fixture columns are text unless declared in numeric_columns [\"table.column\"]")
+                    f"row(s)); text output columns are compared exactly, numeric ones by value")
         fired.append(bool(rows))
         empty_in.append(all(not t[1] for t in loaded.values()))
         results.append(got)
@@ -566,7 +601,16 @@ def unseen_literal_paths(root, rel, helpers, code_files, seen, reads):
     under = lambda x, d: bool(d) and (x == d or x.startswith(d.rstrip("/") + "/"))
     out = []
     scan = [rel] + [h for h in helpers or [] if isinstance(h, str)] + [f for f in code_files if f not in (rel,)]
-    for f in dict.fromkeys(norm(x) for x in scan):
+    # rc13 (review recheck v12, M6): recursive through statically discovered helpers (a literal import or source()
+    # found in a scanned file is scanned too, whether or not a fixture run loaded it), and absolute paths inside the
+    # project are scanned like relative ones
+    rroot = os.path.realpath(root)
+    todo, done = [norm(x) for x in scan], set()
+    while todo:
+        f = todo.pop(0)
+        if f in done:
+            continue
+        done.add(f)
         full = safe_rel(root, f)
         if not (full and os.path.isfile(full)) or os.path.splitext(f)[1].lower() not in (".r", ".rmd", ".py"):
             continue
@@ -574,8 +618,13 @@ def unseen_literal_paths(root, rel, helpers, code_files, seen, reads):
             text_ = fh.read()
         d, _pr = (_r_deps(root, f, text_) if f.lower().endswith((".r", ".rmd")) else _py_deps(root, f, text_))
         named = list(d)
+        todo += [norm(q) for q in d if norm(q) not in done]
         for s_ in _literal_strings(f, text_):
-            if s_ and len(s_) < 300 and "\n" not in s_ and not os.path.isabs(s_):
+            if s_ and len(s_) < 300 and "\n" not in s_ and os.path.isabs(s_):
+                ab = os.path.realpath(s_)
+                if ab.startswith(rroot + os.sep) and os.path.isfile(ab):
+                    named.append(os.path.relpath(ab, rroot))
+            elif s_ and len(s_) < 300 and "\n" not in s_:
                 named += _resolve_local(root, os.path.dirname(f), s_)
         for x in dict.fromkeys(norm(n) for n in named):
             if x in seen or any(under(x, dd) for dd in declared) or PT.ignored(x):
@@ -800,9 +849,6 @@ def code_result_problem(root, x, full, p, helper_roots=None):
     if dprob:
         return f"{p}: the producer's hashed files cannot be formed ({dprob}); the recorded fixture outputs cannot be trusted"
     cols = [c for c in x.get("columns") or [] if isinstance(c, str)]
-    tout, tprob = text_output_columns(x)
-    if tprob:
-        return f"{p}: {tprob}"
     fired, empty_in, results = [], [], []
     seen_all, code_seen = set(files), []
     for i, run in enumerate(runs):
@@ -811,12 +857,18 @@ def code_result_problem(root, x, full, p, helper_roots=None):
         # rc11 (review recheck v10, M6): the gate runs the producer on this run's tables under file tracing; the hash
         # covers the static files and every project file it opened for reading, re-hashed now.
         tabs_ = run.get("tables") if isinstance(run.get("tables"), dict) else {}
-        tpaths = {}
+        tpaths, loaded_ = {}, {}
         for name, ref in tabs_.items():
             tb, prob = _fixture_table(root, ref)
             if prob or tb is None:
                 return f"{lab}: table {name}: {prob or 'not readable'}"
             tpaths[name] = ref["path"]
+            loaded_[name] = tb
+        # rc13 (review recheck v12, M6): explicit types: every column of the run's input tables is declared
+        nc, tc, dprob = declared_columns(x, run)
+        _typ, tprob = (None, dprob) if dprob else SP.column_typing(loaded_, nc, tc)
+        if tprob:
+            return f"{lab}: {tprob}"
         tr = traced_closure(root, p, tpaths, prod.get("helpers"), helper_roots, prod.get("reads"))
         if tr["problem"]:
             return f"{lab}: {tr['problem']}"
@@ -848,14 +900,15 @@ def code_result_problem(root, x, full, p, helper_roots=None):
         miss = [c for c in cols if c not in out[0]]
         if miss:
             return f"{lab}: output lacks the declared columns {miss}"
-        miss = [c for c in tout if c not in out[0]]
-        if miss:
-            return f"{lab}: text_output_columns {miss} are not output columns"
+        # rc13 (review recheck v12, M6): every output column declared text (exact) or numeric (by value)
+        tout, tprob = output_types(x, out[0])
+        if tprob:
+            return f"{lab}: {tprob}"
         got = sorted(tuple(_cell_key(r.get(c), c in tout) for c in out[0]) for r in out[1])
         want = sorted(tuple(_cell_key(r.get(c), c in tout) for c in exp[0]) for r in exp[1])
         if got != want:
             return (f"{lab}: output ({len(got)} row(s)) differs from the expected result ({len(want)} row(s))"
-                    + (f"; text_output_columns {tout} are compared exactly as text" if tout else ""))
+                    + (f"; text_output_columns {sorted(tout)} are compared exactly as text" if tout else ""))
         tabs = run.get("tables") if isinstance(run.get("tables"), dict) else {}
         loaded = {}
         for name, ref in tabs.items():

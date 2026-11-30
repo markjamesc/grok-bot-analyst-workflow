@@ -140,7 +140,8 @@ def column_typing(tables, num_decl=(), text_columns=()):
         t, c = hit
         header, rows = tables[t]
         if c not in numeric_columns(header, rows):
-            return None, f"declared numeric column {d} holds a cell that is not a plain number"
+            return None, (f"declared numeric column {d} holds a cell that is not a plain number: declare it in "
+                          f"text_columns if it holds codes or labels, or correct the fixture cell")
         out[t].add(c)
         seen.add(f"{t}.{c}")
     for d in text_columns or ():
@@ -148,18 +149,20 @@ def column_typing(tables, num_decl=(), text_columns=()):
             return None, f"text_columns entry {d!r} is not a column of the run's fixture tables (\"table.column\")"
         if any(f"{t}.{c}" in seen for t, c in _text_targets(tables, d)):
             return None, f"column {d!r} is declared both numeric and text"
-        # rc12 (review recheck v11, SQL): a text declaration is accepted only on a column whose own fixture values (never
-        # pooled with any other column) include a non-numeric value or one number spelled two ways ("1" and "1.0")
-        for t, c in _text_targets(tables, d):
-            if not text_declaration_fits(tables[t][1], c):
-                return None, (f"text_columns entry {t}.{c}: values look numeric; declare it numeric (a text declaration "
-                              f"needs, in that column's own fixture values, at least one value that is not a plain number "
-                              f"or one number spelled two ways such as '1' and '1.0')")
+        # rc13 (review recheck v12, SQL): explicit types, no inference: the rc12 value test on text declarations is
+        # removed (a code such as "1.50" may be declared text and is then exact text)
+        seen |= {f"{t}.{c}" for t, c in _text_targets(tables, d)}
+    # rc13 (review recheck v12, SQL): every column of every fixture table of the run must be declared numeric or text
+    missing = [f"{t}.{c}" for t, (header, _rows) in tables.items() for c in header if f"{t}.{c}" not in seen]
+    if missing:
+        return None, (f"columns without a declared type: {missing}; declare each in numeric_columns (quantities) or "
+                      f"text_columns (identifiers, codes, labels) as \"table.column\" (on the run or on the check)")
     return out, None
 
 
 def text_declaration_fits(rows, c):
-    """rc12 (review recheck v11, SQL): True when the column's own non-empty fixture values include one that is not a plain
+    """rc13 (review recheck v12, SQL): superseded and no longer called (explicit types, no inference).
+    rc12 (review recheck v11, SQL): True when the column's own non-empty fixture values include one that is not a plain
     decimal number, or two spellings of one number ("1" and "1.0"). Judged per column; other columns never count."""
     from decimal import Decimal
     seen = {}
@@ -701,12 +704,20 @@ def _associated_literals(sql, tables, typing, declared, tree=None):
 
 
 def text_use_messages(uses):
-    """rc12 (review recheck v11, SQL): one refusal per declared text column used as a number, giving both repairs."""
+    """rc12 (review recheck v11, SQL): one refusal per declared text column used as a number, giving both repairs.
+    rc13 (review recheck v12, SQL): the repair follows the use: a truth value is compared explicitly, a computed printf
+    format is written as a literal, any other numeric use is declared numeric (a quantity) or written as a text
+    comparison (a code)."""
     out = []
     for col, why in uses:
-        out.append(f"{col} declared as text but used as a number; declare it numeric if it is a quantity; if it is a "
-                   f"code, use it only as text (e.g. = or IN with text, LIKE, joins with other text columns, text "
-                   f"functions such as LENGTH or SUBSTR, MIN/MAX, ORDER BY, printf %s) (used with {why})")
+        if "truth value" in why:
+            fix = f"compare it explicitly, e.g. {col.split('.')[1]} <> '' or {col.split('.')[1]} IS NOT NULL"
+        elif "computed format" in why:
+            fix = "write the format as a literal string, e.g. printf('%s', ...), so each argument's conversion is known"
+        else:
+            fix = (f"declare it numeric (numeric_columns) if it is a quantity; if it is a code, compare it with text, e.g. "
+                   f"{col.split('.')[1]} > 'M', {col.split('.')[1]} = '10', LENGTH({col.split('.')[1]}) > 3, printf %s")
+        out.append(f"{col} declared as text but used as a number (use: {why}): {fix}")
     return list(dict.fromkeys(out))
 
 
@@ -806,20 +817,9 @@ def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
     if tu:
         return None, "; ".join(tu)
     base = _execute(sql, tables, typing, text=text)
-    if base[0] is None:
-        return base
-    tf = text_function_columns(sql, tables, {t: typing[t] | declared[t] for t in tables})
-    if tf:
-        return None, (f"the query applies a text function to {tf}, which hold plain numbers but are declared neither "
-                      f"numeric nor text; the result depends on how the database stores them (\"1.50\" or 1.5): declare "
-                      f"them in text_columns (exact text) or numeric_columns [\"table.column\"]")
-    hits, prob, hint = reads_digits_as_numbers(sql, tables, typing, base, text, declared, tree=tree)
-    if prob:
-        return None, prob
-    if hits:
-        return None, (f"the query reads undeclared text as numbers (its result on this fixture changes when plain-number "
-                      f"cells are numbers; columns {hits}); every fixture column is text unless declared: add numeric "
-                      f"columns to numeric_columns [\"table.column\"], or compare them as text{hint}")
+    # rc13 (review recheck v12, SQL): explicit types, no inference: every column is declared (column_typing), so the
+    # query runs once on the declared types; the rc8-rc12 probe of undeclared plain-number cells and the undeclared
+    # text-function refusal no longer apply (no column is undeclared)
     return base
 
 

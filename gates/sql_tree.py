@@ -38,6 +38,10 @@ NUMERIC_FUNCS = {"sum", "avg", "total", "abs", "round", "ceil", "ceiling", "floo
                  "stdev", "variance", "percentile", "percentile_cont", "percentile_disc", "ntile"}
 FORMAT_FUNCS = {"printf", "format"}
 NUMERIC_TYPES = ("INT", "REAL", "FLOA", "DOUB", "NUM", "DEC", "BOOL")
+# rc13: functions whose result is a number (an operand that makes an ordering comparison numeric)
+NUMBER_RESULT_FUNCS = {"count", "length", "octet_length", "instr", "unicode", "random", "julianday", "unixepoch",
+                       "changes", "total_changes", "last_insert_rowid", "row_number", "rank", "dense_rank",
+                       "percent_rank", "cume_dist"}
 TEXT_CONVERSIONS = set("sqQwz%c")
 ORDER_OPS = {"<", "<=", ">", ">="}
 ARITH_OPS = {"+", "-", "*", "/", "%", "<<", ">>", "&", "|"}
@@ -522,8 +526,10 @@ class _P:
             self.k += 2
             e = self.expr()
             self.need("as")
-            typ = []
-            while self.w() != ")" and self.peek()[0] != "eof":
+            typ, depth = [], 0
+            # rc13 (review recheck v12, SQL): a type with its own brackets, e.g. DECIMAL(10,2), is read to its closing bracket
+            while not (depth == 0 and self.w() == ")") and self.peek()[0] != "eof":
+                depth += {"(": 1, ")": -1}.get(self.w(), 0)
                 typ.append(self.peek()[1])
                 self.k += 1
             self.need(")")
@@ -606,6 +612,7 @@ class _Src:
     def __init__(self, alias, cols):
         self.alias = alias.lower() if alias else None
         self.cols = cols                     # [_Col]
+        self.hide = set()                    # rc13: USING/NATURAL columns shown once by an unqualified *
 
 
 class _Scope:
@@ -651,6 +658,25 @@ class Analyzer:
     def unresolved(self, what):
         self.problems.append(what)
 
+    def numeric_side(self, e, orig):
+        """rc13 (review recheck v12, SQL): True when an operand is a number: a numeric literal, a numeric-declared column,
+        arithmetic, a numeric function or a CAST to a numeric type. A declared text column ordered against anything else
+        (a quoted literal, another text column) is text ordering and is allowed."""
+        k = e["k"]
+        if k == "wrap":
+            return self.numeric_side(e["e"], orig)
+        if k == "lit":
+            return e["typ"] == "num"
+        if any(o in self.numeric for o in orig):
+            return True
+        if k in ("arith", "neg"):
+            return True
+        if k == "func":
+            return e["name"] in NUMERIC_FUNCS or e["name"] in NUMBER_RESULT_FUNCS
+        if k == "cast":
+            return any(x in e["typ"] for x in NUMERIC_TYPES)
+        return False
+
     # select ---------------------------------------------------------------------------------------------------------
     def select(self, node, parent, ctes):
         """[_Col] output columns of a select statement."""
@@ -660,17 +686,23 @@ class Analyzer:
             if node["recursive"]:
                 ctes[nm] = None                                   # placeholder while the body is resolved
                 cols, prev = None, None
+                settled = False
                 for _i in range(6):
                     keep = len(self.problems), len(self.text_uses), set(self.literals)
                     cols = self._cte_cols(cte, parent, ctes)
                     sig = [(c.name, c.orig, c.lits) for c in cols]
                     if sig == prev:
+                        settled = True
                         break
                     prev = sig
                     del self.problems[keep[0]:]
                     del self.text_uses[keep[1]:]
                     self.literals = keep[2]
                     ctes[nm] = cols
+                if not settled:
+                    # rc13 (review recheck v12, SQL): fail closed when the column origins do not settle
+                    self.unresolved(f"the column origins of recursive CTE {cte['name']} do not settle: materialise its "
+                                    f"result as a fixture table")
                 ctes[nm] = cols
             else:
                 ctes[nm] = self._cte_cols(cte, parent, ctes)
@@ -679,7 +711,8 @@ class Analyzer:
             outs.append(self.core(core, parent, ctes, node["order"] if len(node["cores"]) == 1 else None))
         width = len(outs[0])
         if any(len(o) != width for o in outs):
-            self.unresolved("the parts of a compound SELECT return different numbers of columns")
+            self.unresolved("the parts of a compound SELECT return different numbers of columns: make every part "
+                            "return the same columns")
             return outs[0]
         merged = [_Col(outs[0][i].name, frozenset().union(*(o[i].orig for o in outs)),
                        frozenset().union(*(o[i].lits for o in outs))) for i in range(width)]
@@ -700,7 +733,8 @@ class Analyzer:
         cols = self.select(cte["body"], parent, ctes)
         if cte["cols"]:
             if len(cte["cols"]) != len(cols):
-                self.unresolved(f"CTE {cte['name']} names {len(cte['cols'])} column(s) but returns {len(cols)}")
+                self.unresolved(f"CTE {cte['name']} names {len(cte['cols'])} column(s) but returns {len(cols)}: list "
+                                f"one name per column its SELECT returns")
                 return [_Col(n) for n in cte["cols"]]
             return [_Col(n, c.orig, c.lits) for n, c in zip(cte["cols"], cols)]
         return cols
@@ -725,9 +759,9 @@ class Analyzer:
             if rc["k"] == "star":
                 srcs = sources if rc["q"] is None else [s for s in sources if s.alias == rc["q"].lower()]
                 if rc["q"] is not None and not srcs:
-                    self.unresolved(f"{rc['q']}.* names no table of the query")
+                    self.unresolved(f"{rc['q']}.* names no table of the query: use the table's name or alias")
                 for s in srcs:
-                    out += list(s.cols)
+                    out += [c for c in s.cols if rc["q"] is not None or c.name.lower() not in s.hide]
                 continue
             o, l = self.expr(rc["e"], sc)
             nm = rc["alias"] or (rc["e"]["name"] if rc["e"]["k"] == "col" else rc["text"])
@@ -750,8 +784,29 @@ class Analyzer:
         return out
 
     def from_(self, fr, parent, ctes, sources):
-        for item in fr["items"]:
+        # rc13 (review recheck v12, SQL): a USING or NATURAL join shows each shared column once (SQLite coalesces it):
+        # the later table's column is merged into the earlier one and hidden from an unqualified *
+        self.source(fr["items"][0], parent, ctes, sources)
+        for item, j in zip(fr["items"][1:], fr["joins"]):
+            before = list(sources)
             self.source(item, parent, ctes, sources)
+            new = sources[len(before):]
+            if j.get("using") or j["kind"].startswith("natural"):
+                names = [n.lower() for n in j["using"]] if j.get("using") else \
+                    [c.name.lower() for s in new for c in s.cols
+                     if any(c.name.lower() == d.name.lower() for b in before for d in b.cols)]
+                for nm in dict.fromkeys(names):
+                    left = [(b, i) for b in before for i, d in enumerate(b.cols) if d.name.lower() == nm]
+                    right = [c for s in new for c in s.cols if c.name.lower() == nm]
+                    if not left or not right:
+                        self.unresolved(f"USING column {nm} is not in both joined tables: name a column both tables hold")
+                        continue
+                    b, i = left[0]
+                    d = b.cols[i]
+                    b.cols = b.cols[:i] + [_Col(d.name, d.orig.union(*(c.orig for c in right)),
+                                                d.lits.union(*(c.lits for c in right)))] + b.cols[i + 1:]
+                    for s in new:
+                        s.hide.add(nm)
         sc = _Scope(sources, parent, ctes)
         for j in fr["joins"]:
             if j["on"] is not None:
@@ -766,7 +821,8 @@ class Analyzer:
                 if nm in TABLE_FUNCS:
                     sources.append(_Src(item["alias"] or item["name"], [_Col(c) for c in TABLE_FUNCS[nm]]))
                     return
-                self.unresolved(f"table-valued function {item['name']}() is not supported by the type check")
+                self.unresolved(f"table-valued function {item['name']}() is not supported by the type check: "
+                                f"materialise its result as a fixture table")
                 sources.append(_Src(item["alias"] or item["name"], []))
                 return
             if nm in ctes:
@@ -779,8 +835,10 @@ class Analyzer:
                 t = self.tables[nm]
                 sources.append(_Src(item["alias"] or t, [_Col(c, {(t, c)}) for c in self.header[t]]))
                 return
-            self.unresolved(f"{item['name']} is not a fixture table or CTE of the query (views and other tables "
-                            f"cannot be resolved)")
+            # rc13 (review recheck v12, SQL): views and system tables (sqlite_master) cannot be fixture-verified
+            self.unresolved(f"{item['name']} is not a fixture table or CTE of the query (a view or system table "
+                            f"cannot be checked on fixtures): materialise it as a fixture table in the run's tables "
+                            f"and declare its columns")
             sources.append(_Src(item["alias"] or item["name"], []))
         elif item["k"] == "subsrc":
             cols = self.select(item["sel"], parent, ctes)
@@ -815,7 +873,7 @@ class Analyzer:
                         return cols[0].orig, cols[0].lits
                     if name in ("rowid", "oid", "_rowid_"):
                         return frozenset(), frozenset()
-                    self.unresolved(f"{e['q']}.{e['name']}: no such column")
+                    self.unresolved(f"{e['q']}.{e['name']}: no such column of {e['q']}: name a column it holds")
                     return frozenset(), frozenset()
             else:
                 cols = [c for src in s.sources for c in src.cols if c.name.lower() == name]
@@ -828,7 +886,8 @@ class Analyzer:
             return frozenset(), frozenset()
         full = f"{e['q']}.{e['name']}" if e["q"] else e["name"]
         self.unresolved(f"the origin of column {full} cannot be resolved" +
-                        (" (a double-quoted name that is no column; write text in single quotes)" if e["quoted"] else ""))
+                        (" (a double-quoted name that is no column; write text in single quotes)" if e["quoted"] else
+                         ": name a column of the query's fixture tables or CTEs (qualify it with its table)"))
         return frozenset(), frozenset()
 
     # expressions ----------------------------------------------------------------------------------------------------
@@ -864,37 +923,49 @@ class Analyzer:
                 ls = e["l"]["items"] if e["l"]["k"] == "row" else [e["l"]]
                 rs = e["r"]["items"] if e["r"]["k"] == "row" else [e["r"]]
                 if len(ls) != len(rs):
-                    self.unresolved("row values of different sizes are compared")
+                    self.unresolved("row values of different sizes are compared: give both the same number of values")
                 for a, b in zip(ls, rs):
                     self.expr({"k": "cmp", "op": e["op"], "l": a, "r": b}, sc)
                 return E, E
             fl = [self.expr(e["l"], sc), self.expr(e["r"], sc)]
             if e["op"] in ORDER_OPS:
-                for o, _l in fl:
-                    self.numeric_use(o, f"'{e['op']}'")
+                ns = [self.numeric_side(e["l"], fl[0][0]), self.numeric_side(e["r"], fl[1][0])]
+                for (o, _l), other in zip(fl, reversed(ns)):
+                    if other:
+                        self.numeric_use(o, f"'{e['op']}' with a number")
             self.combine(fl)
             return E, E
         if k == "between":
-            fl = [self.expr(e["e"], sc), self.expr(e["lo"], sc), self.expr(e["hi"], sc)]
-            for o, _l in fl:
-                self.numeric_use(o, "BETWEEN")
+            parts = [e["e"], e["lo"], e["hi"]]
+            fl = [self.expr(x, sc) for x in parts]
+            if any(self.numeric_side(x, f[0]) for x, f in zip(parts, fl)):
+                for o, _l in fl:
+                    self.numeric_use(o, "BETWEEN with a number")
             self.combine(fl)
             return E, E
         if k == "in":
-            left = self.expr(e["e"], sc)
+            # rc13 (review recheck v12, SQL): a row value on the left is resolved column by column and matched by
+            # position with each list row, the subquery's columns or the table's columns
+            lefts = [self.expr(x, sc) for x in (e["e"]["items"] if e["e"]["k"] == "row" else [e["e"]])]
+            rights = []
             if e["items"] is not None:
                 for it in e["items"]:
-                    self.combine([left, self.expr(it, sc)])
+                    rights.append([self.expr(x, sc) for x in (it["items"] if it["k"] == "row" else [it])])
             elif e["sel"] is not None:
-                cols = self.select(e["sel"], sc, sc.ctes)
-                if cols:
-                    self.combine([left, (cols[0].orig, cols[0].lits)])
+                rights.append([(c.orig, c.lits) for c in self.select(e["sel"], sc, sc.ctes)])
             else:
                 fake = {"k": "table", "name": e["table"], "args": None, "alias": None}
                 tmp = []
                 self.source(fake, sc, sc.ctes, tmp)
-                if tmp and tmp[0].cols:
-                    self.combine([left, (tmp[0].cols[0].orig, tmp[0].cols[0].lits)])
+                if tmp:
+                    rights.append([(c.orig, c.lits) for c in tmp[0].cols])
+            for r in rights:
+                if len(r) != len(lefts):
+                    self.unresolved(f"IN compares {len(lefts)} value(s) with {len(r)}: give both sides the same number "
+                                    f"of columns")
+                    continue
+                for a, b in zip(lefts, r):
+                    self.combine([a, b])
             return E, E
         if k == "like":
             self.expr(e["l"], sc)
@@ -915,9 +986,8 @@ class Analyzer:
                 self.expr(a, sc)
             return E, E
         if k == "row":
-            for it in e["items"]:
-                self.expr(it, sc)
-            return E, E
+            fl = [self.expr(it, sc) for it in e["items"]]
+            return frozenset().union(*(o for o, _l in fl)), frozenset().union(*(l for _o, l in fl))
         if k == "case":
             base = self.expr(e["base"], sc) if e["base"] is not None else None
             outs = []
@@ -947,7 +1017,7 @@ class Analyzer:
             return E, E
         if k == "func":
             return self.func(e, sc)
-        self.unresolved(f"unsupported expression {k}")
+        self.unresolved(f"unsupported expression {k}: rewrite it with ordinary SQLite expressions")
         return E, E
 
     def func(self, e, sc):
@@ -1000,10 +1070,12 @@ def analyze(sql, tables, declared=None, typing=None):
     try:
         tree = parse(sql)
     except Unreadable as ex:
-        return {"problems": [f"the type check cannot read the query ({ex}); write it as a plain SELECT"],
+        return {"problems": [f"the type check cannot read the query ({ex}): rewrite that part with the SQLite SELECT "
+                             f"syntax listed in docs/gates.md (SQL type check), e.g. move it into a CTE"],
                 "text_uses": [], "literals": []}
     except RecursionError:
-        return {"problems": ["the type check cannot read the query (nested too deeply)"], "text_uses": [], "literals": []}
+        return {"problems": ["the type check cannot read the query (nested too deeply): split it into CTEs"],
+                "text_uses": [], "literals": []}
     a.select(tree, None, {})
     return {"problems": list(dict.fromkeys(a.problems)), "text_uses": list(dict.fromkeys(a.text_uses)),
             "literals": sorted(a.literals)}
