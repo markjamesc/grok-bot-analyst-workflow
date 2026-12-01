@@ -240,7 +240,7 @@ def _fixture_table(root, ref):
     return _csv(root, ref), None
 
 
-def sql_result_problem(root, x, body, sql_path):
+def sql_result_problem(root, x, body, sql_path, flags=None):
     """rc3 review M6: a SQL producer is verified by its result on synthetic fixtures (in memory). Every SQL check carries
     fixture_runs [{tables {name: fixture CSV ref}, expected: fixture CSV ref}]: the query must return exactly the expected
     rows (columns and rows, order ignored), with at least one run where it returns rows (the check catches its case) and
@@ -271,7 +271,7 @@ def sql_result_problem(root, x, body, sql_path):
         if dprob:
             return f"{sql_path} run {i + 1}: {dprob}"
         # rc8 (review recheck v07, SQL): every fixture column is text unless the run declares it in numeric_columns
-        header, rows = SP.run_on_fixture(body, loaded, nc, tc)
+        header, rows = SP.run_on_fixture(body, loaded, nc, tc, flags=flags)    # rc22: flags collected
         if header is None:
             return f"{sql_path} run {i + 1}: {rows}"
         if header != exp[0]:
@@ -315,7 +315,7 @@ def sql_result_problem(root, x, body, sql_path):
     return None
 
 
-def _producer_problem(root, x, tables, helper_roots=None):
+def _producer_problem(root, x, tables, helper_roots=None, flags=None):
     prod = x.get("producer")
     p = prod.get("path") if isinstance(prod, dict) else None
     full = safe_rel(root, p) if text(p) else None
@@ -331,12 +331,12 @@ def _producer_problem(root, x, tables, helper_roots=None):
         gone = [c for c in cols if c not in names]
         if gone:
             return f"{p} does not produce {gone} (result columns {names})", p
-        return sql_result_problem(root, x, body, p), p
+        return sql_result_problem(root, x, body, p, flags), p
     gone = [c for c in cols if not re.search(r"(?<![A-Za-z0-9_])" + re.escape(c) + r"(?![A-Za-z0-9_])", body)]
     if gone:
         return f"{p} never names {gone}", p
     if os.path.splitext(p)[1].lower() in CODE_EXT:
-        return code_result_problem(root, x, full, p, helper_roots), p
+        return code_result_problem(root, x, full, p, helper_roots, flags), p
     return None, p
 
 
@@ -630,7 +630,7 @@ def outside_references(root, rel, helpers=None, hashed=()):
     return list(dict.fromkeys(out))
 
 
-def unseen_literal_paths(root, rel, helpers, code_files, seen, reads, run_tables=None, run_table_names=None):
+def unseen_literal_paths(root, rel, helpers, code_files, seen, reads, run_tables=None, run_table_names=None, flags=None):
     """rc12 (review recheck v11, M6): refusals. Every project file named by a literal path string (or a literal source()/import) in the producer,
     its declared helpers and the code files the traced runs loaded, that the traced runs never opened and that is not
     hashed (seen: the static hashed files plus every traced read over all runs) and not declared in producer.reads or
@@ -691,6 +691,17 @@ def unseen_literal_paths(root, rel, helpers, code_files, seen, reads, run_tables
                 out.append(f"{f} reads {r['value']} ({r['show']}), but no fixture run has a table named "
                            f"{r['value'][len('GATE_TABLE_'):]!r}: read only the run's declared tables "
                            f"({sorted(run_table_names)}), or add that table to the runs")
+            elif r["kind"] == "flag":
+                # rc22 (owner ruling: REFUSE and FLAG): a read path form no realistic mistake depends on passes with a
+                # named flag; the traced runs still refuse any file the fixture runs actually read outside the run
+                if flags is not None:
+                    fl = (f"FLAG {r.get('code', 'read-path')}: {f} reads a file through a path the gate does not allow "
+                          f"without a Risk Reviewer clearance ({r['show']}: {r['value']}): write the run's table or "
+                          f"output path exactly (os.environ['GATE_TABLE_<name>'], Sys.getenv('GATE_TABLE_<name>'), "
+                          f"GATE_OUTPUT), or a literal path to a declared run table or settings file, or have the "
+                          f"Risk Reviewer clear this flag")
+                    if fl not in flags:
+                        flags.append(fl)
             elif r["kind"] == "bad":
                 out.append(f"{f} reads a file through a path the gate does not allow ({r['show']}: {r['value']}): a "
                            f"read's path must be the run's table or output path exactly (os.environ['GATE_TABLE_<name>'], "
@@ -948,7 +959,7 @@ def main(argv=None):
 
 
 
-def code_result_problem(root, x, full, p, helper_roots=None):
+def code_result_problem(root, x, full, p, helper_roots=None, flags=None):
     runs = x.get("fixture_outputs")
     if not (isinstance(runs, list) and runs):
         return (f"{p}: no fixture_outputs (a code producer is verified by its recorded result on synthetic fixtures: "
@@ -1060,7 +1071,7 @@ def code_result_problem(root, x, full, p, helper_roots=None):
                         f"{'has rows' if out[1] else 'has none'} (when is not the producer's behaviour)")
     # rc12 (review recheck v11, M6): a literal project path in the producer, its helpers or the code it loaded that no traced run opened
     unseen = unseen_literal_paths(root, p, prod.get("helpers"), code_seen, seen_all, prod.get("reads"), run_tables,
-                                  run_table_names)
+                                  run_table_names, flags)
     if unseen:
         return f"{p}: {unseen[0]}" + (f" (and {len(unseen) - 1} more)" if len(unseen) > 1 else "")
     if agg:
@@ -1131,6 +1142,15 @@ def _na_problem(root, cat, na, fx, stops):
     return None
 
 
+FLAG_PREFIX = "Flag (Risk Reviewer must clear): "
+
+
+def flag_id(cid, flag):
+    """rc22: a stable id for one flag of one check: FL-<check id>-<first 10 hex of sha256 of the flag text>."""
+    import hashlib
+    return f"FL-{cid}-{hashlib.sha256(flag.encode('utf-8')).hexdigest()[:10]}"
+
+
 def contract_checks(g, d):
     root = g.root
     c = g.load(CONTRACT, "Check contract")
@@ -1158,9 +1178,15 @@ def contract_checks(g, d):
         if miss or not all(_t(x.get(k)) for k in ("id", "rule", "consumer", "stage", "failing_example")) \
                 or not (isinstance(x.get("columns"), list) and all(_t(v) for v in x["columns"])) or x.get("kind") not in ("check", "stop"):
             incomplete.append(f"{cid}: {miss or 'malformed'}")
-        prob, p = _producer_problem(root, x, tables, hroots)
+        xflags = []
+        prob, p = _producer_problem(root, x, tables, hroots, xflags)
         if prob:
             noprod.append(f"{cid}: {prob}")
+        else:
+            # rc22 (owner ruling: REFUSE and FLAG): each flag of a passing producer is a named, passing line of the gate
+            # record; the stage cannot close until the Risk Reviewer clears it (gates/close.py)
+            for fl in xflags:
+                g.add(f"{FLAG_PREFIX}{flag_id(cid, fl)}", True, f"{cid}: {fl}")
         if p and os.path.splitext(p)[1].lower() in CODE_EXT and not prob:
             pr_ = x.get("producer") if isinstance(x.get("producer"), dict) else {}
             _s, hashed, _q = producer_closure(root, p, pr_.get("helpers"), hroots, pr_.get("reads"))

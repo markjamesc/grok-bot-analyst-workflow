@@ -268,7 +268,7 @@ def canon_value(v):
     return ("t", t)
 
 
-def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
+def run_on_fixture(sql, tables, num_decl=(), text_columns=(), flags=None):
     """rc3 review M6: run a query, under the pinned SELECT-only rules and read-only authorizer, on synthetic fixture tables
     loaded into an in-memory database (tables: {name: (header, rows as dicts)}). Never opens a snapshot or any file.
     rc13 (explicit types, no inference): every fixture column is declared numeric or text (column_typing refuses a
@@ -290,12 +290,22 @@ def run_on_fixture(sql, tables, num_decl=(), text_columns=()):
     # its origin through brackets, unary +, COLLATE, CTE column lists, subquery and select-list aliases. A query the tree
     # cannot read, or a column whose origin cannot be resolved, is refused (fail closed).
     tree = T.analyze(sql, tables, declared, typing)
+    if flags is not None:
+        flags.extend(f for f in tree.get("flags", []) if f not in flags)
     if tree["problems"]:
         return None, "the type check refused the query: " + "; ".join(tree["problems"])
     tu = text_use_messages(tree["text_uses"])
     if tu:
         return None, "; ".join(tu)
     return _execute(sql, tables, typing, text=text)
+
+
+def run_on_fixture_flags(sql, tables, num_decl=(), text_columns=()):
+    """rc22 (owner ruling: REFUSE and FLAG): (header, rows or problem, flags). A flagged query runs and passes; its flags
+    ("FLAG <code>: <message>") go to the gate record for the Risk Reviewer to clear."""
+    fl = []
+    h, p = run_on_fixture(sql, tables, num_decl, text_columns, flags=fl)
+    return h, p, fl
 
 
 def main(argv=None):

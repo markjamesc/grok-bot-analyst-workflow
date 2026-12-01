@@ -58,6 +58,30 @@ def _strip_brackets(e):
 
 
 
+
+def _has_nonnum_text(e):
+    """rc22: a quoted literal in e that does not read as a number ('amount', not '5')."""
+    if not isinstance(e, dict):
+        return False
+    if e.get("k") == "lit":
+        return e.get("typ") == "str" and not NUM_TEXT.match(e.get("text", ""))
+    return any(_has_nonnum_text(c) for c in _children(e))
+
+
+def _numeric_text_only(e):
+    """rc22: every value position of e is a numeric-looking text literal ('5', '2.5') or a number / NULL: SQLite reads
+    the number it shows, so a CAST or aggregate of it is flagged, not refused (a quoted name such as 'amount' is 0)."""
+    u = _unwrap(e)
+    if u["k"] == "lit":
+        return u["typ"] in ("num", "kw") or (u["typ"] == "str" and bool(NUM_TEXT.match(u["text"])))
+    if u["k"] == "case":
+        vals = [t for _c, t in u["whens"]] + ([u["else"]] if u["else"] is not None else [])
+        return all(_numeric_text_only(v) for v in vals)
+    if u["k"] == "func" and u["name"] in ("iif", "coalesce", "ifnull", "nullif", "min", "max"):
+        args = u["args"][1:] if u["name"] == "iif" else (u["args"][:1] if u["name"] == "nullif" else u["args"])
+        return all(_numeric_text_only(a) for a in args)
+    return False
+
 def _hoist_collate(n):
     """rc21 (applied-repair test of the A6 message): SQLite carries an explicit COLLATE out through operators (arithmetic,
     ||, unary, CAST, brackets; the left operand first), so code || id COLLATE NOCASE compares the whole concatenation
@@ -144,17 +168,44 @@ def _select_names(sel):
 
 def _correlated(sel):
     """rc21 (review recheck v20, A5): whether a subquery refers to an outer column by a qualified name; an unqualified
-    name is read as the subquery's own column"""
-    inner = _select_names(sel)
-    stack = [sel]
-    while stack:
-        x = stack.pop()
+    name is read as the subquery's own column. rc22 (review recheck v21, N4): judged by scope: each SELECT knows only
+    the names of its own FROM clause and CTEs plus those of the SELECTs around it inside the subquery, so a nested
+    EXISTS (... FROM contacts c) does not hide an outer c used one level up."""
+    def level_names(frm):
+        out, stack = set(), [frm]
+        while stack:
+            x = stack.pop()
+            if not isinstance(x, dict):
+                if isinstance(x, (list, tuple)):
+                    stack.extend(x)
+                continue
+            if x.get("k") == "select":
+                continue                                   # a derived table's body has its own scope
+            if x.get("k") in ("table", "subsrc", "nested"):
+                nm = x.get("alias") if isinstance(x.get("alias"), str) and x.get("alias") else x.get("name")
+                if isinstance(nm, str):
+                    out.add(nm.lower())
+            stack.extend(v for kk, v in x.items() if kk != "on" and isinstance(v, (dict, list, tuple)))
+        return out
+
+    def walk(x, bound):
+        if isinstance(x, (list, tuple)):
+            return any(walk(v, bound) for v in x)
         if not isinstance(x, dict):
-            continue
-        if x.get("k") == "col" and x.get("q") and str(x["q"]).split(".")[-1].lower() not in inner:
+            return False
+        if x.get("k") == "select":
+            b = bound | {c["name"].lower() for c in x.get("ctes") or [] if isinstance(c, dict) and isinstance(c.get("name"), str)}
+            return any(walk(v, b) for kk, v in x.items() if kk != "k")
+        if x.get("k") == "core":
+            b = bound | level_names(x.get("from"))
+            return any(walk(v, b) for kk, v in x.items() if kk != "k")
+        if x.get("k") == "col" and x.get("q") and str(x["q"]).split(".")[-1].lower() not in bound:
             return True
-        stack.extend(_children(x))
-    return False
+        return any(walk(v, bound) for kk, v in x.items() if isinstance(v, (dict, list, tuple)))
+    try:
+        return walk(sel, frozenset())
+    except (KeyError, TypeError, AttributeError, RecursionError):
+        return True
 
 
 def _row_dependent(e):
@@ -191,6 +242,50 @@ def _exact(e):
         x = _exact(e["e"])
         return None if x is None else "-" + x
     return None
+
+
+def _exact_expr(e, limit=120):
+    """rc22 (review recheck v21, N3): the exact SQL text of an expression built only from simple operands (_exact),
+    brackets, ||, arithmetic, unary minus, CAST and plain function calls (no DISTINCT, FILTER, OVER or *), with every
+    compound part bracketed so the text keeps its meaning; None for anything else (a window call, a CASE, a subquery) or
+    text longer than limit. Only such text is written into an executable repair."""
+    def r(x):
+        s0 = _exact(x)
+        if s0 is not None:
+            return s0, True
+        if not isinstance(x, dict):
+            return None, False
+        k = x.get("k")
+        if k == "wrap" and x.get("why") in ("brackets", "unary +"):
+            return r(x["e"])
+        if k == "concat" and x.get("op", "||") == "||":
+            parts = [r(a) for a in x["args"]]
+            if any(p is None for p, _ in parts):
+                return None, False
+            return " || ".join(p if leaf else f"({p})" for p, leaf in parts), False
+        if k == "arith":
+            a, b = r(x["l"]), r(x["r"])
+            if a[0] is None or b[0] is None:
+                return None, False
+            return f"{a[0] if a[1] else '(' + a[0] + ')'} {x['op']} {b[0] if b[1] else '(' + b[0] + ')'}", False
+        if k == "neg":
+            a = r(x["e"])
+            return (None, False) if a[0] is None else (f"{x['op']}({a[0]})", True)
+        if k == "cast":
+            a = r(x["e"])
+            return (None, False) if a[0] is None else (f"CAST({a[0]} AS {x['typ']})", True)
+        if k == "func" and not (x.get("star") or x.get("distinct") or x.get("filter") or x.get("over")) \
+                and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", x.get("name", "")):
+            parts = [r(a) for a in x["args"]]
+            if any(p is None for p, _ in parts):
+                return None, False
+            return f"{x['name']}({', '.join(p for p, _ in parts)})", True
+        return None, False
+    try:
+        t, _leaf = r(e)
+    except (KeyError, TypeError):
+        return None
+    return t if t is not None and len(t) <= limit else None
 
 
 def _names_a_column(e):
@@ -841,9 +936,12 @@ def parse(sql):
 
 # -------------------------------------------------------------------------------------------------------------- analysis
 class _Col:
-    __slots__ = ("name", "orig", "lits", "kind", "dt")
+    __slots__ = ("name", "orig", "lits", "kind", "dt", "lt")
 
-    def __init__(self, name, orig=frozenset(), lits=frozenset(), kind=None, dt=None):
+    def __init__(self, name, orig=frozenset(), lits=frozenset(), kind=None, dt=None, lt=False):
+        # rc22 (review recheck v21, N1): lt, whether the value is literal text only, with a non-numeric literal
+        # (CASE WHEN code = 'x' THEN 'amount' END in a CTE column): used as a number it is the quoting mistake of A1
+        self.lt = lt
         # rc16 (review recheck v15, SQL N1): the column's type, "text", "num", "null" or "unknown"; None means derive it
         # from the origins (a fixture column has its declared type)
         # rc17 (review recheck v16, SQL F1): dt, whether the value is derived from a declared text column (upper(code)
@@ -864,6 +962,7 @@ class _Scope:
         self.aliases = aliases or {}         # select-list alias (lower) -> (orig, lits)
         self.akinds = {}                     # rc16: select-list alias (lower) -> type
         self.adts = {}                       # rc17: select-list alias (lower) -> derived from a declared text column
+        self.alts = set()                    # rc22: select-list aliases (lower) whose value is literal text only
 
 
 def _show(e, limit=80):
@@ -918,6 +1017,7 @@ class Analyzer:
         self.declared = {(t, c) for t, cs in (declared or {}).items() for c in cs}
         self.numeric = {(t, c) for t, cs in (typing or {}).items() for c in cs}
         self.problems, self.text_uses, self.literals = [], [], set()
+        self.flags = []                          # rc22: FLAG (passes; the reviewer must clear it)
 
     # helpers ------------------------------------------------------------------------------------------------------
     def undeclared(self, orig):
@@ -952,6 +1052,11 @@ class Analyzer:
     def unresolved(self, what):
         self.problems.append(what)
 
+    def flag(self, code, what):
+        """rc22 (owner ruling of 2026-12-01, 02:27-02:32 CT: split the rules into REFUSE and FLAG): an odd form that no
+        realistic mistake depends on does not stop the run; it is recorded as a named flag the reviewer must clear."""
+        self.flags.append(f"FLAG {code}: {what}")
+
     # rc16 (review recheck v15, SQL N1): total typing --------------------------------------------------------------
     @staticmethod
     def merge(kinds):
@@ -981,13 +1086,14 @@ class Analyzer:
         return "unknown"
 
     def _quiet(self, fn):
-        keep = len(self.problems), len(self.text_uses), set(self.literals)
+        keep = len(self.problems), len(self.text_uses), set(self.literals), len(self.flags)
         try:
             return fn()
         finally:
             del self.problems[keep[0]:]
             del self.text_uses[keep[1]:]
             self.literals = keep[2]
+            del self.flags[keep[3]:]
 
     def _cols_named(self, e, sc, prefer_alias=False):
         """The columns a column reference names (no problems recorded; lookup() records them)."""
@@ -996,7 +1102,7 @@ class Analyzer:
         s = sc
         while s is not None:
             if q is None and prefer_alias and name in s.akinds:
-                return [_Col(name, kind=s.akinds[name], dt=s.adts.get(name))]
+                return [_Col(name, kind=s.akinds[name], dt=s.adts.get(name), lt=name in s.alts)]
             if q is not None:
                 hits = [src for src in s.sources if src.alias == q]
                 if hits:
@@ -1006,9 +1112,48 @@ class Analyzer:
                 if cols:
                     return cols
                 if name in s.akinds:
-                    return [_Col(name, kind=s.akinds[name], dt=s.adts.get(name))]
+                    return [_Col(name, kind=s.akinds[name], dt=s.adts.get(name), lt=name in s.alts)]
             s = s.parent
         return []
+
+    def lit_text_value(self, e, sc):
+        """rc22 (review recheck v21, N1): whether the VALUE of e comes only from literals (value positions, as in
+        _value_names_a_column, following CTE / subquery / alias columns and scalar subqueries) and includes a
+        non-numeric text literal ('amount'): used as a number, SQLite reads it as 0."""
+        def walk(x):
+            """(value from literals only, a non-numeric text literal among the values)"""
+            if x is None:
+                return True, False
+            if not isinstance(x, dict):
+                return False, False
+            k = x.get("k")
+            if k == "lit":
+                return True, x.get("typ") == "str" and not NUM_TEXT.match(x.get("text", ""))
+            if k == "col":
+                cols = self._cols_named(x, sc)
+                ok = bool(cols) and all(c.lt for c in cols)
+                return ok, ok
+            if k in ("origin", "exists") or _is_agg_node(x):
+                return False, False
+            if k == "case":
+                parts = [t for _c, t in x["whens"]] + [x.get("else")]
+            elif k == "func" and x.get("name") == "iif":
+                parts = x["args"][1:]
+            elif k == "func" and x.get("name") == "nullif":
+                parts = x["args"][:1]
+            elif k == "subq":
+                cols = self._quiet(lambda: self.select(x["sel"], sc, sc.ctes))
+                ok = bool(cols) and cols[0].lt
+                return ok, ok
+            else:
+                parts = _children(x)
+            rs = [walk(p) for p in parts]
+            return all(a for a, _b in rs), any(b for _a, b in rs)
+        try:
+            a, b = walk(e)
+            return a and b
+        except (KeyError, TypeError, AttributeError):
+            return False
 
     def kind(self, e, sc, prefer_alias=False):
         """rc16 (review recheck v15, SQL N1): the type of an expression, "text", "num", "null" or "unknown". Only what
@@ -1289,7 +1434,7 @@ class Analyzer:
                 cols, prev = None, None
                 settled = False
                 for _i in range(6):
-                    keep = len(self.problems), len(self.text_uses), set(self.literals)
+                    keep = len(self.problems), len(self.text_uses), set(self.literals), len(self.flags)
                     cols = self._cte_cols(cte, parent, ctes)
                     sig = [(c.name, c.orig, c.lits, self.col_kind(c), self.col_dt(c)) for c in cols]   # rc17: types too
                     if sig == prev:
@@ -1298,6 +1443,7 @@ class Analyzer:
                     prev = sig
                     del self.problems[keep[0]:]
                     del self.text_uses[keep[1]:]
+                    del self.flags[keep[3]:]
                     self.literals = keep[2]
                     ctes[nm] = cols
                 if not settled:
@@ -1318,7 +1464,7 @@ class Analyzer:
         merged = [_Col(outs[0][i].name, frozenset().union(*(o[i].orig for o in outs)),
                        frozenset().union(*(o[i].lits for o in outs)),
                        self.merge([self.col_kind(o[i]) for o in outs]),
-                       any(self.col_dt(o[i]) for o in outs)) for i in range(width)]
+                       any(self.col_dt(o[i]) for o in outs), all(o[i].lt for o in outs)) for i in range(width)]
         dedup_ops = sorted({op.upper() for op in node["ops"] if op != "union all"})
         if dedup_ops:
             self.dedup_use(merged, " / ".join(dedup_ops))                 # rc19 (owner ruling)
@@ -1345,7 +1491,7 @@ class Analyzer:
                 self.unresolved(f"CTE {cte['name']} names {len(cte['cols'])} column(s) but returns {len(cols)}: list "
                                 f"one name per column its SELECT returns")
                 return [_Col(n) for n in cte["cols"]]
-            return [_Col(n, c.orig, c.lits, self.col_kind(c), self.col_dt(c)) for n, c in zip(cte["cols"], cols)]
+            return [_Col(n, c.orig, c.lits, self.col_kind(c), self.col_dt(c), c.lt) for n, c in zip(cte["cols"], cols)]
         return cols
 
     def core(self, core, parent, ctes, order):
@@ -1356,11 +1502,13 @@ class Analyzer:
                 fl = [self.expr(e, sc) for e in row]
                 ks = [self.kind(e, sc) for e in row]
                 ds = [self.taint(e, sc) for e in row]
+                lts = [kd == "text" and self.lit_text_value(e, sc) for e, kd in zip(row, ks)]
                 if cols is None:
-                    cols = [_Col(f"column{i + 1}", o, l, kd, d) for i, ((o, l), kd, d) in enumerate(zip(fl, ks, ds))]
+                    cols = [_Col(f"column{i + 1}", o, l, kd, d, t)
+                            for i, ((o, l), kd, d, t) in enumerate(zip(fl, ks, ds, lts))]
                 elif len(fl) == len(cols):
-                    cols = [_Col(c.name, c.orig | o, c.lits | l, self.merge([c.kind, kd]), self.col_dt(c) or d)
-                            for c, (o, l), kd, d in zip(cols, fl, ks, ds)]
+                    cols = [_Col(c.name, c.orig | o, c.lits | l, self.merge([c.kind, kd]), self.col_dt(c) or d, c.lt and t)
+                            for c, (o, l), kd, d, t in zip(cols, fl, ks, ds, lts)]
             return cols or []
         sources = []
         if core["from"]:
@@ -1379,8 +1527,11 @@ class Analyzer:
             kd = self.kind(rc["e"], sc)
             dt = self.taint(rc["e"], sc)                 # rc17: the derived-text flag flows to CTE / subquery columns
             nm = rc["alias"] or (rc["e"]["name"] if rc["e"]["k"] == "col" else rc["text"])
-            out.append(_Col(nm, o, l, kd, dt))
+            lt = kd in ("text", "mixed") and self.lit_text_value(rc["e"], sc)
+            out.append(_Col(nm, o, l, kd, dt, lt))
             if rc["alias"]:
+                if lt and rc["alias"].lower() not in aliases:
+                    sc.alts.add(rc["alias"].lower())
                 aliases.setdefault(rc["alias"].lower(), (o, l))
                 sc.akinds.setdefault(rc["alias"].lower(), kd)
                 sc.adts.setdefault(rc["alias"].lower(), dt)
@@ -1564,10 +1715,22 @@ class Analyzer:
         self.unknown_use(e, sc, why, orig)
         if e is not None and _unwrap(e)["k"] == "lit" and _unwrap(e)["typ"] == "str":
             # rc19 (owner ruling: shrink the language): a quoted literal is never read as a number
-            self.unresolved(f"the quoted literal {_show(e)} is used as a number ({why}): SQLite reads text as a number "
+            # rc22: a quoted name ('amount') read as 0 is a realistic quoting mistake: refused; numeric text ('5')
+            # gives the number SQLite reads: flagged
+            (self.flag if NUM_TEXT.match(_unwrap(e)["text"]) else (lambda _c, m: self.unresolved(m)))(
+                "quoted-number", f"the quoted literal {_show(e)} is used as a number ({why}): SQLite reads text as a number "
                             f"(non-numeric text is 0); write the number without quotes, or name the column without "
                             f"quotes")
-        elif e is not None and not _value_names_a_column(e) and self.kind(e, sc) in ("text", "mixed"):
+        elif e is not None and self.kind(e, sc) in ("text", "mixed") and not _value_names_a_column(e) \
+                and not _has_nonnum_text(e):
+            # rc22 (owner ruling: REFUSE and FLAG): text built from numeric-looking literals only (upper('2'),
+            # '1' || '0') reads as the number it shows: flagged
+            self.flag("literal-text-number", f"{_show(e)} names no column in its value and is text, used as a number "
+                                             f"({why}): write the number without quotes")
+        elif e is not None and self.kind(e, sc) in ("text", "mixed") and (not _value_names_a_column(e)
+                                                                           or self.lit_text_value(e, sc)):
+            # rc22 (review recheck v21, N1): also through a CTE / subquery column or a scalar subquery whose value is
+            # literal text only (WITH w AS (SELECT CASE WHEN code = 'x' THEN 'amount' END AS v ...) SELECT sum(v))
             # rc21 (review recheck v20, A1): the VALUE must come from a column: sum(CASE WHEN code = 'x' THEN 'amount'
             # END) reads a column only in its condition and sums the text 'amount' as 0
             # rc20 (review recheck v19, N4; owner ruling: refuse the whole family): text computed from literals only
@@ -1586,7 +1749,7 @@ class Analyzer:
         if u["k"] == "lit" and u["typ"] in ("str", "num", "kw"):
             return
         if self.kind(e, sc, prefer_alias) == "unknown":
-            self.unresolved(f"{_show(e)} has a type the check cannot prove (an unknown function, a parameter, a blob "
+            self.flag("unknown-type", f"{_show(e)} has a type the check cannot prove (an unknown function, a parameter, a blob "
                             f"or CAST AS BLOB) and is used where the type matters ({why}): CAST it to the type "
                             f"you mean: CAST({_show(e)} AS REAL) or CAST({_show(e)} AS TEXT)")
 
@@ -1598,6 +1761,18 @@ class Analyzer:
         coll = e.get("coll", "")
         head = f"COLLATE is not accepted ({x} COLLATE {coll.upper()}): "
         fn = {"nocase": "lower", "rtrim": "rtrim"}.get(coll)
+        if _exact_expr(e["e"]) is None:
+            head = f"COLLATE is not accepted (COLLATE {coll.upper()} after an expression starting {x[:40]!r}): "
+        if fn and _exact_expr(e["e"]) is None:
+            # rc22 (review recheck v21, N3): no executable text is written for an operand the message cannot reproduce
+            # exactly (a window call, a CASE, a long expression); the repair is named in words
+            what = "ASCII case" if coll == "nocase" else "trailing spaces"
+            return head + (f"COLLATE {coll.upper()} ignores {what} when values are compared, grouped, deduplicated or "
+                           f"sorted; wrap the whole expression it follows, exactly as written (window clause, CASE "
+                           f"branches and all), in {fn}( ... ) there instead, and apply {fn}() to every value it is "
+                           f"compared with; to output the key give that {fn}( ... ) expression an alias and group or "
+                           f"order by the alias; where the value is only output, delete COLLATE {coll.upper()}")
+        x = _exact_expr(e["e"]) or x
         if fn:
             what = "ASCII case" if coll == "nocase" else "trailing spaces"
             # rc21: the alias is a valid name for any operand (a column's own name + _k, else key_k)
@@ -1656,7 +1831,10 @@ class Analyzer:
         if cols is not None and not (u["k"] == "lit" and u["typ"] == "num") and not _row_dependent(e):
             # rc20 (review recheck v19, N1; owner ruling: refuse the whole family): a term that names no column (+1, -1,
             # 1 + 0, CAST(1 AS INTEGER), 'x', NULL, random()) is a position or a constant, never a sort or group key
-            self.unresolved(f"{why} {_show(e)} names no column (SQLite reads an integer term, signed or not, as an output "
+            # rc22 (owner ruling: REFUSE and FLAG): a term holding a quoted name (GROUP BY 'code', ORDER BY
+            # 'amount') is the realistic quoting mistake (one group, scan order): refused; other constants are flagged
+            (self.unresolved if _has_nonnum_text(e) else (lambda m: self.flag("constant-term", m)))(
+                            f"{why} {_show(e)} names no column (SQLite reads an integer term, signed or not, as an output "
                             f"position, and any other constant, an uncorrelated subquery included, is the same for "
                             f"every row, so LIMIT then picks rows by scan order): write the column (its name or "
                             f"expression) instead; for a correlated subquery name the outer column with its table "
@@ -1665,7 +1843,7 @@ class Analyzer:
         if u["k"] == "lit" and u["typ"] == "num":
             if cols is not None:
                 # rc19 (review recheck v18, F1; owner ruling: shrink the language): a positional term ((1) included)
-                self.unresolved(f"{why} {_show(e)} names an output column by its position: write the column (its name "
+                self.flag("positional-term", f"{why} {_show(e)} names an output column by its position: write the column (its name "
                                 f"or expression) instead of its number")
             return
         self.mixed_use(e, sc, why, prefer_alias=prefer_alias)
@@ -1677,7 +1855,7 @@ class Analyzer:
         for i, c in enumerate(cols):
             kd = self.col_kind(c)
             if kd in ("mixed", "unknown"):
-                self.unresolved(f"column {i + 1} ({c.name}) "
+                (self.unresolved if kd == "mixed" else (lambda m: self.flag("unknown-type", m)))(f"column {i + 1} ({c.name}) "
                                 f"{'can be text or a number' if kd == 'mixed' else 'has a type the check cannot prove'} "
                                 f"and is deduplicated by {why}: 0 and '0' stay apart; make every branch the same type "
                                 f"(quote or unquote the fallback, or CAST it)")
@@ -1697,8 +1875,16 @@ class Analyzer:
                     same = ae.get("k") == "col" and ae["name"].lower() == nm
                     inputs = [c for src in sc.sources for c in src.cols if c.name.lower() == nm]
                     if inputs and not same:
-                        self.unresolved(f"{why} names {x['name']}, which is both an output alias and an input column: "
-                                        f"rename the alias (e.g. AS {x['name']}_out) so the term is not ambiguous")
+                        # rc22 (review recheck v21, N2): renaming the alias alone keeps the input column; the message
+                        # names both meanings
+                        ex = _exact_expr(aliases_exprs[nm])
+                        self.unresolved(f"{why} names {x['name']}, which is both an output alias and an input column "
+                                        f"(SQLite reads it as the {'input column' if why == 'GROUP BY' else 'alias'} "
+                                        f"here): rename the alias (e.g. AS {x['name']}_out), then write the term for "
+                                        f"the value you mean: to {why.split()[0].lower()} by the input column keep "
+                                        f"{x['name']} in it; to {why.split()[0].lower()} by the output value replace "
+                                        f"{x['name']} in the term with the alias's expression "
+                                        + (f"({ex})" if ex else "(exactly as written in the select list)"))
                 continue
             if x.get("k") in ("subq", "exists"):
                 continue
@@ -1721,7 +1907,7 @@ class Analyzer:
             if e.get("why") == "collate":
                 # rc20 (review recheck v19, N1; owner ruling: refuse the whole construct family): a collation changes how
                 # values compare, group and sort, and an alias or GROUP BY can silently drop it
-                self.unresolved(self.collate_message(e))
+                self.flag("collate", self.collate_message(e))
             return self.expr(e["e"], sc, prefer_alias)
         if k == "neg":
             o, l = self.expr(e["e"], sc)
@@ -1862,9 +2048,18 @@ class Analyzer:
             if not _value_names_a_column(e["e"]) and not _is_null(e["e"]):
                 # rc20 (review recheck v19, N4; owner ruling: refuse the whole family): a CAST of a value that names no
                 # column (CAST('amount' AS REAL) is 0) is a quoting mistake or a constant written the long way
-                self.unresolved(f"{_show(e)} casts a value that names no column: write the value as a literal of the "
-                                f"type you mean (5, not CAST('5' AS REAL); in a CASE, write every THEN / ELSE branch as "
-                                f"such a literal); a quoted name is text, not a column: name the column without quotes")
+                # rc22: a quoted name cast to a number (CAST('amount' AS REAL) is 0) is refused; any other column-free
+                # CAST is flagged (N6: for a conditional value, drop the CAST and write the branch literals as numbers)
+                _txt = any(x in e["typ"] for x in NUMERIC_TYPES) and self.kind(e["e"], sc) in ("text", "mixed") \
+                    and not _numeric_text_only(e["e"])
+                # rc22 (review recheck v21, N6): a CAST of numbers only (CAST(CASE WHEN amount > 1 THEN 1 END AS REAL))
+                # gives exactly those numbers: it passes
+                _numv = self.kind(e["e"], sc) in ("num", "null")
+                (self.unresolved if _txt else (lambda m: None) if _numv else (lambda m: self.flag("column-free-cast", m)))(
+                    f"{_show(e)} casts a value that names no column: write the value as a literal of the "
+                    f"type you mean (5, not CAST('5' AS REAL)); for a conditional value drop the CAST and write each "
+                    f"THEN / ELSE literal as the type you mean (CASE WHEN amount > 1 THEN 1.0 END); a quoted name is "
+                    f"text, not a column: name the column without quotes")
             if any(x in e["typ"] for x in NUMERIC_TYPES):
                 # rc18: a CAST is the explicit conversion the mixed-type repair asks for, so a mixed value may be cast;
                 # a declared text column or text derived from one is still refused (a code is not a quantity)
@@ -1901,13 +2096,19 @@ class Analyzer:
         is_agg = name in AGG_FUNCS and not (name in ("min", "max") and len(e["args"]) != 1)
         if is_agg and e["args"] and _unwrap(e["args"][0])["k"] == "lit":
             # rc19 (owner ruling: shrink the language): an aggregate over a literal (count(1), sum(1), sum('amount'))
-            self.unresolved(f"{name.upper()}() is applied to the literal {_show(e['args'][0])}: write count(*) to count "
-                            f"rows, or name the column without quotes")
+            # rc22: an aggregate over a quoted name (sum('amount')) is refused; count(1), sum(1) are flagged
+            _u0 = _unwrap(e["args"][0])
+            (self.unresolved if (_u0["typ"] == "str" and not NUM_TEXT.match(_u0["text"]) and name != "count")
+             else (lambda m: self.flag("literal-aggregate", m)))(
+                f"{name.upper()}() is applied to the literal {_show(e['args'][0])}: write count(*) to count "
+                f"rows, or name the column without quotes")
         elif is_agg and e["args"] and not _names_a_column(e["args"][0]):
             # rc20 (review recheck v19, N4; owner ruling: refuse the whole family): an aggregate over any value that
             # names no column (sum(trim('amount')), sum(CAST('amount' AS REAL)), count(1 + 0))
-            self.unresolved(f"{name.upper()}() is applied to {_show(e['args'][0])}, which names no column: write "
-                            f"count(*) to count rows, or name the column without quotes")
+            _tx = name != "count" and self.kind(e["args"][0], sc) in ("text", "mixed") and not _numeric_text_only(e["args"][0])
+            (self.unresolved if _tx else (lambda m: self.flag("column-free-aggregate", m)))(
+                f"{name.upper()}() is applied to {_show(e['args'][0])}, which names no column: write "
+                f"count(*) to count rows, or name the column without quotes")
         if is_agg and e.get("distinct") and e["args"]:
             self.dedup_use([_Col(_show(e["args"][0]), fl[0][0], fl[0][1], self.kind(e["args"][0], sc),
                                  self.taint(e["args"][0], sc))], f"{name.upper()}(DISTINCT ...)")   # rc19 (owner ruling)
@@ -1917,10 +2118,13 @@ class Analyzer:
             for a in e["args"][DATE_FUNCS[name]:]:
                 u = _unwrap(a)
                 if not (u["k"] == "lit" and u["typ"] == "str"):
-                    self.unresolved(f"{name}() has a modifier that is not a literal ({_show(a)}): write each modifier as "
-                                    f"a quoted literal, e.g. '+1 day'")
+                    self.flag("date-modifier", f"{name}() has a modifier that is not a literal ({_show(a)}): write each "
+                              f"modifier as a quoted literal, e.g. '+1 day'; for a per-row number of days write the "
+                              f"arithmetic on the Julian day instead: date(julianday(start_date) + duration) (the same date for a "
+                              f"whole number of days of 0 or more; for a negative number it gives the earlier date, where "
+                              f"'+' || duration || ' days' gives NULL)")
                 elif u["text"].strip().lower() in TIME_VALUE_MODIFIERS:
-                    self.unresolved(self.date_repair(e, name, a, u["text"]))
+                    self.flag("time-value-modifier", self.date_repair(e, name, a, u["text"]))
         # rc18 (owner ruling 2): arguments SQLite reads as numbers outside NUMERIC_FUNCS (substr start/length, ntile,
         # char, nth_value / lag / lead offsets, likelihood)
         pos = NUM_ARG_POS.get(name)
@@ -1988,10 +2192,10 @@ def analyze(sql, tables, declared=None, typing=None):
     except Unreadable as ex:
         return {"problems": [f"the type check cannot read the query ({ex}): rewrite that part with the SQLite SELECT "
                              f"syntax listed in docs/gates.md (SQL type check), e.g. move it into a CTE"],
-                "text_uses": [], "literals": []}
+                "text_uses": [], "literals": [], "flags": []}
     except RecursionError:
         return {"problems": ["the type check cannot read the query (nested too deeply): split it into CTEs"],
-                "text_uses": [], "literals": []}
+                "text_uses": [], "literals": [], "flags": []}
     a.select(tree, None, {})
     return {"problems": list(dict.fromkeys(a.problems)), "text_uses": list(dict.fromkeys(a.text_uses)),
-            "literals": sorted(a.literals)}
+            "literals": sorted(a.literals), "flags": list(dict.fromkeys(a.flags))}

@@ -697,6 +697,8 @@ def _py_read_target(n, aliases=None, binds=None):
             pass                         # rc21 (A3): only ZipFile.open(member) reads a member of the judged archive
         elif _dotted(r) in _PY_MODULE_NAMES or _canon(_dotted(r), aliases) in _PY_MODULE_NAMES:
             pass
+        elif "tarfile.TarFile" in (_dotted(r), _canon(_dotted(r), aliases)):
+            pass                         # rc22 (review recheck v21, N5): the class opener, judged on its name argument
         else:
             recv_path = True
     if isinstance(n.func, ast.Attribute) and n.func.attr == "open" and recv_path:
@@ -1008,6 +1010,11 @@ def _r_judge(n, binds, depth=0):
                        f"indirect binding, or write the literal path in the read itself (readLines('cfg/base.txt'), "
                        f"or readLines(file('cfg/base.txt')) for a connection)")
     if "name" in n and re.search(r"[$@]", n["name"]):
+        # rc22 (corpus v02: the 11 false refusals): the style guide's settings list (CONFIG <- list(orders_path =
+        # Sys.getenv('GATE_TABLE_orders'), ...), read as cfg$orders_path) is followed to the element's value
+        el = _r_config_element(n["name"], binds)
+        if el is not None:
+            return _r_judge(el, binds, depth + 1)
         # rc19 (review recheck v18, M6 F4; owner ruling): a read path held in a list element (cfg$path) is not a
         # variable bound once
         return "bad", (f"{n['name']} is a list element, not a variable bound once: bind the path to its own name once, "
@@ -1056,6 +1063,69 @@ def _r_judge(n, binds, depth=0):
     return "bad", "it is not a literal path and not the run's table or output path"
 
 
+_R_LISTS = "\x00lists"
+
+
+def _r_list_literals(nodes):
+    """rc22: every list(...) call node in the parsed file."""
+    out = []
+
+    def walk(n):
+        if not isinstance(n, dict):
+            return
+        if n.get("call") == "list":
+            out.append(n)
+        for _an, a in n.get("args", []):
+            walk(a)
+        for c in n.get("expr", []):
+            walk(c)
+    for n in nodes:
+        walk(n)
+    return out
+
+
+def _r_config_element(name, binds):
+    """rc22: the value node of a list element read as <base>$<elem>, or None. It is followed only when exactly one
+    list(...) literal in the file has an element named <elem>; that list is bound to one name L that is never
+    rebound to anything else; no binding writes an element named <elem> (L$elem <-, x[['elem']] <-); there is no
+    indirect binder; and <base> is L itself or a name with no other literal binding (a function parameter such as cfg,
+    or a default cfg = L)."""
+    m = re.fullmatch(r"([A-Za-z.][A-Za-z0-9._]*)\$([A-Za-z.][A-Za-z0-9._]*)", name)
+    if not m or "*" in binds:
+        return None
+    base, elem = m.groups()
+    hits = []
+    for nm, bl in binds.items():
+        if nm == _R_LISTS:
+            continue
+        for v in bl:
+            if isinstance(v, dict) and v.get("call") == "list":
+                for an, a in v.get("args", []):
+                    if an == elem:
+                        hits.append((nm, a))
+    # every list(...) literal anywhere in the file (an inline list passed as an argument is another source)
+    if len(hits) != 1 or sum(1 for v in binds.get(_R_LISTS, []) if any(an == elem for an, _a in v.get("args", []))) != 1:
+        return None
+    owner, val = hits[0]
+    if "$" in owner or "[" in owner:
+        return None
+    if [v for v in binds.get(owner, []) if v is not None and not (isinstance(v, dict) and v.get("call") == "list")]:
+        return None
+    if len([v for v in binds.get(owner, []) if v is not None]) != 1:
+        return None
+    # a write to the list that is not owner$<other element> <- (owner[['x']] <-, assign('owner', ...)) stops it
+    other = sum(len(bl) for k, bl in binds.items() if k.startswith(owner + "$") and k != f"{owner}${elem}")
+    if sum(1 for v in binds.get(owner, []) if v is None) > other:
+        return None
+    if any(re.search(r"(\$|\[\[\s*['\"])" + re.escape(elem) + r"\b", k) for k in binds):
+        return None
+    if base != owner:
+        bb = binds.get(base, [])
+        if any(v is not None and v != {"name": owner} for v in bb):
+            return None
+    return val
+
+
 def _r_subst(n, binds, depth=0):
     """the R node with every name bound exactly once, to a single value, replaced by that value (up to depth 12)."""
     if "name" in n:
@@ -1079,6 +1149,7 @@ def _r_read_args(text_, rmd=False):
     except (IndexError, RecursionError, RSyntax):
         return None
     binds = _r_bindings(nodes)
+    binds[_R_LISTS] = _r_list_literals(nodes)
     out = []
 
     def walk(n):
@@ -1095,6 +1166,77 @@ def _r_read_args(text_, rmd=False):
     return out
 
 
+# rc22 (owner ruling of 2026-12-01: REFUSE and FLAG): the read-path refusals a realistic mistake depends on (a stale
+# fallback path, an environment variable the gate does not supply) stay refusals; every other form the gate cannot
+# follow statically passes with a named flag for the Risk Reviewer. The traced fixture runs still refuse any file a run
+# actually reads outside its declared tables and settings files, and the result is still compared with the expected one.
+_PATH_REFUSE = (re.compile(r"is read with (a default|unset =)"), re.compile(r"is not a run table or output path"),
+                re.compile(r"environment variable \S+, which the gate does not supply"))
+_PATH_FLAG_CODES = (("cannot be followed", "indirect-binding"), ("cannot be resolved", "indirect-binding"),
+                    ("is a list element", "list-element-path"), ("is bound", "rebound-path-variable"),
+                    ("no literal source", "unfollowed-path-variable"), ("the content another read call returns",
+                                                                         "path-read-from-file"),
+                    ("joins or changes", "changed-run-path"), ("unpacked from a list", "unfollowed-path-variable"),
+                    ("too many names", "unfollowed-path-variable"))
+
+
+_ENV_READ = {"r": re.compile(r"""Sys\.getenv\(\s*["']([^"']+)["']\s*([),])"""),
+             "py": re.compile(r"""(?:environ\.get|getenv)\(\s*["']([^"']+)["']\s*([),])|environ\[\s*["']([^"']+)["']\s*\]""")}
+_RUN_KEY = re.compile(r"GATE_TABLE_\w+|GATE_OUTPUT")
+
+
+def _env_source(text_, lang, r):
+    """rc22: a read that would only be flagged stays refused when its path takes a value from the environment the gate
+    does not give: every binding of its path variable (and the read itself) is scanned for environment reads. A
+    variable that is not one of the gate's (GATE_...), a run key read with a default, or a run key that another
+    binding of the same variable gives a fallback is the realistic stale-fallback mistake (the fixture run takes the
+    fallback and matches; a real run reads another file). None, or the refusal text."""
+    if not text_:
+        return None
+    m = re.match(r"([A-Za-z_.][\w.]*) (?:is |cannot |has )", r["value"])
+    var = m.group(1) if m and m.group(1) not in ("it",) else None
+    if var is None:
+        a = re.search(r"\(\s*([A-Za-z_.][\w.]*)\s*[,)]", r.get("show", ""))
+        var = a.group(1) if a else None
+    src = [r.get("show", "")]
+    if var:
+        v = re.escape(var)
+        lhs = (rf"(?<![\w.$@]){v}\s*(?:<<?-|=(?!=))\s*(.+)" if lang == "r"
+               else rf"(?<![\w.]){v}\s*(?::=|\+=|=(?!=))\s*(.+)")
+        src += re.findall(lhs, text_)
+        src += re.findall(rf"""assign\(\s*["']{v}["']\s*,(.+)""", text_)
+    if re.search(r"""assign\(\s*[^"'\s]""", text_):                    # a computed assign() name can bind anything
+        src += re.findall(r"assign\((.+)", text_)
+    rebound = r.get("code") == "rebound-path-variable"
+    for line in src:
+        for g in _ENV_READ[lang].finditer(line):
+            name, more = (g.group(1), g.group(2)) if g.group(1) else (g.group(3), "]")
+            if not name.startswith("GATE_"):                   # not one of the gate's variables (as rc18)
+                return (f"it is built from the environment variable {name}, which the gate does not supply for a run "
+                        f"(only GATE_TABLE_<name> and GATE_OUTPUT are)")
+            if not _RUN_KEY.fullmatch(name):                   # GATE_ROOT / GATE_DIR ...: changed-run-path stays a flag
+                continue
+            if more == ",":
+                return f"{name} is read with a default (the gate gives no such fallback)"
+            if rebound:
+                return (f"{name} is read with a default: another binding of {var} gives it a fallback (the gate gives "
+                        f"no such fallback; read the run path once and do not replace it)")
+    return None
+
+
+def _split_refuse_flag(out, text_=None, lang=None):
+    for r in out or []:
+        if r["kind"] == "bad" and not any(x.search(r["value"]) for x in _PATH_REFUSE):
+            r["code"] = next((c for k, c in _PATH_FLAG_CODES if k in r["value"]), "unresolved-read-path")
+            why = _env_source(text_, lang, r)
+            if why:
+                r["value"] = why
+                del r["code"]
+            else:
+                r["kind"] = "flag"
+    return out
+
+
 def read_args(filename, text_):
     """rc17: [{"line", "show", "kind", "value"}] for every known read call in a .py, .R or .Rmd file: kind "gate"
     (value: the GATE_TABLE_<name> / GATE_OUTPUT key), "path" (value: the literal path it resolves to; the caller checks
@@ -1102,9 +1244,9 @@ def read_args(filename, text_):
     "bad" (value: why it is refused). None if the file cannot be parsed."""
     ext = os.path.splitext(filename)[1].lower()
     if ext == ".py":
-        return _py_read_args(text_)
+        return _split_refuse_flag(_py_read_args(text_), text_, "py")
     if ext in (".r", ".rmd"):
-        return _r_read_args(text_, rmd=ext == ".rmd")
+        return _split_refuse_flag(_r_read_args(text_, rmd=ext == ".rmd"), text_, "r")
     return []
 
 
