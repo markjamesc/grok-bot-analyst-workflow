@@ -462,7 +462,11 @@ GATE_RUN_KEY = re.compile(r"^(GATE_TABLE_[A-Za-z0-9_]+|GATE_OUTPUT)$")
 PY_READ_CALLS = {
     "open": (0, ("file",)), "io.open": (0, ("file",)), "builtins.open": (0, ("file",)), "codecs.open": (0, ("filename",)),
     "gzip.open": (0, ("filename",)), "bz2.open": (0, ("filename",)), "lzma.open": (0, ("filename",)),
-    "tarfile.open": (0, ("name",)), "zipfile.ZipFile": (0, ("file",)), "shelve.open": (0, ("filename",)),
+    "tarfile.open": (0, ("name",)), "zipfile.ZipFile": (0, ("file",)),
+    # rc21 (review recheck v20, A3): the TarFile constructor and class-method openers read the archive they name
+    "tarfile.TarFile": (0, ("name",)), "tarfile.TarFile.open": (0, ("name",)), "tarfile.TarFile.taropen": (0, ("name",)),
+    "tarfile.TarFile.gzopen": (0, ("name",)), "tarfile.TarFile.bz2open": (0, ("name",)),
+    "tarfile.TarFile.xzopen": (0, ("name",)), "shelve.open": (0, ("filename",)),
     "sqlite3.connect": (0, ("database",)), "shutil.copy": (0, ("src",)), "shutil.copy2": (0, ("src",)),
     "shutil.copyfile": (0, ("src",)), "linecache.getline": (0, ("filename",)), "fileinput.input": (0, ("files",)),
     "np.load": (0, ("file",)), "numpy.load": (0, ("file",)), "np.loadtxt": (0, ("fname",)),
@@ -631,6 +635,24 @@ def _py_archive_handle(v, aliases=None):
         _canon(nm, aliases) in ("zipfile.ZipFile", "tarfile.open", "tarfile.TarFile")
 
 
+_PY_TAR_OPENERS = ("tarfile.open", "tarfile.TarFile", "tarfile.TarFile.open", "tarfile.TarFile.taropen", "tarfile.TarFile.gzopen", "tarfile.TarFile.bz2open", "tarfile.TarFile.xzopen")
+
+
+def _py_handle_kind(v, aliases=None):
+    """rc21 (review recheck v20, A3): "zip" or "tar" for a binding that is an archive handle, else None"""
+    if isinstance(v, tuple) and len(v) == 2 and v[0] == "with":
+        v = v[1]
+    if not isinstance(v, ast.Call):
+        return None
+    nm = _dotted(v.func)
+    for c in (nm, _canon(nm, aliases)):
+        if c == "zipfile.ZipFile":
+            return "zip"
+        if c in _PY_TAR_OPENERS:
+            return "tar"
+    return None
+
+
 def _py_read_target(n, aliases=None, binds=None):
     """the path argument node of a known Python read call (and whether its mode makes it a write); None otherwise.
     rc17: an imported alias is read as its full name; Path.open() on a name bound once to a Path is a read."""
@@ -640,6 +662,17 @@ def _py_read_target(n, aliases=None, binds=None):
     canon = _canon(raw, aliases)
     name = canon if canon in PY_READ_CALLS else raw
     kw = {k.arg: k.value for k in n.keywords if k.arg}
+    # rc21 (review recheck v20, A3): TarFile.open is a class method that opens ANOTHER archive (tf.open(x) reads x),
+    # not a member of tf: it is judged like tarfile.open on its name argument
+    if binds is not None and isinstance(n.func, ast.Attribute) and n.func.attr in ("open", "taropen", "gzopen",
+                                                                                    "bz2open", "xzopen") \
+            and isinstance(n.func.value, ast.Name) and len(binds.get(n.func.value.id, [])) == 1 and "*" not in binds \
+            and _py_handle_kind(binds[n.func.value.id][0], aliases) == "tar":
+        m = n.args[1] if len(n.args) > 1 else kw.get("mode")
+        if isinstance(m, ast.Constant) and isinstance(m.value, str) and m.value[:1] in ("w", "a", "x"):
+            return None
+        tgt = kw.get("name", n.args[0] if n.args else kw.get("fileobj"))
+        return tgt if tgt is not None else n.func.value
     if isinstance(n.func, ast.Attribute) and n.func.attr in _PY_PATH_METHODS:
         return n.func.value
     recv_path = isinstance(n.func, ast.Attribute) and (_py_is_path(n.func.value) or (
@@ -660,8 +693,8 @@ def _py_read_target(n, aliases=None, binds=None):
         if isinstance(r, ast.Name) and r.id in _PY_MODULE_NAMES:
             pass
         elif isinstance(r, ast.Name) and len(binds.get(r.id, [])) == 1 and "*" not in binds \
-                and _py_archive_handle(binds[r.id][0], aliases):
-            pass
+                and _py_handle_kind(binds[r.id][0], aliases) == "zip":
+            pass                         # rc21 (A3): only ZipFile.open(member) reads a member of the judged archive
         elif _dotted(r) in _PY_MODULE_NAMES or _canon(_dotted(r), aliases) in _PY_MODULE_NAMES:
             pass
         else:
@@ -684,7 +717,7 @@ def _py_read_target(n, aliases=None, binds=None):
         m = n.args[1] if len(n.args) > 1 else kw.get("mode", kw.get("flags"))
         if isinstance(m, ast.Constant) and isinstance(m.value, str) and _write_mode(m.value):
             return None
-    if name == "tarfile.open" or name == "zipfile.ZipFile" or name == "shelve.open":
+    if name in ("tarfile.open", "tarfile.TarFile", "tarfile.TarFile.open", "tarfile.TarFile.taropen", "tarfile.TarFile.gzopen", "tarfile.TarFile.bz2open", "tarfile.TarFile.xzopen", "zipfile.ZipFile", "shelve.open"):
         m = n.args[1] if len(n.args) > 1 else kw.get("mode", kw.get("flag"))
         if isinstance(m, ast.Constant) and isinstance(m.value, str) and m.value[:1] in ("w", "a", "x", "n"):
             return None
@@ -941,6 +974,9 @@ def _r_gate_key(n):
     return None
 
 
+_R_CONNECTIONS = ("file", "gzfile", "bzfile", "xzfile", "url")
+
+
 def _r_judge(n, binds, depth=0):
     if depth > 12:
         return "bad", "it is bound through too many names"
@@ -959,19 +995,23 @@ def _r_judge(n, binds, depth=0):
         v = _r_eval(_r_subst(n, binds))             # names bound once to a literal path part, inside a join
     if v is not None:
         return "path", v
+    # rc20 (review recheck v19, M6 N3): under an indirect binder every variable read path is refused. rc21 (review
+    # recheck v20, A2 and (c)): this is judged first, list elements included, and the only binding that keeps its own
+    # message is a content read (readLines(), read.csv() ...); a connection constructor (file(), gzfile() ...) is a
+    # variable like any other, because the indirect binder can replace it
+    if "name" in n and "*" in binds and not (len(binds.get(n["name"], [])) == 1 and isinstance(binds[n["name"]][0], dict)
+                                             and "call" in binds[n["name"]][0]
+                                             and _r_base(binds[n["name"]][0]["call"]) in R_READ_CALLS
+                                             and _r_base(binds[n["name"]][0]["call"]) not in _R_CONNECTIONS):
+        return "bad", (f"{n['name']} cannot be followed: the file binds names indirectly (a computed assign() name, "
+                       f"list2env, attach, eval or local), so no variable is known to hold its literal; remove the "
+                       f"indirect binding, or write the literal path in the read itself (readLines('cfg/base.txt'), "
+                       f"or readLines(file('cfg/base.txt')) for a connection)")
     if "name" in n and re.search(r"[$@]", n["name"]):
         # rc19 (review recheck v18, M6 F4; owner ruling): a read path held in a list element (cfg$path) is not a
         # variable bound once
         return "bad", (f"{n['name']} is a list element, not a variable bound once: bind the path to its own name once, "
-                       f"with a literal (p <- 'shared/limits.txt')")
-    # rc20 (review recheck v19, M6 N3): under an indirect binder every variable read path is refused; the only
-    # exception is a binding that is itself a read call, which gets the read-content message instead (also a refusal)
-    if "name" in n and "*" in binds and not (len(binds.get(n["name"], [])) == 1 and isinstance(binds[n["name"]][0], dict)
-                                             and "call" in binds[n["name"]][0]
-                                             and _r_base(binds[n["name"]][0]["call"]) in R_READ_CALLS):
-        return "bad", (f"{n['name']} cannot be followed: the file binds names indirectly (a computed assign() name, "
-                       f"list2env, attach, eval or local), so no variable is known to hold its literal; remove the "
-                       f"indirect binding, or write the literal path in the read itself (readLines('cfg/base.txt'))")
+                       f"with a literal (p <- 'shared/limits.txt'), or write the literal path in the read itself")
     if "name" in n:
         bl = binds.get(n["name"], [])
         if len(bl) != 1:
