@@ -673,6 +673,11 @@ def unseen_literal_paths(root, rel, helpers, code_files, seen, reads, run_tables
         # incomplete expressions such as `x <-`)
         if f.lower().endswith((".r", ".rmd")):
             rp = r_parse_problem(f, text_)
+            if rp and rp.startswith(("Rscript is not available", "Rscript could not run")):
+                # rc18 (review recheck v17, (c)): a missing R is not a syntax error
+                out.append(f"{f} cannot be checked by R's parser ({rp}): install R so that Rscript is on the gate "
+                           f"machine's PATH (or set GATE_RSCRIPT to it); the file itself may be fine")
+                continue
             if rp:
                 out.append(f"{f} cannot be parsed by R ({rp}): fix its syntax")
                 continue

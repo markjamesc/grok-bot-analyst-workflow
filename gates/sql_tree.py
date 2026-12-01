@@ -80,9 +80,24 @@ FUNC_TYPES.update({f: "first" for f in ("nullif", "likely", "unlikely", "likelih
                                          "nth_value")})
 FUNC_TYPES.update({"iif": "tail", "if": "tail", "lag": "lag", "lead": "lag", "substr": "textarg",
                    "substring": "textarg"})
-FUNC_TYPES.update({f: "unknown" for f in ("zeroblob", "randomblob", "unhex", "json", "jsonb", "json_extract",
-                                           "jsonb_extract", "json_quote", "json_array", "json_object", "json_type",
-                                           "json_group_array", "json_group_object", "load_extension")})
+FUNC_TYPES.update({f: "unknown" for f in ("zeroblob", "randomblob", "unhex", "jsonb", "jsonb_extract", "jsonb_array",
+                                           "jsonb_object", "jsonb_set", "jsonb_insert", "jsonb_replace", "jsonb_remove",
+                                           "jsonb_patch", "jsonb_group_array", "jsonb_group_object", "json_quote",
+                                           "load_extension")})
+# rc18 (review recheck v17, SQL N4; owner ruling 5): JSON functions typed by what SQLite returns. json(), json_object(),
+# json_array(), json_type(), json_set/insert/replace/remove/patch(), json_pretty() and json_group_array/object() always
+# return JSON text; json_valid(), json_array_length() and json_error_position() return a number; json_extract() returns
+# an SQL value of the JSON element's type (text, integer, real or NULL), so it is "mixed" (as is the ->> operator).
+# json_quote() stays unknown as ruled (SQLite returns JSON text for it; the ruling keeps it unknown).
+FUNC_TYPES.update({f: "text" for f in ("json", "json_object", "json_array", "json_type", "json_set", "json_insert",
+                                        "json_replace", "json_remove", "json_patch", "json_pretty", "json_group_array",
+                                        "json_group_object")})
+FUNC_TYPES.update({f: "num" for f in ("json_valid", "json_array_length", "json_error_position")})
+FUNC_TYPES.update({"json_extract": "mixed"})
+# rc18 (review recheck v17, SQL N1b; owner ruling 2): argument positions (0-based) that SQLite reads as numbers outside
+# NUMERIC_FUNCS ("*" = every argument)
+NUM_ARG_POS = {"substr": (1, 2), "substring": (1, 2), "nth_value": (1,), "lag": (1,), "lead": (1,), "likelihood": (1,),
+               "ntile": "*", "char": "*"}
 ORDER_OPS = {"<", "<=", ">", ">="}
 ARITH_OPS = {"+", "-", "*", "/", "%", "<<", ">>", "&", "|"}
 EQ_OPS = {"=", "==", "!=", "<>", "is", "is not", "is distinct from", "is not distinct from"}
@@ -667,6 +682,41 @@ class _Scope:
         self.adts = {}                       # rc17: select-list alias (lower) -> derived from a declared text column
 
 
+def _show(e, limit=80):
+    """rc18 (review recheck v17, SQL N4): the SQL text of an expression node, so a refusal names the operand."""
+    def r(e):
+        if e is None:
+            return "NULL"
+        k = e.get("k")
+        if k == "lit":
+            return "'" + e["text"].replace("'", "''") + "'" if e["typ"] == "str" else e["text"].upper() if e["typ"] == "kw" else e["text"]
+        if k == "col":
+            return (e["q"] + "." if e["q"] else "") + e["name"]
+        if k == "wrap":
+            return "(" + r(e["e"]) + ")" if e["why"] == "brackets" else ("+" if e["why"] == "unary +" else "") + r(e["e"])
+        if k == "neg":
+            return e["op"] + r(e["e"])
+        if k in ("arith", "cmp"):
+            return f"{r(e['l'])} {e['op']} {r(e['r'])}"
+        if k == "concat":
+            return f" {e.get('op', '||')} ".join(r(a) for a in e["args"])
+        if k == "cast":
+            return f"CAST({r(e['e'])} AS {e['typ']})"
+        if k == "func":
+            return e["name"] + "(" + ("*" if e.get("star") else ", ".join(r(a) for a in e["args"])) + ")"
+        if k == "case":
+            return "CASE ... END"
+        if k == "subq":
+            return "(SELECT ...)"
+        if k == "origin":
+            return "a subquery column"
+        if k == "row":
+            return "(" + ", ".join(r(a) for a in e["items"]) + ")"
+        return "an expression"
+    t = r(e)
+    return t if len(t) <= limit else t[:limit - 3] + "..."
+
+
 def _fmt_convs(fmt):
     """[(conversion letter, consumes star args)] of a printf format string."""
     out = []
@@ -722,7 +772,9 @@ class Analyzer:
     @staticmethod
     def merge(kinds):
         """The type of a value that may come from any of several expressions: NULL adds nothing; all text is text, all
-        numbers is a number; anything else (a mix, or any unknown) is unknown."""
+        numbers is a number. rc18 (review recheck v17, SQL N1a; owner ruling 1): a value that can be text or a number
+        (a text branch and a number branch, or a branch already mixed) is "mixed" and is refused wherever its type
+        matters; anything else (any unknown) is unknown. A result is typed only when every branch agrees."""
         ks = [k for k in kinds if k != "null"]
         if not ks:
             return "null"
@@ -730,6 +782,8 @@ class Analyzer:
             return "text"
         if all(k == "num" for k in ks):
             return "num"
+        if "mixed" in ks or ("text" in ks and "num" in ks):
+            return "mixed"
         return "unknown"
 
     def col_kind(self, c):
@@ -798,7 +852,7 @@ class Analyzer:
         if k in ("neg", "arith", "cmp", "between", "in", "like", "isnull", "logic", "exists"):
             return "num"
         if k == "concat":
-            return "text"
+            return "mixed" if e.get("op") == "->>" else "text"      # rc18: ->> returns the element's SQL value
         if k == "cast":
             if "CHAR" in e["typ"] or "CLOB" in e["typ"] or "TEXT" in e["typ"]:
                 return "text"
@@ -819,7 +873,7 @@ class Analyzer:
     def func_kind(self, name, args, sc):
         """rc17 (review recheck v16, SQL F1): a function's result type from FUNC_TYPES; not in the table: unknown."""
         t = FUNC_TYPES.get(name, "unknown")
-        if t in ("text", "num", "unknown"):
+        if t in ("text", "num", "unknown", "mixed"):
             return t
         if not args:
             return "unknown"
@@ -879,7 +933,7 @@ class Analyzer:
         if dt is None:
             dt = self.taint(node, sc) if node is not None else False
         dt = dt or any(o in self.declared and o not in self.numeric for o in orig)
-        return {"orig": orig, "kind": kd, "dt": bool(dt),
+        return {"orig": orig, "kind": kd, "dt": bool(dt), "node": node,
                 "aff": self.numeric_affinity(node, orig) if node is not None else any(o in self.numeric for o in orig),
                 "ns": self.numeric_side(node, orig) if node is not None else kd == "num"}
 
@@ -894,6 +948,20 @@ class Analyzer:
         if "null" in (ka, kb) or (ka == kb and ka in ("text", "num")):
             return
         tx_of = lambda x: {o for o in x["orig"] if o in self.declared and o not in self.numeric}
+        # rc18 (review recheck v17, SQL N1a; owner ruling 1): a value that can be text or a number is refused in every
+        # comparison, whatever the other side is
+        if "mixed" in (ka, kb):
+            m = a if ka == "mixed" else b
+            shown = _show(m.get("node")) if m.get("node") is not None else what
+            tx = tx_of(a) | tx_of(b)
+            if tx:
+                self.numeric_use(tx, f"{what} with {shown}, which can be text or a number, so it is not provably "
+                                     f"text; CAST({shown} AS TEXT) makes it text")
+            else:
+                self.unresolved(f"{shown} can be text or a number (its branches, arguments or JSON value are not all "
+                                f"one type) and is compared ({what}): SQLite then compares by storage class; make every "
+                                f"branch the same type (quote or unquote the fallback, or CAST the whole expression)")
+            return
         if {ka, kb} == {"text", "num"}:
             t, n = (a, b) if ka == "text" else (b, a)
             desc = "a number column" if n["aff"] else "a number"
@@ -915,13 +983,16 @@ class Analyzer:
         if not (a["dt"] or b["dt"]):
             return
         tx = tx_of(a) | tx_of(b)
+        # rc18 (review recheck v17, SQL N4): name the operand whose type the check cannot prove, and cast THAT operand
+        u = a if ka == "unknown" else b
+        shown = _show(u.get("node")) if u.get("node") is not None else "one operand"
         if tx:
-            self.numeric_use(tx, f"{what} with an operand that is not provably text")
+            self.numeric_use(tx, f"{what} with {shown}, whose type the check cannot prove, so it is not provably "
+                                 f"text; CAST({shown} AS TEXT) makes it text")
         else:
-            self.unresolved(f"a value computed from a text column is compared ({what}) with an operand whose type the "
-                            f"check cannot prove (an unknown function, a parameter, CAST AS BLOB, a lag()/lead() default "
-                            f"of another type, or a CASE, COALESCE, compound branch or CTE column mixing text and "
-                            f"numbers): compare text with text (CAST(x AS TEXT) on the other side)")
+            self.unresolved(f"{shown} has a type the check cannot prove (an unknown function, a parameter, CAST AS "
+                            f"BLOB or json_quote()) and is compared ({what}) with text computed from a text column: "
+                            f"CAST it: CAST({shown} AS TEXT)")
 
     def sel_branches(self, sel):
         """rc15 (review recheck v14, SQL A1): the result expressions of EVERY branch of a subquery: each SELECT of a
@@ -1052,13 +1123,16 @@ class Analyzer:
             names = {c.name.lower(): c for c in merged}
             sc = _Scope([_Src(None, merged)], parent, ctes)
             for e in node["order"]:
+                self.order_use(e, sc, "ORDER BY", merged)                   # rc18 (owner ruling 2)
                 if e["k"] == "lit" and e["typ"] == "num":
                     continue
                 if e["k"] == "col" and e["q"] is None and e["name"].lower() in names:
                     continue
                 self.expr(e, sc)
         for e in node["limit"]:
-            self.expr(e, _Scope([], parent, ctes))
+            lsc = _Scope([], parent, ctes)
+            o, _l = self.expr(e, lsc)
+            self.num_use(e, lsc, "LIMIT / OFFSET", o)                      # rc18 (owner ruling 2)
         return merged
 
     def _cte_cols(self, cte, parent, ctes):
@@ -1112,11 +1186,13 @@ class Analyzer:
             self.truth(core["where"], sc, "WHERE")
         for e in core["group"]:
             self.expr(e, sc, prefer_alias=True)
+            self.order_use(e, sc, "GROUP BY", out, prefer_alias=True)       # rc18 (owner ruling 2)
         if core["having"] is not None:
             self.truth(core["having"], sc, "HAVING")
         for spec in core["windows"].values():
             self.window(spec, sc)
         for e in order or []:
+            self.order_use(e, sc, "ORDER BY", out, prefer_alias=True)       # rc18 (owner ruling 2)
             if e["k"] == "lit" and e["typ"] == "num":
                 continue
             self.expr(e, sc, prefer_alias=True)
@@ -1204,6 +1280,7 @@ class Analyzer:
     def window(self, spec, sc):
         for e in spec.get("part", []) + spec.get("order", []):
             self.expr(e, sc)
+            self.order_use(e, sc, "a window's PARTITION BY / ORDER BY")      # rc18 (owner ruling 2)
         for e in spec.get("frame", []):
             self.expr(e, sc)
 
@@ -1243,8 +1320,7 @@ class Analyzer:
     # expressions ----------------------------------------------------------------------------------------------------
     def truth(self, e, sc, where):
         o, _l = self.expr(e, sc)
-        self.numeric_use(o, f"used as a truth value in {where}")
-        self.derived_number(e, sc, f"used as a truth value in {where}", o)
+        self.num_use(e, sc, f"used as a truth value in {where}", o)
 
     def derived_number(self, e, sc, why, orig=frozenset()):
         """rc17 (review recheck v16, SQL F1): text computed from a declared text column (upper(code), a CTE column built
@@ -1257,6 +1333,40 @@ class Analyzer:
             self.unresolved(f"a text value computed from a text column is used as a number ({why}): SQLite then reads "
                             f"the text as a number (non-numeric text is 0); declare the column numeric if it is a "
                             f"quantity, or keep text operations on text")
+
+    def mixed_use(self, e, sc, why, orig=frozenset(), prefer_alias=False):
+        """rc18 (review recheck v17, SQL N1a/N1b; owner rulings 1, 2): a value that can be text or a number (COALESCE,
+        IFNULL, CASE, IIF, a compound branch or VALUES column mixing them, json_extract, ->>) used where its type
+        matters (arithmetic, a numeric function or aggregate, a printf number conversion, MIN/MAX, ORDER BY, GROUP BY,
+        PARTITION BY, LIMIT) is refused. When a declared text column flows in directly (orig), numeric_use has
+        refused it already with its own repair."""
+        if e is None or any(o in self.declared and o not in self.numeric for o in orig):
+            return
+        if self.kind(e, sc, prefer_alias) == "mixed":
+            self.unresolved(f"{_show(e)} can be text or a number (its branches, arguments or JSON value are not all "
+                            f"one type) and is used where the type matters ({why}): make every branch the same type "
+                            f"(quote or unquote the fallback, or CAST the whole expression)")
+
+    def num_use(self, e, sc, why, orig):
+        """rc18 (owner ruling 2): one call for every place SQLite reads a value as a number: the declared text column
+        (numeric_use), text derived from one (derived_number) and a value that can be text or a number (mixed_use)."""
+        self.numeric_use(orig, why)
+        self.derived_number(e, sc, why, orig)
+        self.mixed_use(e, sc, why, orig)
+
+    def order_use(self, e, sc, why, cols=None, prefer_alias=False):
+        """rc18 (owner ruling 2): an ORDER BY, GROUP BY or PARTITION BY term that can be text or a number sorts or
+        groups by storage class: refused. A number literal names an output column (cols)."""
+        if e["k"] == "lit" and e["typ"] == "num":
+            try:
+                i = int(e["text"]) - 1
+            except ValueError:
+                return
+            if cols is not None and 0 <= i < len(cols) and self.col_kind(cols[i]) == "mixed":
+                self.unresolved(f"output column {i + 1} ({cols[i].name}) can be text or a number and is used in {why}: "
+                                f"make every branch the same type (quote or unquote the fallback, or CAST it)")
+            return
+        self.mixed_use(e, sc, why, prefer_alias=prefer_alias)
 
     def expr(self, e, sc, prefer_alias=False):
         """(origins, literal spans) flowing out of the expression; records numeric uses and probe literals."""
@@ -1275,16 +1385,13 @@ class Analyzer:
             return self.expr(e["e"], sc, prefer_alias)
         if k == "neg":
             o, l = self.expr(e["e"], sc)
-            self.numeric_use(o, f"unary '{e['op']}'")
-            self.derived_number(e["e"], sc, f"unary '{e['op']}'", o)
+            self.num_use(e["e"], sc, f"unary '{e['op']}'", o)
             self.combine([(o, l)])
             return N, E
         if k == "arith":
             fl = [self.expr(e["l"], sc), self.expr(e["r"], sc)]
-            for o, _l in fl:
-                self.numeric_use(o, f"'{e['op']}'")
             for x, (o, _l) in zip((e["l"], e["r"]), fl):
-                self.derived_number(x, sc, f"'{e['op']}'", o)
+                self.num_use(x, sc, f"'{e['op']}'", o)
             self.combine(fl)
             return N, E
         if k == "cmp":
@@ -1383,8 +1490,7 @@ class Analyzer:
         if k == "logic":
             for a in e["args"]:
                 o, _l = self.expr(a, sc)
-                self.numeric_use(o, f"used as a truth value with {e['op'].upper()}")
-                self.derived_number(a, sc, f"used as a truth value with {e['op'].upper()}", o)
+                self.num_use(a, sc, f"used as a truth value with {e['op'].upper()}", o)
             return E, E
         if k == "concat":
             for a in e["args"]:
@@ -1414,6 +1520,8 @@ class Analyzer:
         if k == "cast":
             o, l = self.expr(e["e"], sc)
             if any(x in e["typ"] for x in NUMERIC_TYPES):
+                # rc18: a CAST is the explicit conversion the mixed-type repair asks for, so a mixed value may be cast;
+                # a declared text column or text derived from one is still refused (a code is not a quantity)
                 self.numeric_use(o, f"CAST to {e['typ']}")
                 self.derived_number(e["e"], sc, f"CAST to {e['typ']}", o)
                 self.combine([(o, l)])
@@ -1442,32 +1550,49 @@ class Analyzer:
             self.truth(e["filter"], sc, "FILTER")
         if e["over"] is not None:
             self.window(e["over"], sc)
+        for t in e.get("aorder", []):
+            self.order_use(t, sc, f"ORDER BY inside {name.upper()}()")
+        # rc18 (owner ruling 2): arguments SQLite reads as numbers outside NUMERIC_FUNCS (substr start/length, ntile,
+        # char, nth_value / lag / lead offsets, likelihood)
+        pos = NUM_ARG_POS.get(name)
+        if pos is not None:
+            for i, (a, (o, _l)) in enumerate(zip(e["args"], fl)):
+                if pos == "*" or i in pos:
+                    self.num_use(a, sc, f"{name.upper()}() argument {i + 1}", o)
         if name in NUMERIC_FUNCS:
-            for o, _l in fl:
-                self.numeric_use(o, f"{name.upper()}()")
             for a, (o, _l) in zip(e["args"], fl):
-                self.derived_number(a, sc, f"{name.upper()}()", o)
+                self.num_use(a, sc, f"{name.upper()}()", o)
             self.combine(fl)
             return frozenset({NUMX}), E
         if name in FORMAT_FUNCS:
             fmt = e["args"][0] if e["args"] else None
             if not (fmt and fmt["k"] == "lit" and fmt["typ"] == "str"):
-                for o, _l in fl[1:]:
-                    self.numeric_use(o, f"{name}() with a computed format")
+                for a, (o, _l) in zip(e["args"][1:], fl[1:]):
+                    self.num_use(a, sc, f"{name}() with a computed format", o)
                 return E, E
             i = 1
             for conv, stars in _fmt_convs(fmt["text"]):
                 for _s in range(stars):
                     if i < len(fl):
-                        self.numeric_use(fl[i][0], f"{name}() width or precision '*'")
+                        self.num_use(e["args"][i], sc, f"{name}() width or precision '*'", fl[i][0])
                     i += 1
                 if conv == "%":
                     continue
                 if i < len(fl) and conv not in TEXT_CONVERSIONS:
-                    self.numeric_use(fl[i][0], f"{name}() conversion %{conv}")
+                    # rc18 (review recheck v17, SQL N1b): derived text and mixed values too, not only declared columns
+                    self.num_use(e["args"][i], sc, f"{name}() conversion %{conv}", fl[i][0])
                     self.combine([fl[i]])
                 i += 1
             return E, E
+        if name in ("min", "max") and len(e["args"]) >= 2:
+            # rc18 (owner ruling 1): the multi-argument MIN/MAX compares its arguments
+            for a, f in zip(e["args"][1:], fl[1:]):
+                self.same_type(f"{name.upper()}() arguments", self.side(e["args"][0], fl[0][0], sc), self.side(a, f[0], sc))
+        elif name in ("min", "max") and len(e["args"]) == 1:
+            self.mixed_use(e["args"][0], sc, f"{name.upper()}()")          # rc18: the aggregate orders its values
+        if name == "nullif" and len(e["args"]) == 2:
+            # rc18 (owner ruling 1): NULLIF(a, b) compares a = b
+            self.same_type("NULLIF()", self.side(e["args"][0], fl[0][0], sc), self.side(e["args"][1], fl[1][0], sc))
         if name in FLOW_ALL and not (name in ("min", "max") and e["over"] is None and len(fl) == 0):
             return frozenset().union(*(o for o, _l in fl)) if fl else E, frozenset().union(*(l for _o, l in fl)) if fl else E
         if name in ("lag", "lead") and len(fl) >= 3:
@@ -1478,8 +1603,7 @@ class Analyzer:
         if name in FLOW_FIRST and fl:
             return fl[0]
         if name in FLOW_IIF_TAIL and len(fl) >= 2:
-            self.numeric_use(fl[0][0], f"used as a truth value in {name.upper()}()")
-            self.derived_number(e["args"][0], sc, f"used as a truth value in {name.upper()}()", fl[0][0])
+            self.num_use(e["args"][0], sc, f"used as a truth value in {name.upper()}()", fl[0][0])
             rest = fl[1:]
             return frozenset().union(*(o for o, _l in rest)), frozenset().union(*(l for _o, l in rest))
         if name in NUMBER_RESULT_FUNCS:           # rc15: count(), length(), row_number() ... return a number

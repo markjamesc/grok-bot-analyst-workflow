@@ -480,12 +480,24 @@ _PY_READ_PREFIX = ("read_", "scan_")
 _PY_READ_KW = ("filepath_or_buffer", "path", "io", "source", "path_or_buf", "file", "fname", "filename")
 _PY_PATH_METHODS = {"read_text", "read_bytes"}
 _PY_HANDLES = {"io.StringIO", "io.BytesIO", "StringIO", "BytesIO", "sys.stdin", "sys.stdin.buffer"}
+# rc18 (review recheck v17, M6 N2; owner ruling 3): read calls that return a file handle (their own path is judged
+# where they stand); any other read call returns the file's content, which is never a path
+_PY_HANDLE_CTORS = {"open", "io.open", "builtins.open", "codecs.open", "gzip.open", "bz2.open", "lzma.open",
+                    "tarfile.open", "zipfile.ZipFile", "os.open"}
+# rc18 (review recheck v17, M6 N3; owner ruling 4): methods that change the object a name holds (a binding)
+_PY_MUTATORS = {"append", "extend", "insert", "update", "setdefault", "pop", "popitem", "clear", "remove", "sort",
+                "reverse", "__setitem__", "add", "discard"}
 
 
 def _py_bindings(tree):
     """name -> list of binding nodes (an Assign / AnnAssign / NamedExpr value, or None for any other binding)."""
     b = {}
     add = lambda nm, v: b.setdefault(nm, []).append(v)
+
+    def base(t):
+        while isinstance(t, (ast.Subscript, ast.Attribute, ast.Starred)):
+            t = t.value
+        return t.id if isinstance(t, ast.Name) else None
 
     def targets(t, v):
         if isinstance(t, ast.Name):
@@ -495,6 +507,9 @@ def _py_bindings(tree):
                 targets(e, None)
         elif isinstance(t, ast.Starred):
             targets(t.value, None)
+        elif isinstance(t, (ast.Subscript, ast.Attribute)) and base(t):
+            # rc18 (review recheck v17, M6 N3; owner ruling 4): p[0] = ..., p.x = ... rebind p
+            add(base(t), None)
 
     for n in ast.walk(tree):
         if isinstance(n, ast.Assign):
@@ -526,6 +541,13 @@ def _py_bindings(tree):
         elif isinstance(n, (ast.Global, ast.Nonlocal)):
             for nm in n.names:
                 add(nm, None)
+        elif isinstance(n, ast.Delete):
+            for t in n.targets:
+                if base(t):
+                    add(base(t), None)
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _PY_MUTATORS \
+                and base(n.func.value):
+            add(base(n.func.value), None)              # rc18: p.append(...) changes p
     return b
 
 
@@ -556,6 +578,26 @@ def _py_aliases(tree):
             for al in n.names:
                 out[al.asname or al.name] = f"{n.module}.{al.name}"
     return out
+
+
+def _py_canon_tree(tree, aliases):
+    """rc18 (review recheck v17, M6 N2; owner ruling 3): every loaded name that is an imported alias is replaced by its
+    full dotted name everywhere (from pathlib import Path as P: P(...) is pathlib.Path(...)), so receivers, wrappers
+    and path builders are recognised whatever they were imported as."""
+    if not aliases:
+        return tree
+
+    class _C(ast.NodeTransformer):
+        def visit_Name(self, x):
+            full = aliases.get(x.id)
+            if isinstance(x.ctx, ast.Load) and full and full != x.id:
+                try:
+                    new = ast.parse(full, mode="eval").body
+                except SyntaxError:
+                    return x
+                return ast.copy_location(new, x)
+            return x
+    return ast.fix_missing_locations(_C().visit(tree))
 
 
 def _canon(name, aliases):
@@ -639,10 +681,22 @@ def _py_judge(n, binds, depth=0):
         return _py_judge(v, binds, depth + 1)
     if isinstance(n, ast.Call):
         name = _dotted(n.func)
-        if name in _PY_HANDLES or _py_read_target(n) is not None:
-            return "skip", "a file handle opened by another read call (judged there)"
-        if name in ("open", "io.open", "builtins.open", "codecs.open"):
+        if name in _PY_HANDLES:
+            return "skip", "an in-memory or standard-input handle"
+        # rc18 (review recheck v17, M6 N2; owner ruling 3): a call in the path position must be a handle constructor
+        # (open, gzip.open ..., Path(...).open()) or a pass-through (below); the text another read returns is refused
+        # a module-level .open() on the read list that is not a handle constructor (shelve.open, Image.open) returns
+        # an object, not a file handle, so it is judged as a read (below), not skipped
+        is_open_method = (isinstance(n.func, ast.Attribute) and n.func.attr == "open"
+                          and not (name in PY_READ_CALLS and name not in _PY_HANDLE_CTORS))
+        if name in _PY_HANDLE_CTORS or (is_open_method and _py_read_target(n, None, binds) is not None):
+            if _py_read_target(n, None, binds) is not None:
+                return "skip", "a file handle opened by another read call (judged there)"
             return "skip", "a handle opened for writing"
+        if _py_read_target(n, None, binds) is not None:
+            return "bad", (f"it is the content another read call returns ({name or 'a method'}()), not a path: a file "
+                           f"named inside another file is not checked; name the file itself with a literal path and "
+                           f"declare it")
         # identity wrappers around one argument: str(), os.fspath(), Path(), abspath / normpath / realpath / expanduser
         if (name in _PY_IDENT or name in _PY_PATH) and len(n.args) == 1 and not n.keywords:
             return _py_judge(n.args[0], binds, depth + 1)
@@ -653,6 +707,9 @@ def _py_judge(n, binds, depth=0):
     for x in ast.walk(_py_subst(n, binds)):
         g = _py_gate_key(x)
         if g is not None:
+            if not g[0].startswith("GATE_"):                # rc18 (c): not one of the gate's variables
+                return "bad", (f"it is built from the environment variable {g[0]}, which the gate does not supply "
+                               f"(only the exact GATE_TABLE_<name> / GATE_OUTPUT value is a run path)")
             return "bad", f"it joins or changes the gate's {g[0]} (only the exact GATE_TABLE_<name> / GATE_OUTPUT value is a run path)"
     return "bad", "it is not a literal path and not the run's table or output path"
 
@@ -676,8 +733,9 @@ def _py_read_args(text_):
         tree = ast.parse(text_)
     except SyntaxError:
         return None
-    binds = _py_bindings(tree)
     aliases = _py_aliases(tree)
+    tree = _py_canon_tree(tree, aliases)           # rc18: aliases resolved for receivers too
+    binds = _py_bindings(tree)
     out = []
     for n in ast.walk(tree):
         tgt = _py_read_target(n, aliases, binds)
@@ -746,8 +804,38 @@ def _r_bindings(nodes):
     b = {}
     add = lambda nm, v: b.setdefault(nm, []).append(v)
 
+    def root(x):
+        """the variable a replacement target changes: p in p[1], p[[1]], p$a, names(p), substr(p, 1, 3)."""
+        while True:
+            if "name" in x:
+                return re.split(r"[$@]", x["name"])[0]
+            if "call" in x and x["args"]:
+                x = x["args"][0][1]
+                continue
+            if "expr" in x and x["expr"]:
+                x = x["expr"][0]
+                continue
+            return None
+
     def scan(seq):
         for i, x in enumerate(seq):
+            # rc18 (review recheck v17, M6 N3; owner ruling 4): a replacement assignment (p[1] <- , p[[1]] = ,
+            # p$a <<- , names(p) <- , substr(p, 1, 3) <- ) is a binding of p
+            if x.get("tok") in [("op", o) for o in _R_ASSIGN] and i >= 1:
+                k = i - 1
+                if "expr" in seq[k]:
+                    while k >= 0 and "expr" in seq[k]:
+                        k -= 1
+                    if k >= 0 and ("name" in seq[k] or "call" in seq[k]) and root(seq[k]):
+                        add(root(seq[k]), None)
+                elif "call" in seq[k] and _r_base(seq[k]["call"]) not in ("function", "if", "for", "while") \
+                        and root(seq[k]):
+                    add(root(seq[k]), None)
+                elif "name" in seq[k] and re.search(r"[$@]", seq[k]["name"]):
+                    add(root(seq[k]), None)
+            if x.get("tok") in (("op", "->"), ("op", "->>")) and i + 1 < len(seq) and ("name" in seq[i + 1]) \
+                    and re.search(r"[$@]", seq[i + 1]["name"]):
+                add(root(seq[i + 1]), None)
             if "name" in x and i + 1 < len(seq) and seq[i + 1].get("tok") in [("op", o) for o in _R_ASSIGN]:
                 v = seq[i + 2] if i + 2 < len(seq) else None
                 nxt = seq[i + 3] if i + 3 < len(seq) else None
@@ -816,10 +904,20 @@ def _r_judge(n, binds, depth=0):
         return _r_judge(bl[0], binds, depth + 1)
     if "call" in n:
         base = _r_base(n["call"])
-        if base in _R_HANDLES or _r_read_target(n) is not None:
-            return "skip", "a connection opened by another call (judged there)"
+        if base in _R_HANDLES:
+            return "skip", "an in-memory or standard-input connection"
+        # rc18 (review recheck v17, M6 N2; owner ruling 3): a call in the path position must be a connection
+        # constructor (file, gzfile, bzfile, xzfile, url) or a pass-through (below); the text another read returns
+        # (readLines, read.csv ...) is refused
         if base in ("file", "gzfile", "bzfile", "xzfile", "url"):
+            if _r_read_target(n) is not None:
+                return "skip", "a connection opened by another call (judged there)"
+            if base == "url":
+                return "skip", "a network connection, not a project file (known limit 4d)"
             return "skip", "a connection opened for writing"
+        if _r_read_target(n) is not None:
+            return "bad", (f"it is the content another read call returns ({base}()), not a path: a file named inside "
+                           f"another file is not checked; name the file itself with a literal path and declare it")
         if base in ("normalizePath", "path.expand", "path_abs", "path_norm", "path_real") and len(n["args"]) == 1 \
                 and n["args"][0][0] is None:
             return _r_judge(n["args"][0][1], binds, depth + 1)
@@ -832,7 +930,7 @@ def _r_judge(n, binds, depth=0):
             return True
         return any(has_gate(a) for _an, a in x.get("args", [])) or any(has_gate(c) for c in x.get("expr", []))
     if has_gate(_r_subst(n, binds)):
-        return "bad", "it joins or changes a GATE_ variable (only the exact GATE_TABLE_<name> / GATE_OUTPUT value is a run path)"
+        return "bad", "it joins or changes an environment variable (Sys.getenv; only the exact GATE_TABLE_<name> / GATE_OUTPUT value is a run path)"
     return "bad", "it is not a literal path and not the run's table or output path"
 
 
