@@ -634,6 +634,8 @@ capture, an R `for` variable, `cfg$path` or a name changed through `globals()`/`
 
 ## Known limits (rc19)
 
+Superseded by the rc20 list below.
+
 These are logged, not fixed. Each entry says its class and what happens:
 
 - declared fail-closed refusals (each with a repair): everything in the rc18 list, plus the rc19 rules above (positional
@@ -648,3 +650,44 @@ These are logged, not fixed. Each entry says its class and what happens:
   function at a number site (`LIMIT upper('2')`) is not judged; scope is still not tracked (the same name bound in two
   functions counts as two bindings, which refuses rather than passes); an R right assignment (`'shared/limits.txt' -> p`) is one binding but its value is
   not followed, so the read is refused (write `p <- 'shared/limits.txt'`).
+
+## Review fixes (release candidate rc20)
+
+rc20 answers the v19 review under the owner's ruling of 2026-11-30, 9:40 PM CT (the last build): for every confirmed
+class (a) finding the whole construct family is refused with a named repair, and the sibling forms are generated in the
+tests. Nothing is loosened.
+
+| Fix | Module | Rule | Tests |
+|---|---|---|---|
+| N1 constant terms | `sql_tree` | A query or compound `ORDER BY` / `GROUP BY` term that names no column (`+1`, `-1`, `1 + 0`, `CAST(1 AS INTEGER)`, `'x'`, `NULL`, `random()`, `(SELECT 1)`) is refused: SQLite reads a signed integer as an output position and any other constant does not order or group; write the column. Aggregates (`ORDER BY count(*)`) and window `ORDER BY` constants are not affected. A column read anywhere in the term (a `CASE` arm included) counts; such a term keeps its type rules. | `test_fix_v01_rc20_findings.py`, `test_fix_v01_rc20_sql_sweep.py` |
+| N1 COLLATE | `sql_tree` | `COLLATE` is refused anywhere (output columns, comparisons, `ORDER BY`, `GROUP BY`, join keys, `IN` lists): write `lower(x)` (or `upper(x)`) with its own alias, e.g. `lower(code) AS code_k`, and group or order by `code_k`. The alias-clash exemption covers only the same bare column (`code AS code`, `(code) AS code`). | `test_fix_v01_rc20_findings.py`, `test_fix_v01_rc20_sql_sweep.py` |
+| N4 column-free values | `sql_tree` | A `CAST` of a value that names no column (`CAST('amount' AS REAL)`, `CAST(trim('x') AS REAL)`, `CAST(5 AS TEXT)`; `CAST(NULL AS ...)` excepted), an aggregate over a value that names no column (`sum(trim('amount'))`, `count(1 + 0)`, `sum(-1)`), and column-free text at any number site (`LIMIT upper('2')`, `amount + trim('5')`) are refused: write the value as a literal of the type you mean, or name the column without quotes; count rows with `count(*)`. Column-free numbers (`julianday('2026-01-01')`, `abs(-2)`) stay allowed at number sites. | `test_fix_v01_rc20_findings.py`, `test_fix_v01_rc20_sql_sweep.py` |
+| N5 date repairs | `sql_tree` | The refusal of a time-value modifier names the exact call to write: the same function, the `strftime` format kept, every other modifier kept in order; `'unixepoch'`: `2440587.5 + (seconds) / 86400.0`; `'julianday'`: drop the modifier (a number is read as a Julian day); `'auto'`: both forms. A generated sweep runs every named repair in SQLite and checks it returns what the refused call returned. | `test_fix_v01_rc20_sql_sweep.py` |
+| N2 open receivers | `path_literals` | `x.open()` on any receiver other than a module or a name bound once to an archive handle (`zipfile.ZipFile`, `tarfile.open`) is judged as a read of its receiver: a directory variable joined with a computed name, an attribute, a call result, an item, a parameter or an environment value is refused at the read. | `test_fix_v01_rc20_findings.py`, `test_fix_v01_rc20_path_forms.py` |
+| N3 indirect binders | `path_literals` | Under an indirect binder (Python `globals()`/`locals()`/`vars()` stores, `exec()`; R computed `assign()`, `list2env`, `attach`, `eval`, `evalq`, `local`, `sys.source`) every variable read path is refused, whatever its binding (a literal, a `file.path()` / `paste0()` / `os.path.join()` / `Path` join, an environment value, `GATE_OUTPUT`); a binding that is itself a read keeps the read-content message. | `test_fix_v01_rc20_findings.py`, `test_fix_v01_rc20_path_forms.py` |
+| (c) indirect advice | `path_literals` | The indirect-binding message now says "remove the indirect binding, or write the literal path in the read itself", which clears it (binding the path once does not). | `test_fix_v01_rc20_findings.py` |
+| Docs | `docs/gates.md`, role docs | The rc20 rules and known limits below; SQL Analyst and Lead Designer rc20 bullets. | `test_fix_v01_rc20_docs.py` |
+
+Effects on existing shapes (reported, not widened): `ORDER BY random()`, `ORDER BY +1` and any other constant term are
+refused; every `COLLATE` is refused (`lower()` is the repair); `CAST('5' AS REAL)`, `CAST(5 AS TEXT)` and casts of other
+column-free values are refused (write the literal); `CAST(json_extract('{"n": 1}', '$.n') AS REAL)` on a literal JSON
+text is refused while the same CAST on a column passes; `CAST(unhex('3130') AS REAL)` (cast `unhex(amount)` or write the literal), `sum(-1)`, `count(1 + 0)` and other aggregates of column-free
+values are refused; `x.open()` on an attribute, a call result or a directory variable joined with a computed name is
+refused at the read; under an indirect binder a `file.path()` binding is refused too.
+
+## Known limits (rc20)
+
+These are logged, not fixed. Each entry says its class and what happens:
+
+- declared fail-closed refusals (each with a repair): everything in the rc19 list, plus the rc20 rules above (constant
+  terms, `COLLATE`, column-free values in a `CAST`, an aggregate or a number site, `x.open()` receivers that do not
+  resolve, variable read paths under an indirect binder);
+- derived text at a number site: refused, and a `CAST` of it is refused too; declare the column numeric if it holds a
+  quantity, or keep text operations on text;
+- structural limits: 4b (a file opened on a branch the fixtures never take by a call that is not on the read-call lists
+  is neither hashed nor checked; mitigated by fixture coverage), 4c (A2) (an honest but wrong explicit type declaration
+  the independent builds also miss) and 4d (mutable external inputs off the fixture path), as stated in the rc17 list;
+- residual gaps (stated plainly): a mixed final output column that is not deduplicated or ordered is not refused (the
+  expected-result comparison judges the rows); scope is still not tracked (the same name bound in two functions counts
+  as two bindings, which refuses rather than passes); an R right assignment (`'shared/limits.txt' -> p`) is one binding
+  but its value is not followed, so the read is refused (write `p <- 'shared/limits.txt'`).
