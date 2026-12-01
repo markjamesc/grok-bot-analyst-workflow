@@ -587,10 +587,14 @@ variable changed by `p[[1]] <- ...` or `assign('p', ...)` was followed before an
 
 ## Known limits (rc18)
 
+Superseded by the rc19 list below.
+
 These are logged, not fixed. Each entry says its class and what happens:
 
 - declared fail-closed refusals (each with a repair): everything in the rc17 list; a value that can be text or a number
-  wherever its type matters (make the branches agree or `CAST`); derived text at any number site (`CAST` it); a read
+  wherever its type matters (make the branches agree or `CAST`); derived text at any number site (corrected in rc19:
+  a `CAST` of derived text is refused too; declare the column numeric if it holds a quantity, or keep text operations
+  on text); a read
   path built from the content of another read (name the file in the code and declare it); a path variable bound more
   than once (bind it once);
 - structural limits: 4b, 4c (A2) and 4d as stated in the rc17 list;
@@ -598,3 +602,49 @@ These are logged, not fixed. Each entry says its class and what happens:
   not refused (the expected-result comparison judges the rows); text from a literal rather than a column at a number
   site (`LIMIT upper('2')`) is not judged, as before; `json_quote` is kept unknown as ruled, although SQLite returns
   text for it; scope is still not tracked (the same name bound in two functions counts as two bindings).
+
+## Review fixes (release candidate rc19)
+
+rc19 answers the v18 review under the owner's rulings of 2026-11-30, 8:47 PM CT. Beside closing each finding it shrinks
+the accepted language: forms an analyst never needs are refused, each with a named repair.
+
+| Fix | Module | Rule | Tests |
+|---|---|---|---|
+| F5 JSON values | `sql_tree` | `json_extract()` and `->>` stay mixed but are no longer derived text, so `CAST(json_extract(payload, '$.n') AS REAL)` is the working repair and is allowed. `json_quote()` is typed as text, which is what SQLite returns. | `test_fix_v01_rc19_findings.py`, `test_fix_v01_rc19_sql_sweep.py` |
+| Unknown next to a number | `sql_tree` | A value the check cannot type (an unknown function, a parameter, a blob, `CAST AS BLOB`) is refused next to any typed value in a comparison (a number, text or another unknown), at every number site and at every order site (`ORDER BY`, `GROUP BY`, `PARTITION BY`, a window or ordered-aggregate `ORDER BY`, `min()`/`max()`). The message names the operand and suggests `CAST(<operand> AS REAL)` or `CAST(<operand> AS TEXT)`. `rowid` is typed as a number. | `test_fix_v01_rc19_findings.py`, `test_fix_v01_rc19_sql_sweep.py` |
+| F1 positional terms | `sql_tree` | A number in `ORDER BY` or `GROUP BY` of a query or a compound, bare or in brackets (`ORDER BY 1`, `ORDER BY (1)`, `GROUP BY ((2))`), is refused: write the column (its name or expression). A number in a window or aggregate `ORDER BY` is a constant there, not a position, and is not affected. | `test_fix_v01_rc19_findings.py`, `test_fix_v01_rc19_sql_sweep.py` |
+| F1 alias and input | `sql_tree` | A `GROUP BY` or `ORDER BY` name that is both an output alias and an input column is refused: rename the alias (`AS v_out`). An alias that is the same bare column (`o.code AS code`) is not a clash. | `test_fix_v01_rc19_findings.py`, `test_fix_v01_rc19_sql_sweep.py` |
+| F2 date modifiers | `sql_tree` | Every modifier of `date`, `time`, `datetime`, `julianday`, `unixepoch` and `strftime` must be a quoted literal; a time-value modifier (`'unixepoch'`, `'julianday'`, `'auto'`) is refused: keep times as ISO text, or convert seconds with `datetime(2440587.5 + seconds / 86400.0)`. | `test_fix_v01_rc19_findings.py`, `test_fix_v01_rc19_sql_sweep.py` |
+| Quoted literal at a number site | `sql_tree` | A quoted literal at any number site (`LIMIT '2'`, `substr(code, '2')`, `printf('%d', '5')`, `abs('3')`, arithmetic) is refused: write the number without quotes, or name the column without quotes. | `test_fix_v01_rc19_sql_sweep.py` |
+| Aggregates over a literal | `sql_tree` | An aggregate whose argument is a literal (`sum('amount')`, `count(1)`, `max(5)`) is refused: write `count(*)` to count rows, or name the column without quotes. | `test_fix_v01_rc19_findings.py`, `test_fix_v01_rc19_sql_sweep.py` |
+| Deduplication sites | `sql_tree` | `SELECT DISTINCT`, `UNION`, `INTERSECT`, `EXCEPT` (not `UNION ALL`) and `count(DISTINCT ...)` (any aggregate with `DISTINCT`) are under the mixed-value rule of `ORDER BY`: a column that can be text or a number, or whose type the check cannot prove, is refused there. | `test_fix_v01_rc19_findings.py`, `test_fix_v01_rc19_sql_sweep.py` |
+| F3 receivers | `path_literals` | `name.open()` on a name that is not bound exactly once is judged as a read and refused ("bound N times"). | `test_fix_v01_rc19_findings.py`, `test_fix_v01_rc19_path_forms.py` |
+| F4 binding count | `path_literals` | Bindings are counted from the parse tree. Python: every stored or deleted name, match captures (`case p`, `case [*p]`, `case {**p}`, `case {'k': p}`), parameters, function, class, import and except names, `global`/`nonlocal`, item and attribute assignment and mutating methods; `globals()`/`locals()`/`vars()` item assignment and `exec()` make every name unresolved. R: the `for` loop variable, every assignment target, replacement roots, formals; a computed `assign()` name, `list2env`, `attach`, `eval`, `evalq`, `local` and `sys.source` make every name unresolved. A read path in a variable is followed only when the variable has exactly one binding and that binding is a literal, a join of resolved literals, or `GATE_TABLE_<name>`/`GATE_OUTPUT`. A list element (`cfg$path`) used as a read path is refused: bind the path to its own name once. | `test_fix_v01_rc19_findings.py`, `test_fix_v01_rc19_path_forms.py` |
+| (c) wording | `docs/gates.md` | The rc18 limits said derived text at a number site is repaired by `CAST`; that is wrong (a `CAST` of derived text is refused as the text is). The repairs are: declare the column numeric if it holds a quantity, or keep text operations on text. | `test_fix_v01_rc19_docs.py` |
+| Docs | `docs/gates.md`, role docs | The rc19 rules and known limits below; SQL Analyst and Lead Designer rc19 bullets. | `test_fix_v01_rc19_docs.py` |
+
+Effects on existing shapes (reported, not widened): `count(1)` and `sum(1)` are refused (write `count(*)`);
+`ORDER BY 1` and `GROUP BY 1` are refused (write the column); `SELECT upper(code) AS code ... ORDER BY code` is refused
+(rename the alias); `datetime(t, 'unixepoch')` is refused; `LIMIT '2'` and other quoted numbers are refused;
+`json_quote(amount) > 5` and `json_quote(code) = amount` are refused (text against a number) while
+`json_quote(code) = '"5"'` passes (text with text); `zeroblob(1) = 5` and other unknown values next to a number are refused;
+`SELECT DISTINCT coalesce(amount, '0')` and a mixed `UNION` column are refused; `ORDER BY json_extract(...)` stays refused
+and `ORDER BY CAST(json_extract(...) AS REAL)` now passes; `rowid > 2` now passes (a number); a read through a Python match
+capture, an R `for` variable, `cfg$path` or a name changed through `globals()`/`assign(nm, ...)` is refused.
+
+## Known limits (rc19)
+
+These are logged, not fixed. Each entry says its class and what happens:
+
+- declared fail-closed refusals (each with a repair): everything in the rc18 list, plus the rc19 rules above (positional
+  terms, alias and input clashes, time-value and non-literal date modifiers, quoted literals at number sites, aggregates
+  over literals, mixed or unknown values at deduplication sites, unknown values next to a number, list elements and
+  indirectly bound names as read paths);
+- derived text at a number site: refused, and a `CAST` of it is refused too; declare the column numeric if it holds a
+  quantity, or keep text operations on text;
+- structural limits: 4b, 4c (A2) and 4d as stated in the rc17 list;
+- residual gaps (stated plainly): a mixed value in a final output column that is not deduplicated or ordered is not
+  refused (the expected-result comparison judges the rows); text from a literal rather than a column passed through a
+  function at a number site (`LIMIT upper('2')`) is not judged; scope is still not tracked (the same name bound in two
+  functions counts as two bindings, which refuses rather than passes); an R right assignment (`'shared/limits.txt' -> p`) is one binding but its value is
+  not followed, so the read is refused (write `p <- 'shared/limits.txt'`).
