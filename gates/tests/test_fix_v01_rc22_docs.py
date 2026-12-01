@@ -34,6 +34,7 @@ class Rc22Docs(unittest.TestCase):
 
     def test_every_flag_code_in_the_code_is_documented(self):                             # rc21-fail
         t = section(read("docs/gates.md"), "## REFUSE and FLAG (release candidate rc22)")
+        t += section(read("docs/gates.md"), "## rc23")
         codes = set(re.findall(r'flag\("([a-z-]+)"', read("gates/sql_tree.py")))
         codes |= set(re.findall(r'"([a-z]+(?:-[a-z]+)+)"\)', read("gates/path_literals.py").split("_PATH_FLAG_CODES", 1)[1].split("def ", 1)[0]))
         codes.add("unresolved-read-path")

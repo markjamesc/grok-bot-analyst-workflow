@@ -1,0 +1,178 @@
+{
+  "refused_again": [
+    {
+      "kind": "path",
+      "case": ".py\nimport os, io, json, csv, runpy\nimport pandas as pd\nimport numpy as np\nfrom pathlib import Path\nopen(os.path.join(os.environ.get('GATE_DATA', 'shared'), 'limits.txt'))\n",
+      "flags": []
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT count('amount') AS v FROM o",
+      "flags": []
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT count('x') AS v FROM o",
+      "flags": []
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT count(trim('amount')) AS s FROM o",
+      "flags": []
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT count(upper('x')) AS s FROM o",
+      "flags": []
+    }
+  ],
+  "moved_to_flag": [
+    {
+      "kind": "sql",
+      "case": "SELECT CAST(amount AS TEXT) AS amount FROM o ORDER BY amount",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT CAST(amount AS TEXT) AS code FROM o ORDER BY code",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT CAST(amount AS TEXT) AS id FROM o ORDER BY id",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT CAST(upper(code) AS INTEGER) FROM o",
+      "flags": [
+        "FLAG explicit-text-cast"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT amount + 1 AS amount FROM o ORDER BY amount",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT amount + 1 AS code FROM o ORDER BY code",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT amount + 1 AS id FROM o ORDER BY id",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT lower(code) AS code FROM o ORDER BY CASE WHEN amount > 0 THEN code END",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT lower(code) AS code FROM o ORDER BY CASE WHEN code = 'x' THEN 1 END",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT lower(code) AS code FROM o ORDER BY CASE code WHEN 'x' THEN 1 ELSE 2 END",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT lower(code) AS code FROM o ORDER BY coalesce(code, 'z')",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT lower(code) AS code FROM o ORDER BY iif(amount > 0, code, 'z')",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT lower(id) AS amount FROM o ORDER BY amount",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT lower(id) AS code FROM o ORDER BY code",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT lower(id) AS id FROM o ORDER BY id",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT trim(code) AS amount FROM o ORDER BY amount",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT trim(code) AS code FROM o ORDER BY code",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT trim(code) AS id FROM o ORDER BY id",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT upper(code) AS amount FROM o ORDER BY amount",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT upper(code) AS code FROM o ORDER BY code",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    },
+    {
+      "kind": "sql",
+      "case": "SELECT upper(code) AS id FROM o ORDER BY id",
+      "flags": [
+        "FLAG alias-order"
+      ]
+    }
+  ]
+}

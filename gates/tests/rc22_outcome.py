@@ -6,6 +6,11 @@ it now gets). For a listed case the helper requires a FLAG and no refusal, and t
 stopped (the flag text in place of the refusal message), so the old assertions and message checks still run. A case
 that is not listed must behave exactly as before: an unlisted flag, or a refusal of a listed case, fails the test.
 With RC22_RECORD=<file> set, unlisted flags are appended to that file instead (used once to build the list).
+
+rc23 (owner ruling of 2026-12-01, 09:59 CT): gates/tests/data/rc23_moved.json adjusts the listing for the rc23 rule
+changes: "refused_again" cases (rc22 flags that rc23 refuses as realistic mistakes) leave the listing and must be refused
+as before rc22; "moved_to_flag" cases (rc23's new flags: explicit-text-cast, alias-order, rebound run path) join it.
+rc23 (cosmetic, review recheck v22): a listed path case that is refused now fails, as a listed SQL case always did.
 """
 from __future__ import annotations
 
@@ -17,13 +22,20 @@ from gates import path_literals as PL
 from gates import sql_preflight as SP
 
 _LIST = os.path.join(os.path.dirname(__file__), "data", "rc22_moved_to_flag.json")
+_LIST23 = os.path.join(os.path.dirname(__file__), "data", "rc23_moved.json")
 
 
 def _load():
     if not os.path.isfile(_LIST):
         return set()
     with open(_LIST, encoding="utf-8") as fh:
-        return {(e["kind"], e["case"]) for e in json.load(fh)["moved"]}
+        out = {(e["kind"], e["case"]) for e in json.load(fh)["moved"]}
+    if os.path.isfile(_LIST23):
+        with open(_LIST23, encoding="utf-8") as fh:
+            d = json.load(fh)
+        out -= {(e["kind"], e["case"]) for e in d.get("refused_again", [])}
+        out |= {(e["kind"], e["case"]) for e in d.get("moved_to_flag", [])}
+    return out
 
 
 MOVED = _load()
@@ -85,7 +97,9 @@ def read_args(filename, text_):
     if fl and key not in MOVED:
         _unlisted("path", key[1], [x["value"] for x in fl])
         return r
-    if key in MOVED and not fl and not bad:
+    if key in MOVED and bad:
+        raise AssertionError(f"rc23: listed as moved to FLAG but refused: {text_!r}: {[x['value'] for x in bad]}")
+    if key in MOVED and not fl:
         raise AssertionError(f"rc22: listed as moved to FLAG but not flagged: {text_!r}")
     if fl:
         _trace("path", key[1], ["FLAG " + x.get("code", "read-path") for x in fl])

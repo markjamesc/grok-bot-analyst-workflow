@@ -24,6 +24,7 @@ import sqlite3
 import unittest
 
 from gates import sql_preflight as SP
+from gates.tests import rc22_outcome as R22
 from gates import sql_tree as ST
 
 
@@ -286,7 +287,7 @@ class Shapes(unittest.TestCase):
     def test_f1_shapes_are_refused(self):                                                 # rc16-fail
         bad = {}
         for n, q in REFUSED.items():
-            h, p = SP.run_on_fixture(q, T, NUM, TXT)
+            h, p = R22.sql_run(q, T, NUM, TXT)
             if h is not None or not any(m in (p or "") for m in TYPE_MSG):
                 bad[n] = (h, (p or "")[:160])
         self.assertEqual(bad, {})
