@@ -619,6 +619,18 @@ _PY_MODULE_NAMES = {"gzip", "bz2", "lzma", "tarfile", "zipfile", "shelve", "io",
                     "PIL", "h5py", "webbrowser", "dbm", "wave", "sunau", "aifc"}
 
 
+def _py_archive_handle(v, aliases=None):
+    """rc20: whether a name's single binding is an archive handle (zipfile.ZipFile(...), tarfile.open(...)), directly or
+    as `with ... as name`"""
+    if isinstance(v, tuple) and len(v) == 2 and v[0] == "with":
+        v = v[1]
+    if not isinstance(v, ast.Call):
+        return False
+    nm = _dotted(v.func)
+    return nm in ("zipfile.ZipFile", "tarfile.open", "tarfile.TarFile") or \
+        _canon(nm, aliases) in ("zipfile.ZipFile", "tarfile.open", "tarfile.TarFile")
+
+
 def _py_read_target(n, aliases=None, binds=None):
     """the path argument node of a known Python read call (and whether its mode makes it a write); None otherwise.
     rc17: an imported alias is read as its full name; Path.open() on a name bound once to a Path is a read."""
@@ -639,6 +651,21 @@ def _py_read_target(n, aliases=None, binds=None):
             and isinstance(n.func.value, ast.Name) and n.func.value.id not in _PY_MODULE_NAMES \
             and (len(binds.get(n.func.value.id, [])) != 1 or "*" in binds):
         recv_path = True
+    # rc20 (review recheck v19, M6 N2; owner ruling: refuse the whole family): x.open() on any receiver other than a
+    # module or a name bound once to an archive handle (zipfile.ZipFile, tarfile.open: .open() reads a member of an
+    # archive the gate already judged) is judged as a read of its receiver, so a receiver whose path does not resolve
+    # (a directory variable joined with a computed name, an attribute, a call result) is refused at the read
+    if not recv_path and binds is not None and isinstance(n.func, ast.Attribute) and n.func.attr == "open":
+        r = n.func.value
+        if isinstance(r, ast.Name) and r.id in _PY_MODULE_NAMES:
+            pass
+        elif isinstance(r, ast.Name) and len(binds.get(r.id, [])) == 1 and "*" not in binds \
+                and _py_archive_handle(binds[r.id][0], aliases):
+            pass
+        elif _dotted(r) in _PY_MODULE_NAMES or _canon(_dotted(r), aliases) in _PY_MODULE_NAMES:
+            pass
+        else:
+            recv_path = True
     if isinstance(n.func, ast.Attribute) and n.func.attr == "open" and recv_path:
         m = n.args[0] if n.args else kw.get("mode")
         if isinstance(m, ast.Constant) and _write_mode(m.value):
@@ -690,7 +717,8 @@ def _py_judge(n, binds, depth=0):
         bl = binds.get(n.id, [])
         if "*" in binds:
             return "bad", (f"{n.id} cannot be followed: the file changes names indirectly (globals(), locals(), vars() "
-                           f"or exec()); bind the path to its own name once, with a literal")
+                           f"or exec()), so no variable is known to hold its literal; remove the indirect change, or "
+                           f"write the literal path in the read itself (open('cfg/base.txt'))")
         if len(bl) != 1:
             return "bad", (f"{n.id} is bound {len(bl)} times" if bl else f"{n.id} has no literal source in this file")
         v = bl[0]
@@ -734,7 +762,8 @@ def _py_judge(n, binds, depth=0):
             return "bad", f"it joins or changes the gate's {g[0]} (only the exact GATE_TABLE_<name> / GATE_OUTPUT value is a run path)"
     if "*" in binds:
         return "bad", ("it cannot be resolved: the file binds names indirectly (globals() / exec(), or a computed "
-                       "assign() name, list2env, attach, eval or local); bind the path to its own name once, with a literal")
+                       "assign() name, list2env, attach, eval or local); remove the indirect binding, or write the "
+                       "literal path in the read itself")
     return "bad", "it is not a literal path and not the run's table or output path"
 
 
@@ -935,10 +964,14 @@ def _r_judge(n, binds, depth=0):
         # variable bound once
         return "bad", (f"{n['name']} is a list element, not a variable bound once: bind the path to its own name once, "
                        f"with a literal (p <- 'shared/limits.txt')")
+    # rc20 (review recheck v19, M6 N3): under an indirect binder every variable read path is refused; the only
+    # exception is a binding that is itself a read call, which gets the read-content message instead (also a refusal)
     if "name" in n and "*" in binds and not (len(binds.get(n["name"], [])) == 1 and isinstance(binds[n["name"]][0], dict)
-                                             and "call" in binds[n["name"]][0]):
+                                             and "call" in binds[n["name"]][0]
+                                             and _r_base(binds[n["name"]][0]["call"]) in R_READ_CALLS):
         return "bad", (f"{n['name']} cannot be followed: the file binds names indirectly (a computed assign() name, "
-                       f"list2env, attach, eval or local); bind the path to its own name once, with a literal")
+                       f"list2env, attach, eval or local), so no variable is known to hold its literal; remove the "
+                       f"indirect binding, or write the literal path in the read itself (readLines('cfg/base.txt'))")
     if "name" in n:
         bl = binds.get(n["name"], [])
         if len(bl) != 1:
@@ -978,7 +1011,8 @@ def _r_judge(n, binds, depth=0):
         return "bad", "it joins or changes an environment variable (Sys.getenv; only the exact GATE_TABLE_<name> / GATE_OUTPUT value is a run path)"
     if "*" in binds:
         return "bad", ("it cannot be resolved: the file binds names indirectly (globals() / exec(), or a computed "
-                       "assign() name, list2env, attach, eval or local); bind the path to its own name once, with a literal")
+                       "assign() name, list2env, attach, eval or local); remove the indirect binding, or write the "
+                       "literal path in the read itself")
     return "bad", "it is not a literal path and not the run's table or output path"
 
 

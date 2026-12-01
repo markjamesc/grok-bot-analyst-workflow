@@ -49,6 +49,43 @@ def _unwrap(e):
     while e.get("k") == "wrap" and e.get("why") in ("brackets", "collate"):
         e = e["e"]
     return e
+def _strip_brackets(e):
+    """rc20: the expression inside redundant brackets only (a COLLATE wrapper is kept: it changes the value's
+    comparisons)"""
+    while e.get("k") == "wrap" and e.get("why") == "brackets":
+        e = e["e"]
+    return e
+
+
+def _names_a_column(e):
+    """rc20 (review recheck v19, N1 / N4): whether an expression refers to a column (or is an aggregate or window
+    function, whose value comes from the rows). A column-free value (a literal, +1, CAST('5' AS REAL), trim('amount'),
+    1 + 0) is a constant for every row."""
+    stack = [e]
+    while stack:
+        x = stack.pop()
+        if not isinstance(x, dict):
+            continue
+        k = x.get("k")
+        if k in ("col", "origin"):
+            return True
+        if k == "func" and (x.get("name") in AGG_FUNCS or x.get("over") is not None):
+            return True
+        todo = list(x.values())
+        while todo:
+            v = todo.pop()
+            if isinstance(v, dict):
+                stack.append(v)
+            elif isinstance(v, (list, tuple)):
+                todo.extend(v)       # CASE arms are (when, then) pairs inside a list
+    return False
+
+
+def _is_null(e):
+    u = _unwrap(e)
+    return u.get("k") == "lit" and u.get("typ") == "kw" and str(u.get("text", "")).lower() == "null"
+
+
 # rc13: functions whose result is a number (an operand that makes an ordering comparison numeric)
 NUMBER_RESULT_FUNCS = {"count", "length", "octet_length", "instr", "unicode", "random", "julianday", "unixepoch",
                        "changes", "total_changes", "last_insert_rowid", "row_number", "rank", "dense_rank",
@@ -1394,6 +1431,12 @@ class Analyzer:
             self.unresolved(f"the quoted literal {_show(e)} is used as a number ({why}): SQLite reads text as a number "
                             f"(non-numeric text is 0); write the number without quotes, or name the column without "
                             f"quotes")
+        elif e is not None and not _names_a_column(e) and self.kind(e, sc) in ("text", "mixed"):
+            # rc20 (review recheck v19, N4; owner ruling: refuse the whole family): text computed from literals only
+            # (trim('amount'), upper('2'), '1' || '0') used as a number is a quoting mistake or a hidden constant
+            self.unresolved(f"{_show(e)} names no column and is text, used as a number ({why}): SQLite reads text as a "
+                            f"number (non-numeric text is 0); write the number without quotes, or name the column "
+                            f"without quotes")
 
     def unknown_use(self, e, sc, why, orig=frozenset(), prefer_alias=False):
         """rc19 (review recheck v18; owner ruling): a value whose type the check cannot prove, used where the type
@@ -1408,10 +1451,42 @@ class Analyzer:
                             f"or CAST AS BLOB) and is used where the type matters ({why}): CAST it to the type "
                             f"you mean: CAST({_show(e)} AS REAL) or CAST({_show(e)} AS TEXT)")
 
+    @staticmethod
+    def date_repair(e, name, mod, text):
+        """rc20 (review recheck v19, N5): the refusal of a time-value modifier names the exact call to write instead:
+        the same function, the format kept (strftime), the time value converted, every other modifier kept in order.
+        'unixepoch': seconds become the Julian day 2440587.5 + seconds / 86400.0; 'julianday': a number is already read
+        as a Julian day, so the modifier is dropped; 'auto' has no single meaning and gets both forms."""
+        args = e["args"]
+        ti = DATE_FUNCS[name] - 1
+        if ti >= len(args):
+            return f"{name}() uses the time-value modifier '{text}': keep times as ISO text (YYYY-MM-DD HH:MM:SS)"
+        head = [_show(x) for x in args[:ti]]
+        tv = _show(args[ti])
+        rest = [_show(x) for x in args[ti + 1:] if x is not mod]
+        def call(v):
+            return f"{name}({', '.join(head + [v] + rest)})"
+        t = text.strip().lower()
+        base = (f"{name}() uses the time-value modifier '{text}', which reinterprets the time value as a number "
+                f"(keep times as ISO text YYYY-MM-DD HH:MM:SS where you can): ")
+        if t == "unixepoch":
+            return base + f"for epoch seconds write {call(f'2440587.5 + ({tv}) / 86400.0')}"
+        if t == "julianday":
+            return base + f"a number is already read as a Julian day: write {call(tv)}"
+        return base + (f"'auto' guesses the unit; say which: for epoch seconds write "
+                       f"{call(f'2440587.5 + ({tv}) / 86400.0')}, for a Julian day write {call(tv)}")
+
     def order_use(self, e, sc, why, cols=None, prefer_alias=False):
         """rc18 (owner ruling 2): an ORDER BY, GROUP BY or PARTITION BY term that can be text or a number sorts or
         groups by storage class: refused. A number literal names an output column (cols)."""
         u = _unwrap(e)
+        if cols is not None and not (u["k"] == "lit" and u["typ"] == "num") and not _names_a_column(e):
+            # rc20 (review recheck v19, N1; owner ruling: refuse the whole family): a term that names no column (+1, -1,
+            # 1 + 0, CAST(1 AS INTEGER), 'x', NULL, random()) is a position or a constant, never a sort or group key
+            self.unresolved(f"{why} {_show(e)} names no column (SQLite reads an integer term, signed or not, as an output "
+                            f"position, and any other constant does not order or group): write the column (its name or "
+                            f"expression) instead")
+            return
         if u["k"] == "lit" and u["typ"] == "num":
             if cols is not None:
                 # rc19 (review recheck v18, F1; owner ruling: shrink the language): a positional term ((1) included)
@@ -1443,7 +1518,7 @@ class Analyzer:
             if x.get("k") == "col" and x.get("q") is None:
                 nm = x["name"].lower()
                 if nm in aliases_exprs:
-                    ae = _unwrap(aliases_exprs[nm])
+                    ae = _strip_brackets(aliases_exprs[nm])       # rc20: a COLLATE wrapper is not the same column
                     same = ae.get("k") == "col" and ae["name"].lower() == nm
                     inputs = [c for src in sc.sources for c in src.cols if c.name.lower() == nm]
                     if inputs and not same:
@@ -1472,6 +1547,12 @@ class Analyzer:
         if k == "origin":                        # rc14: one column of a subquery opposite a row value
             return e["orig"], e["lits"]
         if k == "wrap":
+            if e.get("why") == "collate":
+                # rc20 (review recheck v19, N1; owner ruling: refuse the whole construct family): a collation changes how
+                # values compare, group and sort, and an alias or GROUP BY can silently drop it
+                self.unresolved(f"COLLATE is not accepted ({_show(e['e'])} COLLATE ...): for a case-insensitive comparison, grouping or "
+                                f"ordering write lower(x) (or upper(x)) with its own alias, e.g. lower(code) AS code_k, "
+                                f"and group or order by code_k")
             return self.expr(e["e"], sc, prefer_alias)
         if k == "neg":
             o, l = self.expr(e["e"], sc)
@@ -1609,6 +1690,12 @@ class Analyzer:
             return frozenset().union(*(o for o, _l in outs)), frozenset().union(*(l for _o, l in outs))
         if k == "cast":
             o, l = self.expr(e["e"], sc)
+            if not _names_a_column(e["e"]) and not _is_null(e["e"]):
+                # rc20 (review recheck v19, N4; owner ruling: refuse the whole family): a CAST of a value that names no
+                # column (CAST('amount' AS REAL) is 0) is a quoting mistake or a constant written the long way
+                self.unresolved(f"{_show(e)} casts a value that names no column: write the value as a literal of the "
+                                f"type you mean (5, not CAST('5' AS REAL)); a quoted name is text, not a column: name the "
+                                f"column without quotes")
             if any(x in e["typ"] for x in NUMERIC_TYPES):
                 # rc18: a CAST is the explicit conversion the mixed-type repair asks for, so a mixed value may be cast;
                 # a declared text column or text derived from one is still refused (a code is not a quantity)
@@ -1647,6 +1734,11 @@ class Analyzer:
             # rc19 (owner ruling: shrink the language): an aggregate over a literal (count(1), sum(1), sum('amount'))
             self.unresolved(f"{name.upper()}() is applied to the literal {_show(e['args'][0])}: write count(*) to count "
                             f"rows, or name the column without quotes")
+        elif is_agg and e["args"] and not _names_a_column(e["args"][0]):
+            # rc20 (review recheck v19, N4; owner ruling: refuse the whole family): an aggregate over any value that
+            # names no column (sum(trim('amount')), sum(CAST('amount' AS REAL)), count(1 + 0))
+            self.unresolved(f"{name.upper()}() is applied to {_show(e['args'][0])}, which names no column: write "
+                            f"count(*) to count rows, or name the column without quotes")
         if is_agg and e.get("distinct") and e["args"]:
             self.dedup_use([_Col(_show(e["args"][0]), fl[0][0], fl[0][1], self.kind(e["args"][0], sc),
                                  self.taint(e["args"][0], sc))], f"{name.upper()}(DISTINCT ...)")   # rc19 (owner ruling)
@@ -1659,9 +1751,7 @@ class Analyzer:
                     self.unresolved(f"{name}() has a modifier that is not a literal ({_show(a)}): write each modifier as "
                                     f"a quoted literal, e.g. '+1 day'")
                 elif u["text"].strip().lower() in TIME_VALUE_MODIFIERS:
-                    self.unresolved(f"{name}() uses the time-value modifier '{u['text']}', which reinterprets the time "
-                                    f"value as a number: keep times as ISO text (YYYY-MM-DD HH:MM:SS); for epoch seconds "
-                                    f"held in a numeric column write {name}(2440587.5 + seconds / 86400.0)")
+                    self.unresolved(self.date_repair(e, name, a, u["text"]))
         # rc18 (owner ruling 2): arguments SQLite reads as numbers outside NUMERIC_FUNCS (substr start/length, ntile,
         # char, nth_value / lag / lead offsets, likelihood)
         pos = NUM_ARG_POS.get(name)
