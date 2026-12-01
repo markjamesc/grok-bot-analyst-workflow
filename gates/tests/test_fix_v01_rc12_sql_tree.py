@@ -167,7 +167,7 @@ class ParserCoverage(unittest.TestCase):
         t = {"o": T(["id", "cust", "amount"], [["a", "c1", "5"], ["b", "c2", "20"], ["c", "c1", "7"]]),
              "c": T(["cust", "name"], [["c1", "Ann"], ["c2", "Bo"]])}
         nd = ["o.amount"]
-        for q in ("SELECT o.id, c.name FROM o JOIN c USING (cust) WHERE o.amount > 6 ORDER BY 1",
+        for q in ("SELECT o.id, c.name FROM o JOIN c USING (cust) WHERE o.amount > 6 ORDER BY o.id",   # rc19: no positions
                   "SELECT cust, COUNT(*) AS n, SUM(amount) AS s FROM o GROUP BY cust HAVING COUNT(*) > 1",
                   "SELECT id, SUM(amount) OVER (PARTITION BY cust ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND "
                   "CURRENT ROW) AS run FROM o",
@@ -177,7 +177,7 @@ class ParserCoverage(unittest.TestCase):
                   "SELECT id FROM o WHERE cust IN (SELECT cust FROM c WHERE name <> 'Bo') AND amount NOT BETWEEN 6 AND 8",
                   "SELECT group_concat(id, ';') AS ids FROM o",
                   "SELECT id FROM o WHERE amount IS NOT NULL AND id NOT IN ('x') ORDER BY amount DESC LIMIT 2 OFFSET 0",
-                  "SELECT name FROM c UNION SELECT cust FROM o ORDER BY 1",
+                  "SELECT name FROM c UNION SELECT cust FROM o ORDER BY name",   # rc19: no positions
                   "SELECT * FROM (VALUES (1, 'x'), (2, 'y'))",
                   "SELECT id, (SELECT name FROM c WHERE c.cust = o.cust) AS nm FROM o",
                   "SELECT COUNT(DISTINCT cust) FILTER (WHERE amount > 5) AS n FROM o"):

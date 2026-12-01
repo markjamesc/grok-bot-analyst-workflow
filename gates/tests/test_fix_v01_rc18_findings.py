@@ -93,9 +93,9 @@ class SqlFindings(unittest.TestCase):
             self.passes(q)
 
     def test_n4_message_names_the_operand_and_its_cast(self):                             # rc17-fail
-        self.refused("SELECT id FROM o WHERE json_quote(code) = '\"5\"'", "json_quote(code)",
-                     "CAST(json_quote(code) AS TEXT)")
-        self.passes("SELECT id FROM o WHERE CAST(json_quote(code) AS TEXT) = '\"5\"'")
+        # rc19: json_quote is text (owner ruling); unhex() stays unknown and carries the check
+        self.refused("SELECT id FROM o WHERE unhex(code) = '5'", "unhex(code)", "CAST(unhex(code) AS TEXT)")
+        self.passes("SELECT id FROM o WHERE CAST(unhex(code) AS TEXT) = '5'")
 
     def test_n4_json_functions_typed_as_sqlite_returns_them(self):                        # rc17-fail
         self.passes("SELECT id FROM o WHERE json_object('k', code) = '{\"k\":\"Z\"}'")

@@ -14,7 +14,10 @@ rc18 (review recheck v17, owner rulings 1 and 5): EXPECTED_TYPES follows the rc1
 json_array / json_type / json_set ... text; json_valid / json_array_length / json_error_position number; json_extract
 "mixed"; json_quote unknown as ruled); a value that can be text or a number ("mixed": coalesce(code, 0), json_extract)
 is refused under every site whatever the operand; the valid shape "unknown not derived vs number" used json_extract,
-which is now mixed: it moves to REFUSED and json_quote(amount) takes its place."""
+which is now mixed: it moves to REFUSED and json_quote(amount) takes its place.
+rc19 (review recheck v18; owner rulings of 2026-11-30, 8:47 PM CT): json_quote is text; unknown is refused next to
+any typed operand (a number too), so expected_refused refuses unknown whatever the operand; the shapes that used
+json_quote as unknown use unhex() (unknown) instead, and "unknown not derived vs number" moves to REFUSED."""
 from __future__ import annotations
 
 import sqlite3
@@ -55,7 +58,8 @@ EXPECTED_TYPES.update({"iif": "tail", "if": "tail", "lag": "lag", "lead": "lag",
 EXPECTED_TYPES.update({f: "unknown" for f in ("zeroblob", "randomblob", "unhex", "jsonb", "jsonb_extract", "jsonb_array",
                                                "jsonb_object", "jsonb_set", "jsonb_insert", "jsonb_replace",
                                                "jsonb_remove", "jsonb_patch", "jsonb_group_array", "jsonb_group_object",
-                                               "json_quote", "load_extension")})
+                                               "load_extension")})
+EXPECTED_TYPES["json_quote"] = "text"                # rc19: owner ruling (SQLite returns text)
 EXPECTED_TYPES.update({f: "text" for f in ("json", "json_object", "json_array", "json_type", "json_set", "json_insert",
                                             "json_replace", "json_remove", "json_patch", "json_pretty",
                                             "json_group_array", "json_group_object")})
@@ -126,7 +130,7 @@ SAMPLES = [
     ("json", "json('{\"a\": 1}')", "text", False),
     ("jsonb", "jsonb('{\"a\": 1}')", "unknown", False), ("json_extract", "json_extract('{\"a\": 1}', '$.a')", "mixed", False),
     ("json_extract", "json_extract(code, '$')", "mixed", True),
-    ("jsonb_extract", "jsonb_extract('{\"a\": 1}', '$.a')", "unknown", False), ("json_quote", "json_quote(code)", "unknown", True),
+    ("jsonb_extract", "jsonb_extract('{\"a\": 1}', '$.a')", "unknown", False), ("json_quote", "json_quote(code)", "text", True),
     ("json_array", "json_array(code)", "text", True), ("json_object", "json_object('k', amount)", "text", False),
     ("json_type", "json_type('{\"a\": 1}')", "text", False), ("json_group_array", "json_group_array(code)", "text", True),
     ("json_group_object", "json_group_object(id, amount)", "text", True),
@@ -169,7 +173,7 @@ def expected_refused(kind, dt, okind):
         return False
     if kind in ("text", "num"):
         return True
-    return dt                                     # unknown: refused only next to (derived) declared text
+    return True                                   # rc19: unknown is refused next to any typed operand
 
 
 def _have():
@@ -238,7 +242,8 @@ REFUSED = {
     "scalar subquery derived": "SELECT id FROM o WHERE (SELECT upper(code) FROM p LIMIT 1) > 2",
     "alias in order by not a comparison but where": "SELECT id, upper(code) AS k FROM o WHERE upper(code) >= 0",
     "lead default number": "SELECT lead(code, 1, 0) OVER (ORDER BY id) FROM o",
-    "unknown derived vs text": "SELECT id FROM o WHERE json_quote(code) = 'x'",
+    "unknown derived vs text": "SELECT id FROM o WHERE unhex(code) = 'x'",               # rc19: json_quote is text
+    "unknown not derived vs number": "SELECT id FROM o WHERE unhex(amount) = amount",    # rc19: moved from VALID
     "unknown cte derived vs literal": "WITH w AS (SELECT coalesce(code, 0) AS k FROM o) SELECT * FROM w WHERE k = 'a'",
     "cast blob of code": "SELECT id FROM o WHERE CAST(code AS BLOB) = 'a'",
     "quoted literal vs number column": "SELECT id FROM o WHERE amount = '10'",
@@ -261,7 +266,8 @@ VALID = {
     "cast amount to text vs code": "SELECT id FROM o WHERE CAST(amount AS TEXT) = code",
     "lag text default": "SELECT id FROM (SELECT id, lag(code, 1, '') OVER (ORDER BY id) AS p FROM o) WHERE p = ''",
     "lag number default": "SELECT id FROM (SELECT id, lag(amount, 1, 0) OVER (ORDER BY id) AS p FROM o) WHERE p > 1",
-    "unknown not derived vs number": "SELECT id FROM o WHERE json_quote(amount) = amount",   # rc18: was json_extract
+    # rc19: "unknown not derived vs number" moved to REFUSED (unknown next to a number is refused, owner ruling)
+    "text json_quote vs text": "SELECT id FROM o WHERE json_quote(code) = 'x'",
     "coalesce text": "SELECT id FROM o WHERE coalesce(code, '') = 'Z'",
     "using text keys": "SELECT id FROM o JOIN p USING (id, code)",
     "in subquery text": "SELECT id FROM o WHERE code IN (SELECT code FROM p)",

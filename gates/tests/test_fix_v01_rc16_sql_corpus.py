@@ -54,8 +54,8 @@ VALID16 = {
                                        "WHERE id = 'o1'))"),
     "wrapped in left text": "SELECT id FROM orders WHERE ((code)) IN ('9', '10')",
     # rc18 (review recheck v17, N4): json_extract is mixed now (refused against a number, see the rc18 corpus);
-    # json_quote stays unknown, and unknown against a plain number is still allowed
-    "number = unknown function": "SELECT id FROM orders WHERE amount = json_quote('{\"a\": 10}')",
+    # rc19: json_quote is text and unknown next to a number is refused (owner ruling); the shape uses the CAST repair
+    "number = unknown function": "SELECT id FROM orders WHERE amount = CAST(unhex('3130') AS REAL)",
     "number = number literal": "SELECT id FROM orders WHERE amount = 10",
     "number cte cast": "WITH n AS (SELECT CAST(price AS NUMERIC) AS p FROM items) SELECT o.id FROM orders o, n WHERE o.amount = n.p",
 }
@@ -141,7 +141,8 @@ class WrongCorpus16(unittest.TestCase):
         for name, q in UNKNOWN16.items():
             r = run(q)
             if r[0] is not None or not ("orders.code declared as text" in (r[1] or "")
-                                         or "not provably text" in (r[1] or "")):
+                                         or "not provably text" in (r[1] or "")
+                                         or "deduplicated by" in (r[1] or "")):   # rc19: UNION dedup rule
                 passed[name] = r
         self.assertEqual(passed, {})
 

@@ -107,7 +107,7 @@ VALID = {
     "union all": "SELECT id FROM orders UNION ALL SELECT id FROM items",
     "intersect": "SELECT cust FROM orders INTERSECT SELECT cust FROM customers",
     "except": "SELECT cust FROM orders EXCEPT SELECT cust FROM customers",
-    "compound order limit": "SELECT id, amount FROM orders UNION SELECT id, price FROM items ORDER BY 2 DESC LIMIT 3",
+    "compound order limit": "SELECT id, amount FROM orders UNION SELECT id, price FROM items ORDER BY amount DESC LIMIT 3",   # rc19
     # limit / order
     "limit offset": "SELECT id FROM orders ORDER BY amount DESC LIMIT 2 OFFSET 1",
     "order by text": "SELECT id FROM orders ORDER BY code, odate DESC",

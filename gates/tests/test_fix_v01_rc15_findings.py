@@ -49,8 +49,9 @@ class SqlFindings(unittest.TestCase):
         self.assertRefusedFor("WITH c AS (SELECT amount + 0 AS x FROM n) SELECT id FROM o, c WHERE code > c.x")
 
     def test_a1_text_branches_still_pass(self):
-        self.assertIsNotNone(run("SELECT id FROM o WHERE code > (SELECT 'A' UNION ALL SELECT MIN(code) FROM o "
-                                 "ORDER BY 1 LIMIT 1)")[0])
+        # rc19: positional ORDER BY is refused (owner ruling); the compound orders by its column name
+        self.assertIsNotNone(run("SELECT id FROM o WHERE code > (SELECT 'A' AS k UNION ALL SELECT MIN(code) FROM o "
+                                 "ORDER BY k LIMIT 1)")[0])
 
     def test_a2_star_in_a_compared_subquery_is_refused_with_list_the_columns(self):      # rc14-fail
         r = run("SELECT id FROM o WHERE code = (SELECT * FROM n)")

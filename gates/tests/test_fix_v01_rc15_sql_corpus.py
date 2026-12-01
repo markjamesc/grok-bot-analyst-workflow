@@ -38,10 +38,10 @@ VALID15 = {
     # compound selects
     "union subq text": ("SELECT id FROM orders WHERE cust IN (SELECT cust FROM customers UNION SELECT cust FROM orders "
                         "WHERE region = 'N')"),
-    "union all scalar text ordering": ("SELECT id FROM orders WHERE code > (SELECT 'A' UNION ALL SELECT MIN(code) FROM "
-                                       "orders ORDER BY 1 LIMIT 1)"),
-    "union all scalar number": ("SELECT id FROM orders WHERE amount > (SELECT MIN(price) FROM items UNION ALL SELECT 0 "
-                                "ORDER BY 1 LIMIT 1)"),
+    "union all scalar text ordering": ("SELECT id FROM orders WHERE code > (SELECT 'A' AS k UNION ALL SELECT MIN(code) "
+                                       "FROM orders ORDER BY k LIMIT 1)"),   # rc19: no positions
+    "union all scalar number": ("SELECT id FROM orders WHERE amount > (SELECT MIN(price) AS k FROM items UNION ALL "
+                                "SELECT 0 ORDER BY k LIMIT 1)"),   # rc19: no positions
     "intersect in": "SELECT id FROM orders WHERE id IN (SELECT id FROM items INTERSECT SELECT id FROM orders)",
     "except in": "SELECT id FROM orders WHERE cust IN (SELECT cust FROM orders EXCEPT SELECT cust FROM customers)",
     "values subquery text": "SELECT id FROM orders WHERE region IN (VALUES ('N'), ('S'))",
@@ -133,7 +133,9 @@ class WrongCorpus(unittest.TestCase):
         passed = {}
         for name, sql in WRONG.items():
             r = SP.run_on_fixture(sql, TABLES, NUM, TEXT)
-            if r[0] is not None or ("orders.code" not in (r[1] or "") and "orders.odate" not in (r[1] or "")):
+            # rc19: a compound whose branches mix text and numbers is refused earlier, as deduplicated by UNION
+            if r[0] is not None or ("orders.code" not in (r[1] or "") and "orders.odate" not in (r[1] or "")
+                                    and "deduplicated by" not in (r[1] or "")):
                 passed[name] = r
         self.assertEqual(passed, {})
         self.assertGreaterEqual(len(WRONG), 64)

@@ -60,7 +60,7 @@ class SqlFindings(unittest.TestCase):
         self.refused("WITH w AS (SELECT id, lag(code, 1, 0) OVER (ORDER BY id) AS p FROM o) SELECT id FROM w WHERE p = upper('0')")
 
     def test_f1_derived_unknown_against_text(self):                                       # rc16-fail
-        self.refused("WITH w AS (SELECT id, json_quote(code) AS k FROM o) SELECT id FROM w WHERE k = 'a'")
+        self.refused("WITH w AS (SELECT id, unhex(code) AS k FROM o) SELECT id FROM w WHERE k = 'a'")   # rc19: json_quote is text
 
     def test_f1_controls_text_with_text(self):
         for q in ("SELECT id FROM o WHERE upper(code) > 'M'", "SELECT id FROM o WHERE upper(code) BETWEEN 'A' AND 'Z'",
