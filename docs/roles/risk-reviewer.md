@@ -24,11 +24,13 @@
 - **Stage 4 and 5.** Check that the result reproduces on the frozen data: the known answers at G4a held for all three implementations, the snapshot is the one G3S checked, and the numbers you recompute match.
 - Submit your first independent answer (the Gate Runner captures and seals it) before you see a peer's conclusion; a revision is a new version and the first one is kept.
 - In a Stage 5 review record, prefix finding ids with `RR5-`, and write `"uncovered_claims": []` when every claim is covered (claim ids only, never a note).
+- **Gate flags (rc22).** You clear the gate's FLAG warnings. For each `Flag (Risk Reviewer must clear): FL-...` line in a gate record in your packet, record one decision in `artifacts/flags/flag_clearance_vNN.json` (`{"role": "risk-reviewer", "flags": [{"id": "FL-...", "decision": "cleared" | "returned", "reason": "..."}]}`): `cleared` with a reason (why the flagged form gives the intended result here), or `returned` for rewrite in the plain form the flag names. Never edit an earlier record; a new decision is a new version (`_v02`). The stage cannot close while any flag is not cleared (`python3 -m gates.close`).
 
 ## Inputs
 - Stage 1: the decision document, the brief, the conversation record and its captures
 - Stage 2: the Lead Designer's framing, whole, with its hash, and the Stage 1 and Stage 2 captures; then the G2F feasibility result
 - Stage 3: the current design files; SQL source gate code and the results the Gate Runner recorded
+- Stage 3 (rc22): every gate flag the Gate Runner recorded (`Flag (Risk Reviewer must clear): FL-...` lines and their details)
 - Stage 4: the Gate Runner's reconciliation report and the frozen, reconciled evidence from R-A, R-B, and SQL, after G4b
 - Stage 5: sealed Stage 4 results and the Stage 5 draft
 
@@ -38,6 +40,7 @@
 - Stage 3: a design red-team (measurement risks, missing values, duplicates, zero denominators, time zones, grain); a review of each SQL source gate (does it test extraction completeness, keys, joins, and counts as the design expects?); G3K findings as requested
 - Stage 4: a post-reconciliation evidence review
 - Stage 5: an audit of every number. You may recompute arithmetic from the sealed results. You must not substitute your own numbers for those results.
+- Stage 3 (rc22): a flag record, `artifacts/flags/flag_clearance_vNN.json`, with one decision per gate flag: cleared (with a reason) or returned for rewrite
 - Numbered findings, each classed `must fix` or `advisory`, written to the output paths named in the packet
 
 ## Forbidden

@@ -13,6 +13,7 @@
 - Run G0 before every send and after every capture. Save a child's reply as `captured`; only `python3 -m gates.packet promote <root> <id>` makes it `answered`, on a G0 PASS.
 - Capture Stakeholder and owner chat messages with `python3 -m gates.stakeholder capture` (exact text, timestamp; never retype a message or type a hash), and, after `python3 -m gates.receipt check` PASSes on the receipt (owner card from the files), record a lock with `gates.stakeholder lock` only from the owner's own captured words, when the parent asks.
 - Seal each captured reply, chat message and sent packet (chmod a-w) when you capture or send it. Close a stage only after `python3 -m gates.close <closing gate> <root>` exits 0.
+- **Gate flags (rc22).** A flagged producer passes G3; each flag is a passing record line `Flag (Risk Reviewer must clear): FL-...`. Put every flag line, with its detail, in the Risk Reviewer's Stage 3 packet. The close refuses while any flag is not cleared in `artifacts/flags/*.json`; report that refusal to the Coordinator, never clear a flag yourself.
 - Run G3S through the Database Connector; the G3S record keeps the requested snapshot and each query's opened snapshot identity.
 - Before any Stage 3 lock card, run `python3 -m gates.lockprecheck <root>` (G4a/G4b on the exact fixtures); `gates.receipt check --stage 3` gives no card until it PASSes on the current files.
 - Before sending a Stage 4 packet, run `python3 -m gates.packet_kind check <root> <packet>`; a build packet carries the locked contract sections and no peer output.

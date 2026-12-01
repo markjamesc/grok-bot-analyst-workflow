@@ -721,6 +721,8 @@ connection on a variable path under an indirect binder is refused.
 
 ## Known limits (rc21)
 
+Superseded by the rc22 list below.
+
 These are logged, not fixed. Each entry says its class and what happens:
 
 - declared fail-closed refusals (each with a repair): everything in the rc20 list, plus the rc21 rules above;
@@ -731,3 +733,56 @@ These are logged, not fixed. Each entry says its class and what happens:
 - odd attack forms (logged as known limits, not as gaps in code analysts write): forms found by adversarial review
   that no realistic analysis uses are refused where the rule covers them and otherwise listed here by the reviewer's
   label.
+
+## REFUSE and FLAG (release candidate rc22)
+
+rc22 follows the owner's ruling of 2026-12-01, 02:27-02:35 CT: zero false refusals and zero misses on realistic analyst
+code; odd attack forms are left to the backstops (the independent R-A / R-B / SQL builds, the expected-result
+comparison, the rehearsals and the reviewer) and logged as known limits. The rules are split in two:
+
+- **REFUSE**: the rule a realistic mistake depends on (corpus v01 / v02, the planted rehearsals, a review finding
+  labelled realistic). The run stops and the message names the repair.
+- **FLAG**: every other strict rule from rc17-rc21 (the odd-form shrink rules). The run passes; the gate record carries
+  one passing line per flag, `Flag (Risk Reviewer must clear): FL-<check id>-<hash>`, whose detail is the flag
+  (`FLAG <code>: <message>`, the same message and repair the refusal gave).
+- **Close**: `python3 -m gates.close` refuses the stage close while any flag in a required gate record is not cleared:
+  the Risk Reviewer records each flag in `artifacts/flags/*.json` (`{"role": "risk-reviewer", "flags": [{"id",
+  "decision": "cleared" | "returned", "reason"}]}`; files are read in name order, so a later file such as
+  `flag_clearance_v02.json` supersedes an earlier decision). `cleared` needs a reason; `returned` (for rewrite) keeps
+  the close blocked until the rewritten producer has no flag or the new flag is cleared.
+
+| Rule | Kept as REFUSE (realistic mistake) | Moved to FLAG (code) |
+|---|---|---|
+| Quoted literal used as a number | a quoted name (`amount * 'rate'`, `sum('amount')`) | numeric text (`amount * '2'`): `quoted-number` |
+| Text with no column in its value, used as a number | with a non-numeric literal (`THEN 'amount'`, `trim('amount')`), also through a CTE / subquery column or a scalar subquery (N1) | numeric-looking literals only (`upper('2')`, `'1' \|\| '0'`): `literal-text-number` |
+| CAST of a value that names no column | a quoted name cast to a number (`CAST('amount' AS REAL)`) | other column-free casts: `column-free-cast`; a CAST of numbers only (`CAST(CASE WHEN amount > 1 THEN 1 END AS REAL)`) passes (N6) |
+| Aggregate over a literal or column-free value | a quoted name (`sum('amount')`) | `count(1)`, `sum(1)`: `literal-aggregate` / `column-free-aggregate` |
+| ORDER BY / GROUP BY term naming no column | a quoted name (`GROUP BY 'code'`) | a position (`ORDER BY 1`): `positional-term`; other constants: `constant-term` |
+| Value of a type the check cannot prove | a mixed value (text and numbers) | an unknown one (a blob function, a parameter): `unknown-type` |
+| COLLATE | | `collate` (the repair text is written only from an exactly reproducible operand, N3) |
+| Date modifiers | | a non-literal modifier: `date-modifier` (repair named: `date(julianday(start_date) + duration)`, the same date for a whole number of days of 0 or more; for a negative number it gives the earlier date where the modifier form gives NULL, N7); `unixepoch` / `julianday` / `auto`: `time-value-modifier` |
+| Alias clash (a GROUP BY / ORDER BY name that is both an alias and an input column) | kept; the message names both meanings (keep the input column, or write the alias's expression in the term, N2) | |
+| Read path: the run's table with a default, another environment variable | kept (a stale fallback path), also when the value reaches the read through a variable bound more than once, an `ifelse` or a computed `assign()` (every binding of the path variable is scanned: an environment override with a literal fallback, or a run key replaced by a fallback, is refused) | |
+| Read path: a literal path that is not a declared file | kept | |
+| Read path the gate cannot follow (indirect binder, a name bound twice, a parameter, the content of another read, a joined or changed run path, a list element) | | `indirect-binding`, `rebound-path-variable`, `unfollowed-path-variable`, `path-read-from-file`, `changed-run-path`, `list-element-path`, `unresolved-read-path`; the traced fixture runs still refuse any file a run reads outside its declared tables and settings |
+
+Also in rc22: the style guide's settings list is followed (`CONFIG <- list(orders_path =
+Sys.getenv('GATE_TABLE_orders'), ...)` read as `cfg$orders_path`) when exactly one `list()` literal in the file has that
+element and nothing else writes it (corpus v02: the 11 false refusals); the correlated-subquery check is judged by scope
+(N4); `tarfile.TarFile.open(name)` is judged as a read of `name` (N5).
+
+Every rule moved to FLAG has its realistic wrong-result twin in `test_fix_v01_rc22_flags.py` (still refused, or a
+result that differs from the reference on the fixture, so the expected-result comparison catches it, or the same value
+as the plain form). Each rc11-rc21 test case that moved from refused to flagged is listed in
+`gates/tests/data/rc22_moved_to_flag.json`; `gates/tests/rc22_outcome.py` requires a listed case to be flagged and every
+other case to behave as before.
+
+## Known limits (rc22)
+
+These are logged, not fixed:
+
+- flagged forms (above): they pass the gate and are covered by the Risk Reviewer's clearance and the backstops;
+- structural limits: 4b, 4c (A2) and 4d, as in the rc17 list;
+- residual gaps: as in the rc21 list;
+- odd attack forms: logged by the reviewer's label, each with the backstop layer that covers it (the final account
+  lists them).
