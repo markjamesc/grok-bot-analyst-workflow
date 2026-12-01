@@ -25,7 +25,7 @@ _TOK = re.compile(r"""\s+|(?P<s>'(?:[^']|'')*')|(?P<q>"(?:[^"]|"")*"|`(?:[^`]|``
                   r"""|(?P<i>[A-Za-z_][A-Za-z0-9_$]*)"""
                   r"""|(?P<o>->>|->|<=|>=|<>|!=|==|\|\||<<|>>|[-+*/%<>=(),.;&|~])""", re.S)
 
-NUM_TEXT = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\Z")
+NUM_TEXT = re.compile(r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][-+]?[0-9]+)?\Z")   # rc23: 1e3 reads as 1000
 
 # value-passing functions: the result is one of the arguments, unchanged (origins flow through)
 FLOW_ALL = {"coalesce", "ifnull", "min", "max", "nullif_first", "first_value", "last_value", "any_value"}
@@ -59,9 +59,24 @@ def _strip_brackets(e):
 
 
 
+STRFTIME_NUM = re.compile(r"(?:%[YmdHMSjWwsJ])+\Z|%f\Z")
+
+
+def _numeric_strftime(e):
+    """rc23 (review recheck v22, B1 / F4c): strftime() with a format of numeric fields only (%Y, %m, %d, %H, %M, %S, %j,
+    %W, %w, %s, %J, or %f alone) returns digits or NULL, never other text: casting it to a number, or using it as one,
+    gives the number it shows (CAST(strftime('%Y', start_date) AS INTEGER) is the year)."""
+    u = _unwrap(e) if isinstance(e, dict) else None
+    return bool(u and u.get("k") == "func" and u.get("name") == "strftime" and u.get("args")
+                and _unwrap(u["args"][0]).get("k") == "lit" and _unwrap(u["args"][0]).get("typ") == "str"
+                and STRFTIME_NUM.match(_unwrap(u["args"][0]).get("text", "")))
+
+
 def _has_nonnum_text(e):
     """rc22: a quoted literal in e that does not read as a number ('amount', not '5')."""
     if not isinstance(e, dict):
+        return False
+    if _numeric_strftime(e):                      # rc23: its literal date argument is not its value
         return False
     if e.get("k") == "lit":
         return e.get("typ") == "str" and not NUM_TEXT.match(e.get("text", ""))
@@ -72,6 +87,8 @@ def _numeric_text_only(e):
     """rc22: every value position of e is a numeric-looking text literal ('5', '2.5') or a number / NULL: SQLite reads
     the number it shows, so a CAST or aggregate of it is flagged, not refused (a quoted name such as 'amount' is 0)."""
     u = _unwrap(e)
+    if _numeric_strftime(u):                      # rc23
+        return True
     if u["k"] == "lit":
         return u["typ"] in ("num", "kw") or (u["typ"] == "str" and bool(NUM_TEXT.match(u["text"])))
     if u["k"] == "case":
@@ -1127,6 +1144,8 @@ class Analyzer:
             if not isinstance(x, dict):
                 return False, False
             k = x.get("k")
+            if _numeric_strftime(x):              # rc23 (F4c): digits only, whatever its date argument
+                return True, False
             if k == "lit":
                 return True, x.get("typ") == "str" and not NUM_TEXT.match(x.get("text", ""))
             if k == "col":
@@ -1431,6 +1450,13 @@ class Analyzer:
             nm = cte["name"].lower()
             if node["recursive"]:
                 ctes[nm] = None                                   # placeholder while the body is resolved
+                body = cte["body"]
+                if len(body["cores"]) > 1:
+                    # rc23 (review recheck v22, F1): seed the self-reference with the anchor's columns (SQLite names a
+                    # recursive CTE's columns from its first SELECT); starting from "unknown" made every column unknown,
+                    # since unknown absorbs the anchor's type. A recursive step of another type still merges to mixed.
+                    anchor = dict(cte, body=dict(body, cores=body["cores"][:1], ops=[], order=[], limit=[]))
+                    ctes[nm] = self._quiet(lambda: self._cte_cols(anchor, parent, ctes))
                 cols, prev = None, None
                 settled = False
                 for _i in range(6):
@@ -1681,17 +1707,27 @@ class Analyzer:
         o, _l = self.expr(e, sc)
         self.num_use(e, sc, f"used as a truth value in {where}", o)
 
-    def derived_number(self, e, sc, why, orig=frozenset()):
+    def derived_number(self, e, sc, why, orig=frozenset(), explicit=False):
         """rc17 (review recheck v16, SQL F1): text computed from a declared text column (upper(code), a CTE column built
         from one) used as a number (arithmetic, a numeric function, a CAST to a number, a truth value) is refused, as
         the declared column itself is (numeric_use); a value already typed as a number is not. When a declared text
         column flows into the value directly (orig), numeric_use has already refused it with its own repair."""
         if any(o in self.declared and o not in self.numeric for o in orig):
             return
+        if e is not None and _numeric_strftime(e):
+            return                                  # rc23 (B1): strftime('%Y', d) is digits: the year as a number
         if e is not None and self.taint(e, sc) and self.kind(e, sc) not in ("num", "null"):
-            self.unresolved(f"a text value computed from a text column is used as a number ({why}): SQLite then reads "
-                            f"the text as a number (non-numeric text is 0); declare the column numeric if it is a "
-                            f"quantity, or keep text operations on text")
+            msg = (f"a text value computed from a text column is used as a number ({why}): SQLite then reads "
+                   f"the text as a number (non-numeric text is 0); for a date part use strftime with numeric fields "
+                   f"(CAST(strftime('%Y', d) AS INTEGER)); declare the column numeric if it is a quantity, or keep text "
+                   f"operations on text")
+            # rc23 (review recheck v22, B1): an explicit CAST of text derived from a text column (CAST(substr(d, 1, 4)
+            # AS INTEGER)) is the analyst's own conversion: flagged (non-numeric text would give 0, which the
+            # expected-result comparison shows on fixtures with such values); implicit use stays refused
+            if explicit:
+                self.flag("explicit-text-cast", msg)
+            else:
+                self.unresolved(msg)
 
     def mixed_use(self, e, sc, why, orig=frozenset(), prefer_alias=False):
         """rc18 (review recheck v17, SQL N1a/N1b; owner rulings 1, 2): a value that can be text or a number (COALESCE,
@@ -1878,7 +1914,9 @@ class Analyzer:
                         # rc22 (review recheck v21, N2): renaming the alias alone keeps the input column; the message
                         # names both meanings
                         ex = _exact_expr(aliases_exprs[nm])
-                        self.unresolved(f"{why} names {x['name']}, which is both an output alias and an input column "
+                        # rc23 (review recheck v22, F4a): in ORDER BY SQLite reads the alias, as the author usually
+                        # means; the input-column twin shows on mixed-case fixtures: flagged. GROUP BY stays refused.
+                        (self.unresolved if why != "ORDER BY" else (lambda m: self.flag("alias-order", m)))(f"{why} names {x['name']}, which is both an output alias and an input column "
                                         f"(SQLite reads it as the {'input column' if why == 'GROUP BY' else 'alias'} "
                                         f"here): rename the alias (e.g. AS {x['name']}_out), then write the term for "
                                         f"the value you mean: to {why.split()[0].lower()} by the input column keep "
@@ -2054,7 +2092,7 @@ class Analyzer:
                     and not _numeric_text_only(e["e"])
                 # rc22 (review recheck v21, N6): a CAST of numbers only (CAST(CASE WHEN amount > 1 THEN 1 END AS REAL))
                 # gives exactly those numbers: it passes
-                _numv = self.kind(e["e"], sc) in ("num", "null")
+                _numv = self.kind(e["e"], sc) in ("num", "null") or _numeric_strftime(e["e"])     # rc23 (F4c)
                 (self.unresolved if _txt else (lambda m: None) if _numv else (lambda m: self.flag("column-free-cast", m)))(
                     f"{_show(e)} casts a value that names no column: write the value as a literal of the "
                     f"type you mean (5, not CAST('5' AS REAL)); for a conditional value drop the CAST and write each "
@@ -2064,7 +2102,13 @@ class Analyzer:
                 # rc18: a CAST is the explicit conversion the mixed-type repair asks for, so a mixed value may be cast;
                 # a declared text column or text derived from one is still refused (a code is not a quantity)
                 self.numeric_use(o, f"CAST to {e['typ']}")
-                self.derived_number(e["e"], sc, f"CAST to {e['typ']}", o)
+                self.derived_number(e["e"], sc, f"CAST to {e['typ']}", o, explicit=True)
+                if _value_names_a_column(e["e"]) and self.lit_text_value(e["e"], sc):
+                    # rc23 (review recheck v22, F2): the N1 marker holds under a CAST too: WITH w AS (SELECT CASE WHEN
+                    # code = 'x' THEN 'amount' END AS v ...) SELECT sum(CAST(v AS REAL)) sums 'amount' as 0
+                    self.unresolved(f"{_show(e)} casts {_show(e['e'])}, whose value is literal text only, to a number: "
+                                    f"SQLite reads non-numeric text as 0; name the column without quotes where the value "
+                                    f"is built")
                 self.combine([(o, l)])
                 return frozenset({NUMX}), E
             if "CHAR" in e["typ"] or "CLOB" in e["typ"] or "TEXT" in e["typ"]:
@@ -2098,14 +2142,16 @@ class Analyzer:
             # rc19 (owner ruling: shrink the language): an aggregate over a literal (count(1), sum(1), sum('amount'))
             # rc22: an aggregate over a quoted name (sum('amount')) is refused; count(1), sum(1) are flagged
             _u0 = _unwrap(e["args"][0])
-            (self.unresolved if (_u0["typ"] == "str" and not NUM_TEXT.match(_u0["text"]) and name != "count")
+            # rc23 (review recheck v22): count('amount') counts NULL amounts too: a quoting mistake, refused like sum()
+            (self.unresolved if (_u0["typ"] == "str" and not NUM_TEXT.match(_u0["text"]))
              else (lambda m: self.flag("literal-aggregate", m)))(
                 f"{name.upper()}() is applied to the literal {_show(e['args'][0])}: write count(*) to count "
                 f"rows, or name the column without quotes")
         elif is_agg and e["args"] and not _names_a_column(e["args"][0]):
             # rc20 (review recheck v19, N4; owner ruling: refuse the whole family): an aggregate over any value that
             # names no column (sum(trim('amount')), sum(CAST('amount' AS REAL)), count(1 + 0))
-            _tx = name != "count" and self.kind(e["args"][0], sc) in ("text", "mixed") and not _numeric_text_only(e["args"][0])
+            _tx = self.kind(e["args"][0], sc) in ("text", "mixed") and not _numeric_text_only(e["args"][0]) \
+                and (name != "count" or _has_nonnum_text(e["args"][0]))     # rc23: count(NULLIF('code', ''))
             (self.unresolved if _tx else (lambda m: self.flag("column-free-aggregate", m)))(
                 f"{name.upper()}() is applied to {_show(e['args'][0])}, which names no column: write "
                 f"count(*) to count rows, or name the column without quotes")

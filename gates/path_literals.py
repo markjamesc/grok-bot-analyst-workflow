@@ -1185,26 +1185,92 @@ _ENV_READ = {"r": re.compile(r"""Sys\.getenv\(\s*["']([^"']+)["']\s*([),])"""),
 _RUN_KEY = re.compile(r"GATE_TABLE_\w+|GATE_OUTPUT")
 
 
+def _bindings(text_, lang, var):
+    """The right-hand sides bound to var: plain assignments, assign("var", ...), and for a list or dict (cfg) its element
+    writes (cfg$path <-, cfg[["path"]] <-, cfg['path'] =)."""
+    v = re.escape(var)
+    el = r"(?:\$[\w.]+|\[\[?[^\]]*\]\]?|@[\w.]+)*" if lang == "r" else r"(?:\[[^\]]*\]|\.[A-Za-z_]\w*)*"
+    lhs = (rf"(?<![\w.$@]){v}{el}\s*(?:<<?-|=(?!=))\s*(.+)" if lang == "r"
+           else rf"(?<![\w.]){v}{el}\s*(?::=|\+=|=(?!=))\s*(.+)")
+    out = re.findall(lhs, text_)
+    out += re.findall(rf"""assign\(\s*["']{v}["']\s*,(.+)""", text_)
+    return out
+
+
+def _call_args(text_, lang, var):
+    """rc23: when var is a parameter of a function defined in the file, the argument texts of the calls to it."""
+    v = re.escape(var)
+    fdef = (rf"([A-Za-z_.][\w.]*)\s*(?:<<?-|=)\s*function\s*\(([^)]*)\)" if lang == "r"
+            else rf"def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)")
+    out = []
+    for fn, params in re.findall(fdef, text_):
+        if not re.search(rf"(?<![\w.]){v}(?![\w.])", params):
+            continue
+        out += re.findall(rf"(?<![\w.$]){re.escape(fn)}\s*\(([^\n]*)", re.sub(fdef, "", text_))
+    return out
+
+
+_NOT_NAMES = {"if", "else", "not", "and", "or", "in", "is", "None", "True", "False", "NULL", "TRUE", "FALSE", "NA",
+              "function", "return", "for", "while", "def", "lambda"}
+
+
+def _first_arg(show):
+    """The first argument of a call's text (the path argument), up to its top-level comma or closing parenthesis."""
+    if "(" not in show:
+        return ""
+    depth, out = 0, []
+    for ch in show[show.find("(") + 1:]:
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == "," and depth == 0:
+            break
+        out.append(ch)
+    return "".join(out)
+
+
+def _names(line):
+    """The bare variable names a code fragment uses (not called functions, attributes, quoted text or keywords)."""
+    return [n for n in re.findall(r"(?<![\w.$@'\"])([A-Za-z_][\w]*)(?![\w(.])", re.sub(r"(['\"]).*?\1", "", line))
+            if n not in _NOT_NAMES]
+
+
 def _env_source(text_, lang, r):
     """rc22: a read that would only be flagged stays refused when its path takes a value from the environment the gate
     does not give: every binding of its path variable (and the read itself) is scanned for environment reads. A
-    variable that is not one of the gate's (GATE_...), a run key read with a default, or a run key that another
-    binding of the same variable gives a fallback is the realistic stale-fallback mistake (the fixture run takes the
-    fallback and matches; a real run reads another file). None, or the refusal text."""
+    variable that is not one of the gate's (GATE_...), a gate variable read with a default, or a run key that another
+    binding of the same variable gives a literal or environment fallback is the realistic stale-fallback mistake (the
+    fixture run takes the fallback and matches; a real run reads another file). None, or the refusal text.
+
+    rc23 (review recheck v22, provenance): the scan follows the value back a bounded way (three steps): names on a
+    binding's right-hand side, a list's or dict's element writes and literal (cfg$path <-, cfg['path'] =), and the
+    arguments of calls to a local function whose parameter is read. rc23 (F3): a run key rebound only through a
+    function of itself (p <- normalizePath(p)) is a flag, not a fallback."""
     if not text_:
         return None
-    m = re.match(r"([A-Za-z_.][\w.]*) (?:is |cannot |has )", r["value"])
+    m = re.match(r"([A-Za-z_.][\w.]*)(?:\$[\w.]+|\[[^\]]*\])* (?:is |cannot |has )", r["value"])
     var = m.group(1) if m and m.group(1) not in ("it",) else None
-    if var is None:
-        a = re.search(r"\(\s*([A-Za-z_.][\w.]*)\s*[,)]", r.get("show", ""))
-        var = a.group(1) if a else None
-    src = [r.get("show", "")]
-    if var:
-        v = re.escape(var)
-        lhs = (rf"(?<![\w.$@]){v}\s*(?:<<?-|=(?!=))\s*(.+)" if lang == "r"
-               else rf"(?<![\w.]){v}\s*(?::=|\+=|=(?!=))\s*(.+)")
-        src += re.findall(lhs, text_)
-        src += re.findall(rf"""assign\(\s*["']{v}["']\s*,(.+)""", text_)
+    show = r.get("show", "")
+    starts = [var] if var else _names(_first_arg(show))
+    src, own = [show], []
+    if starts:
+        seen, todo = set(starts), [(n, 0) for n in starts]
+        while todo:
+            nm, depth = todo.pop(0)
+            got = _bindings(text_, lang, nm) + _call_args(text_, lang, nm)
+            if nm == var:
+                own = _bindings(text_, lang, nm)
+            src += got
+            if depth >= 3:
+                continue
+            for line in got:
+                for n2 in _names(line):
+                    if n2 not in seen:
+                        seen.add(n2)
+                        todo.append((n2, depth + 1))
     if re.search(r"""assign\(\s*[^"'\s]""", text_):                    # a computed assign() name can bind anything
         src += re.findall(r"assign\((.+)", text_)
     rebound = r.get("code") == "rebound-path-variable"
@@ -1214,12 +1280,13 @@ def _env_source(text_, lang, r):
             if not name.startswith("GATE_"):                   # not one of the gate's variables (as rc18)
                 return (f"it is built from the environment variable {name}, which the gate does not supply for a run "
                         f"(only GATE_TABLE_<name> and GATE_OUTPUT are)")
+            if more == ",":                                    # rc23: any gate variable read with a default
+                return f"{name} is read with a default (the gate gives no such fallback)"
             if not _RUN_KEY.fullmatch(name):                   # GATE_ROOT / GATE_DIR ...: changed-run-path stays a flag
                 continue
-            if more == ",":
-                return f"{name} is read with a default (the gate gives no such fallback)"
-            if rebound:
-                return (f"{name} is read with a default: another binding of {var} gives it a fallback (the gate gives "
+            if rebound and any(g.group(0) not in x and (re.search(r"""["']""", x) or (_ENV_READ[lang].search(x)
+                               and _ENV_READ[lang].search(x).group(0) != g.group(0))) for x in own):
+                return (f"{name} is the run path, but another binding of {var} gives it a fallback (the gate gives "
                         f"no such fallback; read the run path once and do not replace it)")
     return None
 
@@ -1230,7 +1297,7 @@ def _split_refuse_flag(out, text_=None, lang=None):
             r["code"] = next((c for k, c in _PATH_FLAG_CODES if k in r["value"]), "unresolved-read-path")
             why = _env_source(text_, lang, r)
             if why:
-                r["value"] = why
+                r["value"] = f"{why}; also: {r['value']}"     # rc23: the refusal keeps the read's own finding
                 del r["code"]
             else:
                 r["kind"] = "flag"

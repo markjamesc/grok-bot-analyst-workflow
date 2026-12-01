@@ -1145,10 +1145,34 @@ def _na_problem(root, cat, na, fx, stops):
 FLAG_PREFIX = "Flag (Risk Reviewer must clear): "
 
 
-def flag_id(cid, flag):
-    """rc22: a stable id for one flag of one check: FL-<check id>-<first 10 hex of sha256 of the flag text>."""
+def flag_id(cid, flag, basis=""):
+    """rc22: a stable id for one flag of one check: FL-<check id>-<first 10 hex of sha256 of the flag text>.
+    rc23 (owner ruling of 2026-12-01, 09:59 CT, review recheck v22 gap 8): the hash also covers basis, the producer's
+    content hash and its fixture references (flag_basis), so a clearance does not survive an edit of the producer, its
+    helpers or its fixtures: the edited script gets a new id the Risk Reviewer must clear again."""
     import hashlib
-    return f"FL-{cid}-{hashlib.sha256(flag.encode('utf-8')).hexdigest()[:10]}"
+    return f"FL-{cid}-{hashlib.sha256((flag + chr(10) + basis).encode('utf-8')).hexdigest()[:10]}"
+
+
+def flag_basis(root, x, p, hroots):
+    """rc23: what a flag id is tied to: the producer_sha256 the producer would record (the closure hash for a code
+    producer, the file hash for a SQL file) and each fixture file the check's fixture runs name (path and hash)."""
+    import json
+    parts = []
+    if p and safe_rel(root, p) and os.path.isfile(os.path.join(root, p)):
+        if os.path.splitext(p)[1].lower() in CODE_EXT:
+            pr_ = x.get("producer") if isinstance(x.get("producer"), dict) else {}
+            parts.append(str(producer_closure(root, p, pr_.get("helpers"), hroots, pr_.get("reads"))[0]))
+        else:
+            parts.append(str(sha256_file(os.path.join(root, p))))
+    for run in x.get("fixture_runs") if isinstance(x.get("fixture_runs"), list) else []:
+        refs = list(((run or {}).get("tables") or {}).values()) + [(run or {}).get("expected")] if isinstance(run, dict) else []
+        for rf in refs:
+            rp = rf.get("path") if isinstance(rf, dict) else None
+            if isinstance(rp, str) and safe_rel(root, rp) and os.path.isfile(os.path.join(root, rp)):
+                parts.append(f"{rp}={sha256_file(os.path.join(root, rp))}")
+    parts.append(json.dumps(x.get("fixture_runs"), sort_keys=True, default=str))
+    return chr(10).join(parts)
 
 
 def contract_checks(g, d):
@@ -1185,8 +1209,9 @@ def contract_checks(g, d):
         else:
             # rc22 (owner ruling: REFUSE and FLAG): each flag of a passing producer is a named, passing line of the gate
             # record; the stage cannot close until the Risk Reviewer clears it (gates/close.py)
+            basis = flag_basis(root, x, p, hroots) if xflags else ""
             for fl in xflags:
-                g.add(f"{FLAG_PREFIX}{flag_id(cid, fl)}", True, f"{cid}: {fl}")
+                g.add(f"{FLAG_PREFIX}{flag_id(cid, fl, basis)}", True, f"{cid}: {fl}")
         if p and os.path.splitext(p)[1].lower() in CODE_EXT and not prob:
             pr_ = x.get("producer") if isinstance(x.get("producer"), dict) else {}
             _s, hashed, _q = producer_closure(root, p, pr_.get("helpers"), hroots, pr_.get("reads"))
