@@ -26,6 +26,8 @@
 - In a Stage 5 review record, prefix finding ids with `RR5-`, and write `"uncovered_claims": []` when every claim is covered (claim ids only, never a note).
 - **Gate flags (rc22).** You clear the gate's FLAG warnings. For each `Flag (Risk Reviewer must clear): FL-...` line in a gate record in your packet, record one decision in `artifacts/flags/flag_clearance_vNN.json` (`{"role": "risk-reviewer", "flags": [{"id": "FL-...", "decision": "cleared" | "returned", "reason": "..."}]}`): `cleared` with a reason (why the flagged form gives the intended result here), or `returned` for rewrite in the plain form the flag names. Never edit an earlier record; a new decision is a new version (`_v02`). The stage cannot close while any flag is not cleared (`python3 -m gates.close`).
 
+- **Flag edits (rc23, owner ruling 2026-12-01, 09:59 CT).** Flag ids include the producer closure or file hash, fixture file hashes, and fixture run declarations. After a producer, helper, or fixture edit, use the rerun gate record and review each new id. Re-clear it with a reason in a new clearance version; an earlier id does not clear the edited work.
+
 ## Inputs
 - Stage 1: the decision document, the brief, the conversation record and its captures
 - Stage 2: the Lead Designer's framing, whole, with its hash, and the Stage 1 and Stage 2 captures; then the G2F feasibility result

@@ -786,3 +786,47 @@ These are logged, not fixed:
 - residual gaps: as in the rc21 list;
 - odd attack forms: logged by the reviewer's label, each with the backstop layer that covers it (the final account
   lists them).
+
+## rc23
+
+Owner ruling: 2026-12-01, 09:59 CT. These changes supersede the corresponding rc22 rules above.
+
+- Recursive CTEs start from the anchor's column types before the recursive terms are merged. Date-range expansion
+  passes when types settle; conflicting text and numeric types remain mixed and are refused where their type matters.
+  Origins that do not settle are still refused.
+- Numeric-only `strftime` formats (`%Y`, `%m`, `%d`, `%H`, `%M`, `%S`, `%j`, `%W`, `%w`, `%s`, `%J`, and `%f` alone)
+  yield numeric text. Numeric casts and arithmetic on these values pass, including literal dates and settings CTEs.
+  An explicit numeric cast of other text derived from a text column produces `explicit-text-cast`; for example,
+  `CAST(substr(start_date, 1, 4) AS INTEGER)`. Implicit numeric use of derived text remains refused. A numeric cast of
+  a declared text column itself remains refused. Review fixtures must distinguish intended extraction from truncation,
+  such as converting a year-month string to only its year.
+- A run key rebound only through a function of itself, such as `p = os.path.abspath(p)` or `p <- normalizePath(p)`,
+  produces `rebound-path-variable`. A separate binding that supplies a literal fallback or another environment value
+  is refused. Reading a run key once without a default continues to pass.
+- An output alias that clashes with an input column in `ORDER BY` produces `alias-order`: the alias wins there.
+  Use a distinct output alias and state the intended ordering expression. Fixtures with mixed-case codes and a row
+  limit distinguish ordering by the input from ordering by the transformed output. Clashes in `WHERE`, `GROUP BY`,
+  and `HAVING` remain refused where the input column wins.
+- Numeric `CAST` preserves the literal-text-only check through CTE and subquery columns. A conditional value such as
+  `THEN 'amount'` cast to a number is refused; use the unquoted column. Numeric literal text and text-only display
+  casts keep their intended behavior.
+- Aggregates over non-numeric quoted text are refused, including `count('amount')` and `count(NULLIF('code', ''))`.
+  The unquoted column forms pass. `count(*)` passes unflagged; `count(1)` retains `literal-aggregate`.
+- Environment provenance follows simple name chains to depth 3, list and dict element writes and literals, and
+  arguments to a local function whose parameter is read. An environment override or any gate variable read with a
+  default is refused. Unrelated environment settings, such as a row-count option, do not make a valid path a refusal.
+- Flag ids are `FL-<check id>-<hash>`. The hash covers the flag text plus `flag_basis`: the producer's
+  `producer_sha256` basis (the closure hash for code, the file hash for SQL), referenced fixture paths and current
+  file hashes, and the serialized `fixture_runs` declaration. Producer, helper, or fixture edits therefore change
+  the affected ids even when the flag message stays the same. After rerunning the gate, the Risk Reviewer must review
+  and clear each new id; clearance for the previous id cannot close the stage.
+- Numeric text accepts exponent notation, such as `'1e3'`. It gives the plain number's value and retains the applicable
+  `quoted-number` or `column-free-cast` flag. Malformed numeric text remains refused at a numeric use.
+- The regression outcome helper now fails when a listed path case is refused, including a case with both a flag and
+  a refusal. `gates/tests/data/rc23_moved.json` overlays the unchanged rc22 list with `refused_again` and `moved_to_flag`
+  cases. The historical count correction is recorded in `gates/tests/data/rc23_test_changes.md`.
+
+Known limits: provenance is bounded to depth 3 within one file; this is not general interprocedural or cross-file
+analysis. Odd forms stay flags and are left to the independent builds, expected-result comparison, rehearsal and
+reviewer. The structural and residual limits recorded above still apply. These checks support an engineering
+trade-off supported by the tested cases, not a universal theorem about all analyst programs.
