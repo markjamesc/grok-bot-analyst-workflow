@@ -53,7 +53,9 @@ VALID16 = {
     "wrapped row = wrapped subquery": ("SELECT id FROM orders WHERE ((id, cust)) = ((SELECT id, cust FROM orders "
                                        "WHERE id = 'o1'))"),
     "wrapped in left text": "SELECT id FROM orders WHERE ((code)) IN ('9', '10')",
-    "number = unknown function": "SELECT id FROM orders WHERE amount = json_extract('{\"a\": 10}', '$.a')",
+    # rc18 (review recheck v17, N4): json_extract is mixed now (refused against a number, see the rc18 corpus);
+    # json_quote stays unknown, and unknown against a plain number is still allowed
+    "number = unknown function": "SELECT id FROM orders WHERE amount = json_quote('{\"a\": 10}')",
     "number = number literal": "SELECT id FROM orders WHERE amount = 10",
     "number cte cast": "WITH n AS (SELECT CAST(price AS NUMERIC) AS p FROM items) SELECT o.id FROM orders o, n WHERE o.amount = n.p",
 }

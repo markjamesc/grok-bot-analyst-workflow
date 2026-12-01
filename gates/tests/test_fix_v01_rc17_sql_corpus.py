@@ -9,7 +9,12 @@ for that reason and not for a type reason). EXPECTED_TYPES is the test's copy of
 equal it, and every table function has a sample (load_extension is excluded: it loads code).
 SHAPES: F1 shapes (derived text through CTE, subquery, compound and VALUES columns, USING keys, CASE WHEN, IN,
 window defaults) refused, and valid shapes that pass. Synthetic tables only. Tests marked rc16-fail fail on rc16
-(9e00d9c) and pass on rc17."""
+(9e00d9c) and pass on rc17.
+rc18 (review recheck v17, owner rulings 1 and 5): EXPECTED_TYPES follows the rc18 JSON typing (json / json_object /
+json_array / json_type / json_set ... text; json_valid / json_array_length / json_error_position number; json_extract
+"mixed"; json_quote unknown as ruled); a value that can be text or a number ("mixed": coalesce(code, 0), json_extract)
+is refused under every site whatever the operand; the valid shape "unknown not derived vs number" used json_extract,
+which is now mixed: it moves to REFUSED and json_quote(amount) takes its place."""
 from __future__ import annotations
 
 import sqlite3
@@ -27,7 +32,7 @@ T = {"o": _t(["id", "code", "amount"], [["a", "5", "10"], ["b", "Z", "3"], ["c",
      "p": _t(["id", "code", "amount"], [["a", "5", "2"], ["e", "Q", "4"]])}
 NUM, TXT = ["o.amount", "p.amount"], ["o.id", "o.code", "p.id", "p.code"]
 TYPE_MSG = ("computed from a text column", "declared as text but used as a number", "text is compared",
-            "not provably text")
+            "not provably text", "can be text or a number", "type the check cannot prove")   # rc18: two new messages
 
 EXPECTED_TYPES = {}
 EXPECTED_TYPES.update({f: "text" for f in (
@@ -46,9 +51,16 @@ EXPECTED_TYPES.update({f: "first" for f in ("nullif", "likely", "unlikely", "lik
                                              "nth_value")})
 EXPECTED_TYPES.update({"iif": "tail", "if": "tail", "lag": "lag", "lead": "lag", "substr": "textarg",
                        "substring": "textarg"})
-EXPECTED_TYPES.update({f: "unknown" for f in ("zeroblob", "randomblob", "unhex", "json", "jsonb", "json_extract",
-                                               "jsonb_extract", "json_quote", "json_array", "json_object", "json_type",
-                                               "json_group_array", "json_group_object", "load_extension")})
+# rc18: JSON typing (owner ruling 5)
+EXPECTED_TYPES.update({f: "unknown" for f in ("zeroblob", "randomblob", "unhex", "jsonb", "jsonb_extract", "jsonb_array",
+                                               "jsonb_object", "jsonb_set", "jsonb_insert", "jsonb_replace",
+                                               "jsonb_remove", "jsonb_patch", "jsonb_group_array", "jsonb_group_object",
+                                               "json_quote", "load_extension")})
+EXPECTED_TYPES.update({f: "text" for f in ("json", "json_object", "json_array", "json_type", "json_set", "json_insert",
+                                            "json_replace", "json_remove", "json_patch", "json_pretty",
+                                            "json_group_array", "json_group_object")})
+EXPECTED_TYPES.update({f: "num" for f in ("json_valid", "json_array_length", "json_error_position")})
+EXPECTED_TYPES.update({"json_extract": "mixed"})
 
 W = " OVER (ORDER BY id)"
 # (function, sample call, the sample's type, derived from the declared text column code)
@@ -93,7 +105,7 @@ SAMPLES = [
     ("percentile_disc", "percentile_disc(amount, 0.5)", "num", False), ("glob", "glob('1*', code)", "num", True),
     ("like", "like('1%', code)", "num", True), ("sqlite_compileoption_used", "sqlite_compileoption_used('THREADSAFE')", "num", False),
     ("coalesce", "coalesce(code, 'x')", "text", True), ("coalesce", "coalesce(amount, 0)", "num", False),
-    ("coalesce", "coalesce(code, 0)", "unknown", True), ("ifnull", "ifnull(code, 'x')", "text", True),
+    ("coalesce", "coalesce(code, 0)", "mixed", True), ("ifnull", "ifnull(code, 'x')", "text", True),
     ("ifnull", "ifnull(amount, 0)", "num", False), ("min", "min(code)", "text", True), ("min", "min(amount, 1)", "num", False),
     ("max", "max(code, 'a')", "text", True), ("max", "max(amount)", "num", False),
     ("any_value", "any_value(code)", "text", True),
@@ -109,13 +121,26 @@ SAMPLES = [
     ("substr", "substr(code, 1, 1)", "text", True), ("substr", "substr(zeroblob(2), 1, 1)", "unknown", False),
     ("substring", "substring(code, 1, 2)", "text", True),
     ("zeroblob", "zeroblob(1)", "unknown", False), ("randomblob", "randomblob(1)", "unknown", False),
-    ("unhex", "unhex('41')", "unknown", False), ("json", "json('{\"a\": 1}')", "unknown", False),
-    ("jsonb", "jsonb('{\"a\": 1}')", "unknown", False), ("json_extract", "json_extract('{\"a\": 1}', '$.a')", "unknown", False),
-    ("json_extract", "json_extract(code, '$')", "unknown", True),
+    ("unhex", "unhex('41')", "unknown", False),
+    # rc18: JSON typing (owner ruling 5)
+    ("json", "json('{\"a\": 1}')", "text", False),
+    ("jsonb", "jsonb('{\"a\": 1}')", "unknown", False), ("json_extract", "json_extract('{\"a\": 1}', '$.a')", "mixed", False),
+    ("json_extract", "json_extract(code, '$')", "mixed", True),
     ("jsonb_extract", "jsonb_extract('{\"a\": 1}', '$.a')", "unknown", False), ("json_quote", "json_quote(code)", "unknown", True),
-    ("json_array", "json_array(code)", "unknown", True), ("json_object", "json_object('k', amount)", "unknown", False),
-    ("json_type", "json_type('{\"a\": 1}')", "unknown", False), ("json_group_array", "json_group_array(code)", "unknown", True),
-    ("json_group_object", "json_group_object(id, amount)", "unknown", True),
+    ("json_array", "json_array(code)", "text", True), ("json_object", "json_object('k', amount)", "text", False),
+    ("json_type", "json_type('{\"a\": 1}')", "text", False), ("json_group_array", "json_group_array(code)", "text", True),
+    ("json_group_object", "json_group_object(id, amount)", "text", True),
+    ("json_set", "json_set('{}', '$.a', 1)", "text", False), ("json_insert", "json_insert('{}', '$.a', 1)", "text", False),
+    ("json_replace", "json_replace('{\"a\": 1}', '$.a', 2)", "text", False),
+    ("json_remove", "json_remove('{\"a\": 1}', '$.a')", "text", False),
+    ("json_patch", "json_patch('{}', '{\"a\": 1}')", "text", False), ("json_pretty", "json_pretty('{}')", "text", False),
+    ("json_valid", "json_valid('{}')", "num", False), ("json_array_length", "json_array_length('[1]')", "num", False),
+    ("json_error_position", "json_error_position('{}')", "num", False),
+    ("jsonb_array", "jsonb_array(1)", "unknown", False), ("jsonb_object", "jsonb_object('a', 1)", "unknown", False),
+    ("jsonb_set", "jsonb_set('{}', '$.a', 1)", "unknown", False), ("jsonb_insert", "jsonb_insert('{}', '$.a', 1)", "unknown", False),
+    ("jsonb_replace", "jsonb_replace('{}', '$.a', 1)", "unknown", False), ("jsonb_remove", "jsonb_remove('{}', '$.a')", "unknown", False),
+    ("jsonb_patch", "jsonb_patch('{}', '{}')", "unknown", False), ("jsonb_group_array", "jsonb_group_array(amount)", "unknown", False),
+    ("jsonb_group_object", "jsonb_group_object(id, amount)", "unknown", True),
     # functions outside the table are unknown
     ("(not in the table)", "nosuch_fn(code)", "unknown", True), ("(not in the table)", "nosuch_fn(amount)", "unknown", False),
 ]
@@ -138,6 +163,8 @@ def sweep_query(call, opnd, site):
 
 
 def expected_refused(kind, dt, okind):
+    if kind == "mixed":
+        return True                               # rc18: text or a number is refused wherever its type matters
     if kind == okind:
         return False
     if kind in ("text", "num"):
@@ -195,6 +222,8 @@ class GeneratedSweep(unittest.TestCase):
 
 
 REFUSED = {
+    # rc18 (owner ruling 1/5): moved from VALID; json_extract can return text or a number
+    "json_extract vs number column": "SELECT id FROM o WHERE json_extract('{\"a\": 1}', '$.a') = amount",
     "cte upper vs number": "WITH w AS (SELECT id, upper(code) AS k FROM o) SELECT id FROM w WHERE k > 1",
     "nested cte": "WITH a AS (SELECT id, lower(code) AS k FROM o), b AS (SELECT k AS j FROM a) SELECT j FROM b WHERE j = 1",
     "cte renamed columns": "WITH w(i, k) AS (SELECT id, trim(code) FROM o) SELECT i FROM w WHERE k < 3",
@@ -232,7 +261,7 @@ VALID = {
     "cast amount to text vs code": "SELECT id FROM o WHERE CAST(amount AS TEXT) = code",
     "lag text default": "SELECT id FROM (SELECT id, lag(code, 1, '') OVER (ORDER BY id) AS p FROM o) WHERE p = ''",
     "lag number default": "SELECT id FROM (SELECT id, lag(amount, 1, 0) OVER (ORDER BY id) AS p FROM o) WHERE p > 1",
-    "unknown not derived vs number": "SELECT id FROM o WHERE json_extract('{\"a\": 1}', '$.a') = amount",
+    "unknown not derived vs number": "SELECT id FROM o WHERE json_quote(amount) = amount",   # rc18: was json_extract
     "coalesce text": "SELECT id FROM o WHERE coalesce(code, '') = 'Z'",
     "using text keys": "SELECT id FROM o JOIN p USING (id, code)",
     "in subquery text": "SELECT id FROM o WHERE code IN (SELECT code FROM p)",
