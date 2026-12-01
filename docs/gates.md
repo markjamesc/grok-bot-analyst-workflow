@@ -677,6 +677,8 @@ refused at the read; under an indirect binder a `file.path()` binding is refused
 
 ## Known limits (rc20)
 
+Superseded by the rc21 list below.
+
 These are logged, not fixed. Each entry says its class and what happens:
 
 - declared fail-closed refusals (each with a repair): everything in the rc19 list, plus the rc20 rules above (constant
@@ -691,3 +693,41 @@ These are logged, not fixed. Each entry says its class and what happens:
   expected-result comparison judges the rows); scope is still not tracked (the same name bound in two functions counts
   as two bindings, which refuses rather than passes); an R right assignment (`'shared/limits.txt' -> p`) is one binding
   but its value is not followed, so the read is refused (write `p <- 'shared/limits.txt'`).
+
+## Review fixes (release candidate rc21)
+
+rc21 answers the v20 review under the owner's ruling of 2026-11-30, 11:34 PM CT: refuse the whole construct family with
+a named, correct repair, generate the siblings, and test every repair message by applying the repair and checking that
+the result matches the reference (SQLite's own result for the refused query). Nothing is loosened.
+
+| Fix | Module | Rule | Tests |
+|---|---|---|---|
+| A1 value positions | `sql_tree` | Whether a value names a column is judged on its value positions only: the `THEN` / `ELSE` branches of `CASE`, the value arguments of `iif()`, the first argument of `nullif()`, every argument of `coalesce()`. A condition (`WHEN code = 'x'`) no longer counts, so `sum(CASE WHEN code = 'x' THEN 'amount' END)` is refused (write `THEN amount`). A scalar `min()` / `max()` with two or more arguments is not an aggregate (`sum(max('amount', '0'))` is refused). Conditional counts (`sum(CASE WHEN ... THEN 1 ELSE 0 END)`) pass. | `test_fix_v01_rc21_findings.py`, `test_fix_v01_rc21_sql_sweep.py` |
+| A4 date repairs from exact text | `sql_tree` | A repair formula is written only from exact operand text (a literal, a plain column, a negation). A time value that is an expression (a window call, `FILTER`, an aggregate, a `CASE`, a subquery) gets the CTE repair: name it in a CTE, copied exactly as written (`OVER`, `FILTER`, `DISTINCT` included), then apply the formula to the CTE column `t`. Applied in SQLite, the repair returns the same rows as the refused query. | `test_fix_v01_rc21_findings.py`, `test_fix_v01_rc21_sql_sweep.py` |
+| A5 uncorrelated terms | `sql_tree` | A subquery or `EXISTS` that references no outer column is a constant `ORDER BY` / `GROUP BY` term and is refused (with `LIMIT` it picks rows by scan order). A correlated subquery passes. An unqualified outer reference binds to the inner table in SQLite, so it is uncorrelated: qualify the outer column (`o.id`, not `id`). | `test_fix_v01_rc21_findings.py`, `test_fix_v01_rc21_sql_sweep.py` |
+| A5 alias clash in CASE arms | `sql_tree` | The alias-clash walk enters `CASE` / `iif()` / `coalesce()` arms: `lower(code) AS code ... GROUP BY CASE WHEN amount > 0 THEN code END` is refused (rename the alias, `AS code_out`). | `test_fix_v01_rc21_findings.py`, `test_fix_v01_rc21_sql_sweep.py` |
+| A6 COLLATE repairs | `sql_tree` | Each collation names its own repair: `NOCASE` → `lower()`, `RTRIM` → `rtrim()`, applied to every compared value, and to output the key `lower(code) AS code_k` (an operand that is not a column gets `AS key_k`); `BINARY` is SQLite's default: delete it. SQLite carries an explicit collation out through `||`, arithmetic, unary operators, `CAST` and brackets, so the repair names that whole value (`code \|\| id COLLATE NOCASE` → `lower(code \|\| id)`). Every repair is applied and compared with SQLite's collation result (sets, group counts by key, key order). | `test_fix_v01_rc21_findings.py`, `test_fix_v01_rc21_sql_sweep.py` |
+| A2 R connections | `path_literals` | Under an indirect binder, a connection (`file()`, `gzfile()`, `bzfile()`, `xzfile()`, `url()`) opened on a variable path is refused like any variable read path; the read-content exception covers content reads only. Repair: the literal path in the connection or the read, `readLines(file('cfg/base.txt'))`. | `test_fix_v01_rc21_findings.py`, `test_fix_v01_rc21_path_forms.py` |
+| A3 tar handles | `path_literals` | `TarFile.open` / `taropen` / `gzopen` / `bz2open` / `xzopen` on a tar handle open another archive and are judged as reads of their name argument; `tarfile.TarFile(name)` is a read call. `extractfile` / `getmember` stay member access; `ZipFile.open` stays member access. A tar handle bound twice is refused. | `test_fix_v01_rc21_findings.py`, `test_fix_v01_rc21_path_forms.py` |
+| (c) list-element advice | `path_literals` | Under an indirect binder, the list-element message names the direct fix: write the literal path in the read itself. | `test_fix_v01_rc21_findings.py`, `test_fix_v01_rc21_path_forms.py` |
+| Docs | `docs/gates.md`, role docs | The rc21 rules and known limits below; SQL Analyst and Lead Designer rc21 bullets. | `test_fix_v01_rc21_docs.py` |
+
+Effects on existing shapes (reported, not widened): a `CASE` whose value branches are all column-free text is refused
+at a number site even when its condition reads a column; `CAST(CASE WHEN amount > 1 THEN 1 END AS REAL)` is refused
+(every branch is a literal: write the literal); an uncorrelated subquery as an `ORDER BY` / `GROUP BY` term is refused,
+and an unqualified outer column in a subquery term is refused (qualify it); `sum(max('a', 'b'))` and other aggregates of
+scalar `min()` / `max()` over literals are refused; `tf.open(name)` on a tar handle is judged as a read of `name`; an R
+connection on a variable path under an indirect binder is refused.
+
+## Known limits (rc21)
+
+These are logged, not fixed. Each entry says its class and what happens:
+
+- declared fail-closed refusals (each with a repair): everything in the rc20 list, plus the rc21 rules above;
+- derived text at a number site: refused, as in rc20;
+- structural limits: 4b, 4c (A2) and 4d, as stated in the rc17 list (`url()` with a literal stays a network read: 4d);
+- residual gaps (stated plainly): as in the rc20 list (a mixed final output column that is not deduplicated or
+  ordered; scope not tracked; an R right assignment is not followed);
+- odd attack forms (logged as known limits, not as gaps in code analysts write): forms found by adversarial review
+  that no realistic analysis uses are refused where the rule covers them and otherwise listed here by the reviewer's
+  label.
