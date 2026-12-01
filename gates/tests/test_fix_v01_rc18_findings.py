@@ -71,7 +71,9 @@ class SqlFindings(unittest.TestCase):
     def test_n1a_controls(self):
         for q in ("SELECT id FROM o WHERE coalesce(amount, 0) > 0", "SELECT id FROM o WHERE coalesce(code, '') = 'Z'",
                   "SELECT id FROM o WHERE CAST(coalesce(amount, '0') AS REAL) > 0",
-                  "SELECT id FROM o WHERE CAST(json_extract('{\"a\": 1}', '$.a') AS INTEGER) = 1",
+                  # rc20 (review recheck v19, N4): a CAST of literal JSON names no column and is refused; the control
+                  # builds its JSON from a column
+                  "SELECT id FROM o WHERE CAST(json_extract(json_object('a', amount), '$.a') AS INTEGER) = 1",
                   "SELECT CASE WHEN amount > 1 THEN 'big' ELSE 'small' END AS s FROM o ORDER BY s",
                   "WITH w(v) AS (VALUES (1), ('a')) SELECT v FROM w",
                   "SELECT id FROM o ORDER BY code", "SELECT id FROM o ORDER BY amount"):

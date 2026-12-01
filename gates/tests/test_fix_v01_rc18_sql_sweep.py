@@ -32,7 +32,10 @@ T = {"o": _t(["id", "code", "amount"], [["a", "5", "10"], ["b", "Z", "3"], ["c",
                                          ["e", "7", ""]])}
 NUM, TXT = ["o.amount"], ["o.id", "o.code"]
 TYPE_MSG = ("computed from a text column", "declared as text but used as a number", "text is compared",
-            "can be text or a number", "type the check cannot prove", "not provably text")
+            "can be text or a number", "type the check cannot prove", "not provably text",
+            # rc20 (review recheck v19, N1 / N4): a column-free value (literal JSON) at an order or number site is
+            # refused as a constant term or column-free value
+            "names no column")
 
 MIXED = ["coalesce(amount, '0')", "ifnull(amount, '-')", "CASE WHEN amount > 1 THEN amount ELSE 'n' END",
          "iif(amount > 1, amount, 'n')", "json_extract('{\"a\": 1}', '$.a')", "('{\"a\": 1}' ->> '$.a')",

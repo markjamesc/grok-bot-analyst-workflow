@@ -55,7 +55,8 @@ VALID16 = {
     "wrapped in left text": "SELECT id FROM orders WHERE ((code)) IN ('9', '10')",
     # rc18 (review recheck v17, N4): json_extract is mixed now (refused against a number, see the rc18 corpus);
     # rc19: json_quote is text and unknown next to a number is refused (owner ruling); the shape uses the CAST repair
-    "number = unknown function": "SELECT id FROM orders WHERE amount = CAST(unhex('3130') AS REAL)",
+    # rc20 (review recheck v19, N4): a CAST of a value that names no column is refused; the valid shape casts a column
+    "number = unknown function": "SELECT id FROM orders WHERE amount = CAST(unhex(amount) AS REAL)",
     "number = number literal": "SELECT id FROM orders WHERE amount = 10",
     "number cte cast": "WITH n AS (SELECT CAST(price AS NUMERIC) AS p FROM items) SELECT o.id FROM orders o, n WHERE o.amount = n.p",
 }

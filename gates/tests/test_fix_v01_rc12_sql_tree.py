@@ -88,9 +88,15 @@ class TreeSeesThroughWrappers(unittest.TestCase):
 
     def test_nested_brackets_unary_plus_and_collate(self):                              # rc11-fail
         for q in ("SELECT id FROM o WHERE ((amount)) < '9'", "SELECT id FROM o WHERE +amount < '9'",
-                  "SELECT id FROM o WHERE amount COLLATE NOCASE < '9'", "SELECT id FROM o WHERE '9' > (+(amount))",
-                  "SELECT id FROM o WHERE (o.amount) < ('9')"):
+                  "SELECT id FROM o WHERE '9' > (+(amount))", "SELECT id FROM o WHERE (o.amount) < ('9')"):
             self.refused_probe(q)
+        # rc20 (review recheck v19, N1; owner ruling): COLLATE is refused anywhere, so the COLLATE form is refused
+        # with the COLLATE repair on the typed check (its unquoted twin is refused too); untyped it stays refused
+        q = "SELECT id FROM o WHERE amount COLLATE NOCASE < '9'"
+        self.assertIsNone(SP.run_on_fixture(q, self.O)[0], q)
+        for h, p in (F.run_typed(q, self.O, ["o.amount"]), F.run_typed(q.replace("'9'", "9"), self.O, ["o.amount"])):
+            self.assertIsNone(h, q)
+            self.assertIn("COLLATE is not accepted", p, q)
 
     def test_renamed_undeclared_column_keeps_its_pairing(self):                         # rc11-fail
         for q in ("SELECT i FROM (SELECT id AS i, amount AS a FROM o) WHERE (a) < '9'",

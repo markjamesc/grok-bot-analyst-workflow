@@ -132,7 +132,8 @@ VALID = {
     "text ordering vs text column": "SELECT o.id FROM orders o JOIN customers c ON c.cust = o.cust WHERE o.code > c.tier",
     "upper ordering": "SELECT id FROM orders WHERE UPPER(code) > 'M'",
     "concat ordering vs number cast": "SELECT id FROM orders WHERE code || '' > CAST(qty AS TEXT)",
-    "collate": "SELECT name FROM customers ORDER BY name COLLATE NOCASE",
+    # rc20 (review recheck v19, N1): COLLATE is refused anywhere; the valid shape is its lower() repair
+    "collate": "SELECT name FROM customers ORDER BY lower(name)",
     "is not null text": "SELECT id FROM orders WHERE code IS NOT NULL AND code <> ''",
     "json_each": "SELECT o.id, j.value FROM orders o, json_each('[1,2]') j",
     "values standalone": "SELECT column1 FROM (VALUES ('a'), ('b'))",

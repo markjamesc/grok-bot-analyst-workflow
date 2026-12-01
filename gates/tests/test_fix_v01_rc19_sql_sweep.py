@@ -45,7 +45,7 @@ class _Sweep(unittest.TestCase):
             h, p = run(q)
             if refuse and h is not None:
                 bad.append(("passed", q))
-            elif refuse and phrase and phrase not in (p or ""):
+            elif refuse and phrase and not any(f in (p or "") for f in (phrase if isinstance(phrase, tuple) else (phrase,))):
                 bad.append(("wrong message", q, p))
             elif not refuse and h is None:
                 bad.append(("refused", q, p))
@@ -177,6 +177,10 @@ class AggregateLiterals(_Sweep):
 
 MIXED = ["coalesce(amount, '0')", "iif(amount > 1, amount, 'n')", "CASE WHEN amount > 1 THEN amount ELSE 'n' END"]
 UNKNOWN = ["zeroblob(1)", "randomblob(2)", "CAST(amount AS BLOB)", "unhex('41')"]
+# rc20 (review recheck v19, N1 / N4): a column-free value is refused at order sites as a constant term and in a CAST as a
+# column-free value; the CAST repairs are checked on unknowns that name a column
+UNKNOWN_COL = ["CAST(amount AS BLOB)", "unhex(amount)", "zeroblob(amount)"]
+COLUMN_FREE = ("type the check cannot prove", "names no column")
 NUMBER = ["amount", "coalesce(amount, 0)", "length(code)", "CAST(coalesce(amount, '0') AS REAL)"]
 TEXT = ["code", "upper(code)", "coalesce(code, '')", "CAST(coalesce(amount, '0') AS TEXT)"]
 DEDUP = {"select distinct": "SELECT DISTINCT {x} AS v FROM o",
@@ -223,16 +227,19 @@ class Unknown(_Sweep):
         self.assertEqual(self.sweep(cases), [])
 
     def test_unknown_at_number_and_order_sites_refused(self):                             # rc18-fail
-        cases = [(q.format(x=x), True, "type the check cannot prove")
+        cases = [(q.format(x=x), True, "type the check cannot prove" if "amount" in x else COLUMN_FREE)
                  for q in list(NUMBER_SITES.values()) + list(ORDER_SITES.values()) for x in UNKNOWN]
         self.assertEqual(self.sweep(cases), [])
 
     def test_cast_repairs_pass(self):
         cases = []
-        for x in UNKNOWN:
+        for x in UNKNOWN_COL:
             cases.append((f"SELECT id FROM o WHERE CAST({x} AS REAL) = amount", False, None))
             cases.append((f"SELECT id FROM o WHERE CAST({x} AS TEXT) = code", False, None))
             cases.append((f"SELECT id FROM o ORDER BY CAST({x} AS TEXT)", False, None))
+        for x in UNKNOWN:                        # rc20: a CAST of a column-free unknown is refused
+            if "amount" not in x:
+                cases.append((f"SELECT id FROM o WHERE CAST({x} AS REAL) = amount", True, "casts a value that names no column"))
         self.assertEqual(self.sweep(cases), [])
 
     def test_unknown_message_names_operand_and_cast(self):                                # rc18-fail
@@ -248,7 +255,7 @@ JSON_COL = ["json_extract(payload, '$.n')", "(payload ->> '$.n')"]
 
 class JsonValues(_Sweep):
     def test_json_value_refused_at_order_and_number_sites(self):
-        cases = [(q.format(x=x), True, "can be text or a number") for x in JSON
+        cases = [(q.format(x=x), True, ("can be text or a number", "names no column")) for x in JSON
                  for q in list(ORDER_SITES.values()) + ["SELECT {x} + 1 AS v FROM o", "SELECT sum({x}) AS v FROM o"]]
         self.assertEqual(self.sweep(cases), [])
 
@@ -258,11 +265,10 @@ class JsonValues(_Sweep):
             for c in (f"CAST({x} AS REAL)", f"CAST({x} AS INTEGER)"):
                 cases += [(q.format(x=c).replace(" FROM o", " FROM j"), False, None) for q in ORDER_SITES.values()]
                 cases += [(f"SELECT {c} + 1 AS v FROM j", False, None), (f"SELECT sum({c}) AS v FROM j", False, None)]
-        for x in JSON:
-            for c in (f"CAST({x} AS REAL)", f"CAST({x} AS INTEGER)"):
-                cases += [(q.format(x=c), False, None) for q in ORDER_SITES.values()]
-                cases += [(f"SELECT {c} + 1 AS v FROM o", False, None), (f"SELECT sum({c}) AS v FROM o", False, None)]
-            cases.append((f"SELECT id FROM o ORDER BY CAST({x} AS TEXT)", False, None))
+        for x in JSON:                           # rc20 (review recheck v19, N4): a CAST of literal JSON names no column
+            for c in (f"CAST({x} AS REAL)", f"CAST({x} AS INTEGER)", f"CAST({x} AS TEXT)"):
+                cases += [(f"SELECT {c} + 1 AS v FROM o", True, "casts a value that names no column"),
+                          (f"SELECT id FROM o WHERE {c} = amount", True, "casts a value that names no column")]
         self.assertEqual(self.sweep(cases), [])
 
     def test_json_quote_is_text(self):                                                    # rc18-fail
