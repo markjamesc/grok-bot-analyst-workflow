@@ -82,16 +82,16 @@ FUNC_TYPES.update({"iif": "tail", "if": "tail", "lag": "lag", "lead": "lag", "su
                    "substring": "textarg"})
 FUNC_TYPES.update({f: "unknown" for f in ("zeroblob", "randomblob", "unhex", "jsonb", "jsonb_extract", "jsonb_array",
                                            "jsonb_object", "jsonb_set", "jsonb_insert", "jsonb_replace", "jsonb_remove",
-                                           "jsonb_patch", "jsonb_group_array", "jsonb_group_object", "json_quote",
+                                           "jsonb_patch", "jsonb_group_array", "jsonb_group_object",
                                            "load_extension")})
 # rc18 (review recheck v17, SQL N4; owner ruling 5): JSON functions typed by what SQLite returns. json(), json_object(),
 # json_array(), json_type(), json_set/insert/replace/remove/patch(), json_pretty() and json_group_array/object() always
 # return JSON text; json_valid(), json_array_length() and json_error_position() return a number; json_extract() returns
 # an SQL value of the JSON element's type (text, integer, real or NULL), so it is "mixed" (as is the ->> operator).
-# json_quote() stays unknown as ruled (SQLite returns JSON text for it; the ruling keeps it unknown).
+# rc19 (review recheck v18; owner ruling): json_quote() is text, as SQLite returns it (rc18 kept it unknown).
 FUNC_TYPES.update({f: "text" for f in ("json", "json_object", "json_array", "json_type", "json_set", "json_insert",
                                         "json_replace", "json_remove", "json_patch", "json_pretty", "json_group_array",
-                                        "json_group_object")})
+                                        "json_group_object", "json_quote")})
 FUNC_TYPES.update({f: "num" for f in ("json_valid", "json_array_length", "json_error_position")})
 FUNC_TYPES.update({"json_extract": "mixed"})
 # rc18 (review recheck v17, SQL N1b; owner ruling 2): argument positions (0-based) that SQLite reads as numbers outside
@@ -99,6 +99,15 @@ FUNC_TYPES.update({"json_extract": "mixed"})
 NUM_ARG_POS = {"substr": (1, 2), "substring": (1, 2), "nth_value": (1,), "lag": (1,), "lead": (1,), "likelihood": (1,),
                "ntile": "*", "char": "*"}
 ORDER_OPS = {"<", "<=", ">", ">="}
+# rc19 (review recheck v18, F2; owner ruling: shrink the language): date and time functions and where their modifiers
+# start (0-based). A time-value modifier ('unixepoch', 'julianday', 'auto') and a modifier that is not a literal are
+# refused.
+DATE_FUNCS = {"date": 1, "time": 1, "datetime": 1, "julianday": 1, "unixepoch": 1, "strftime": 2}
+TIME_VALUE_MODIFIERS = {"unixepoch", "julianday", "auto"}
+# rc19 (owner ruling): aggregate functions; an aggregate over a literal (count(1), sum('amount')) is refused
+AGG_FUNCS = {"sum", "avg", "total", "count", "min", "max", "group_concat", "string_agg", "median", "stdev",
+             "variance", "percentile", "percentile_cont", "percentile_disc", "any_value", "json_group_array",
+             "json_group_object", "jsonb_group_array", "jsonb_group_object"}
 ARITH_OPS = {"+", "-", "*", "/", "%", "<<", ">>", "&", "|"}
 EQ_OPS = {"=", "==", "!=", "<>", "is", "is not", "is distinct from", "is not distinct from"}
 LITERAL_KW = {"null", "true", "false", "current_date", "current_time", "current_timestamp"}
@@ -250,7 +259,9 @@ class _P:
             return {"k": "values", "rows": rows}
         self.need("select")
         node = {"k": "core", "cols": [], "from": None, "where": None, "group": [], "having": None, "windows": {}}
-        self.eat("distinct") or self.eat("all")
+        node["distinct"] = bool(self.eat("distinct"))                 # rc19: SELECT DISTINCT deduplicates rows
+        if not node["distinct"]:
+            self.eat("all")
         while True:
             node["cols"].append(self.result_col())
             if not self.eat(","):
@@ -842,6 +853,8 @@ class Analyzer:
             return "unknown"                                       # blob, parameter
         if k == "col":
             cols = self._cols_named(e, sc, prefer_alias)
+            if not cols and e["name"].lower() in ("rowid", "oid", "_rowid_"):
+                return "num"                                       # rc19: SQLite's rowid is always an integer
             return self.merge([self.col_kind(c) for c in cols]) if cols else "unknown"
         if k == "origin":
             if e.get("kind"):
@@ -918,6 +931,10 @@ class Analyzer:
             return False
         if k in ("wrap", "cast"):
             return self.taint(e["e"], sc, prefer_alias)
+        # rc19 (review recheck v18, F5): json_extract() and ->> return the JSON element's own SQL value (text, integer,
+        # real or NULL), not text derived from the column, so a CAST of it is the working repair
+        if (k == "func" and e["name"] in ("json_extract",)) or (k == "concat" and e.get("op") == "->>"):
+            return False
         if k in ("concat", "func"):
             return any(self.taint(a, sc) for a in e["args"])
         if k == "row":
@@ -980,7 +997,17 @@ class Analyzer:
                                 f"text (CAST(x AS TEXT))")
             return
         # one side (or both) unknown
+        # rc19 (review recheck v18; owner ruling): an unknown value is refused next to a number as well as next to text
+        # (and next to another unknown); only NULL goes with it
         if not (a["dt"] or b["dt"]):
+            u = a if ka == "unknown" else b
+            o = b if u is a else a
+            shown = _show(u.get("node")) if u.get("node") is not None else "one operand"
+            to = "REAL" if o["kind"] == "num" else "TEXT"
+            self.unresolved(f"{shown} has a type the check cannot prove (an unknown function, a parameter, a blob "
+                            f"or CAST AS BLOB) and is compared ({what}) with "
+                            f"{'a number' if o['kind'] == 'num' else 'text' if o['kind'] == 'text' else 'another value of unknown type'}: "
+                            f"CAST it to the type you mean: CAST({shown} AS {to})")
             return
         tx = tx_of(a) | tx_of(b)
         # rc18 (review recheck v17, SQL N4): name the operand whose type the check cannot prove, and cast THAT operand
@@ -1119,6 +1146,9 @@ class Analyzer:
                        frozenset().union(*(o[i].lits for o in outs)),
                        self.merge([self.col_kind(o[i]) for o in outs]),
                        any(self.col_dt(o[i]) for o in outs)) for i in range(width)]
+        dedup_ops = sorted({op.upper() for op in node["ops"] if op != "union all"})
+        if dedup_ops:
+            self.dedup_use(merged, " / ".join(dedup_ops))                 # rc19 (owner ruling)
         if len(node["cores"]) > 1:
             names = {c.name.lower(): c for c in merged}
             sc = _Scope([_Src(None, merged)], parent, ctes)
@@ -1182,9 +1212,13 @@ class Analyzer:
                 sc.akinds.setdefault(rc["alias"].lower(), kd)
                 sc.adts.setdefault(rc["alias"].lower(), dt)
         sc.aliases = aliases
+        alias_exprs = {rc["alias"].lower(): rc["e"] for rc in core["cols"] if rc["k"] != "star" and rc["alias"]}
+        if core.get("distinct"):
+            self.dedup_use(out, "SELECT DISTINCT")                       # rc19 (owner ruling)
         if core["where"] is not None:
             self.truth(core["where"], sc, "WHERE")
         for e in core["group"]:
+            self.alias_clash(e, sc, alias_exprs, "GROUP BY")               # rc19 (owner ruling)
             self.expr(e, sc, prefer_alias=True)
             self.order_use(e, sc, "GROUP BY", out, prefer_alias=True)       # rc18 (owner ruling 2)
         if core["having"] is not None:
@@ -1192,6 +1226,7 @@ class Analyzer:
         for spec in core["windows"].values():
             self.window(spec, sc)
         for e in order or []:
+            self.alias_clash(e, sc, alias_exprs, "ORDER BY")               # rc19 (owner ruling)
             self.order_use(e, sc, "ORDER BY", out, prefer_alias=True)       # rc18 (owner ruling 2)
             if e["k"] == "lit" and e["typ"] == "num":
                 continue
@@ -1353,20 +1388,75 @@ class Analyzer:
         self.numeric_use(orig, why)
         self.derived_number(e, sc, why, orig)
         self.mixed_use(e, sc, why, orig)
+        self.unknown_use(e, sc, why, orig)
+        if e is not None and _unwrap(e)["k"] == "lit" and _unwrap(e)["typ"] == "str":
+            # rc19 (owner ruling: shrink the language): a quoted literal is never read as a number
+            self.unresolved(f"the quoted literal {_show(e)} is used as a number ({why}): SQLite reads text as a number "
+                            f"(non-numeric text is 0); write the number without quotes, or name the column without "
+                            f"quotes")
+
+    def unknown_use(self, e, sc, why, orig=frozenset(), prefer_alias=False):
+        """rc19 (review recheck v18; owner ruling): a value whose type the check cannot prove, used where the type
+        matters (a number site or an order site), is refused with its CAST repair."""
+        if e is None or any(o in self.declared and o not in self.numeric for o in orig):
+            return
+        u = _unwrap(e)
+        if u["k"] == "lit" and u["typ"] in ("str", "num", "kw"):
+            return
+        if self.kind(e, sc, prefer_alias) == "unknown":
+            self.unresolved(f"{_show(e)} has a type the check cannot prove (an unknown function, a parameter, a blob "
+                            f"or CAST AS BLOB) and is used where the type matters ({why}): CAST it to the type "
+                            f"you mean: CAST({_show(e)} AS REAL) or CAST({_show(e)} AS TEXT)")
 
     def order_use(self, e, sc, why, cols=None, prefer_alias=False):
         """rc18 (owner ruling 2): an ORDER BY, GROUP BY or PARTITION BY term that can be text or a number sorts or
         groups by storage class: refused. A number literal names an output column (cols)."""
-        if e["k"] == "lit" and e["typ"] == "num":
-            try:
-                i = int(e["text"]) - 1
-            except ValueError:
-                return
-            if cols is not None and 0 <= i < len(cols) and self.col_kind(cols[i]) == "mixed":
-                self.unresolved(f"output column {i + 1} ({cols[i].name}) can be text or a number and is used in {why}: "
-                                f"make every branch the same type (quote or unquote the fallback, or CAST it)")
+        u = _unwrap(e)
+        if u["k"] == "lit" and u["typ"] == "num":
+            if cols is not None:
+                # rc19 (review recheck v18, F1; owner ruling: shrink the language): a positional term ((1) included)
+                self.unresolved(f"{why} {_show(e)} names an output column by its position: write the column (its name "
+                                f"or expression) instead of its number")
             return
         self.mixed_use(e, sc, why, prefer_alias=prefer_alias)
+        self.unknown_use(e, sc, why, prefer_alias=prefer_alias)
+
+    def dedup_use(self, cols, why):
+        """rc19 (owner ruling): DISTINCT, UNION / INTERSECT / EXCEPT and count(DISTINCT ...) compare values the way
+        ORDER BY does: a column that can be text or a number (or whose type the check cannot prove) is refused."""
+        for i, c in enumerate(cols):
+            kd = self.col_kind(c)
+            if kd in ("mixed", "unknown"):
+                self.unresolved(f"column {i + 1} ({c.name}) "
+                                f"{'can be text or a number' if kd == 'mixed' else 'has a type the check cannot prove'} "
+                                f"and is deduplicated by {why}: 0 and '0' stay apart; make every branch the same type "
+                                f"(quote or unquote the fallback, or CAST it)")
+
+    def alias_clash(self, e, sc, aliases_exprs, why):
+        """rc19 (owner ruling: shrink the language): a GROUP BY / ORDER BY name that is both an output alias and an
+        input column is ambiguous (SQLite resolves GROUP BY to the input column, ORDER BY to the alias): refused."""
+        stack = [e]
+        while stack:
+            x = stack.pop()
+            if not isinstance(x, dict):
+                continue
+            if x.get("k") == "col" and x.get("q") is None:
+                nm = x["name"].lower()
+                if nm in aliases_exprs:
+                    ae = _unwrap(aliases_exprs[nm])
+                    same = ae.get("k") == "col" and ae["name"].lower() == nm
+                    inputs = [c for src in sc.sources for c in src.cols if c.name.lower() == nm]
+                    if inputs and not same:
+                        self.unresolved(f"{why} names {x['name']}, which is both an output alias and an input column: "
+                                        f"rename the alias (e.g. AS {x['name']}_out) so the term is not ambiguous")
+                continue
+            if x.get("k") in ("subq", "exists"):
+                continue
+            for v in x.values():
+                if isinstance(v, dict):
+                    stack.append(v)
+                elif isinstance(v, list):
+                    stack.extend(i for i in v if isinstance(i, dict))
 
     def expr(self, e, sc, prefer_alias=False):
         """(origins, literal spans) flowing out of the expression; records numeric uses and probe literals."""
@@ -1552,6 +1642,26 @@ class Analyzer:
             self.window(e["over"], sc)
         for t in e.get("aorder", []):
             self.order_use(t, sc, f"ORDER BY inside {name.upper()}()")
+        is_agg = name in AGG_FUNCS and not (name in ("min", "max") and len(e["args"]) != 1)
+        if is_agg and e["args"] and _unwrap(e["args"][0])["k"] == "lit":
+            # rc19 (owner ruling: shrink the language): an aggregate over a literal (count(1), sum(1), sum('amount'))
+            self.unresolved(f"{name.upper()}() is applied to the literal {_show(e['args'][0])}: write count(*) to count "
+                            f"rows, or name the column without quotes")
+        if is_agg and e.get("distinct") and e["args"]:
+            self.dedup_use([_Col(_show(e["args"][0]), fl[0][0], fl[0][1], self.kind(e["args"][0], sc),
+                                 self.taint(e["args"][0], sc))], f"{name.upper()}(DISTINCT ...)")   # rc19 (owner ruling)
+        if name in DATE_FUNCS:
+            # rc19 (review recheck v18, F2; owner ruling: shrink the language): date modifiers are literals, and the
+            # time-value modifiers that reinterpret the time value as a number are refused
+            for a in e["args"][DATE_FUNCS[name]:]:
+                u = _unwrap(a)
+                if not (u["k"] == "lit" and u["typ"] == "str"):
+                    self.unresolved(f"{name}() has a modifier that is not a literal ({_show(a)}): write each modifier as "
+                                    f"a quoted literal, e.g. '+1 day'")
+                elif u["text"].strip().lower() in TIME_VALUE_MODIFIERS:
+                    self.unresolved(f"{name}() uses the time-value modifier '{u['text']}', which reinterprets the time "
+                                    f"value as a number: keep times as ISO text (YYYY-MM-DD HH:MM:SS); for epoch seconds "
+                                    f"held in a numeric column write {name}(2440587.5 + seconds / 86400.0)")
         # rc18 (owner ruling 2): arguments SQLite reads as numbers outside NUMERIC_FUNCS (substr start/length, ntile,
         # char, nth_value / lag / lead offsets, likelihood)
         pos = NUM_ARG_POS.get(name)
@@ -1590,6 +1700,7 @@ class Analyzer:
                 self.same_type(f"{name.upper()}() arguments", self.side(e["args"][0], fl[0][0], sc), self.side(a, f[0], sc))
         elif name in ("min", "max") and len(e["args"]) == 1:
             self.mixed_use(e["args"][0], sc, f"{name.upper()}()")          # rc18: the aggregate orders its values
+            self.unknown_use(e["args"][0], sc, f"{name.upper()}()", fl[0][0] if fl and fl[0] else frozenset())  # rc19
         if name == "nullif" and len(e["args"]) == 2:
             # rc18 (owner ruling 1): NULLIF(a, b) compares a = b
             self.same_type("NULLIF()", self.side(e["args"][0], fl[0][0], sc), self.side(e["args"][1], fl[1][0], sc))

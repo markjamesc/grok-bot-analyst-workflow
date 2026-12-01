@@ -490,41 +490,45 @@ _PY_MUTATORS = {"append", "extend", "insert", "update", "setdefault", "pop", "po
 
 
 def _py_bindings(tree):
-    """name -> list of binding nodes (an Assign / AnnAssign / NamedExpr value, or None for any other binding)."""
+    """name -> list of binding nodes (the assigned value for a plain `name = value`, `name: T = value` or
+    `(name := value)`, ("with", expr) for `with expr as name`, None for any other binding).
+    rc19 (review recheck v18, M6 F4; owner ruling: counted from the parse tree): every Name stored or deleted anywhere
+    in the file (assignment and augmented-assignment targets, for / comprehension / with targets, walrus, del,
+    unpacking), every match capture (case p, case [*p], case {**p}, case {'k': p}), parameters, function and class
+    names, imports, except names, global / nonlocal declarations, item and attribute assignment and mutating method
+    calls on a name. The key "*" is present when the file changes names indirectly (globals() / locals() / vars()
+    item assignment or update, exec()): every name is then unresolved."""
     b = {}
     add = lambda nm, v: b.setdefault(nm, []).append(v)
+    values = {}
 
     def base(t):
         while isinstance(t, (ast.Subscript, ast.Attribute, ast.Starred)):
             t = t.value
-        return t.id if isinstance(t, ast.Name) else None
-
-    def targets(t, v):
-        if isinstance(t, ast.Name):
-            add(t.id, v)
-        elif isinstance(t, (ast.Tuple, ast.List)):
-            for e in t.elts:
-                targets(e, None)
-        elif isinstance(t, ast.Starred):
-            targets(t.value, None)
-        elif isinstance(t, (ast.Subscript, ast.Attribute)) and base(t):
-            # rc18 (review recheck v17, M6 N3; owner ruling 4): p[0] = ..., p.x = ... rebind p
-            add(base(t), None)
+        return t
 
     for n in ast.walk(tree):
-        if isinstance(n, ast.Assign):
-            for t in n.targets:
-                targets(t, n.value if len(n.targets) == 1 else None)
-        elif isinstance(n, ast.AnnAssign):
-            targets(n.target, n.value)
-        elif isinstance(n, ast.AugAssign):
-            targets(n.target, None)
-        elif isinstance(n, ast.NamedExpr):
-            targets(n.target, n.value)
-        elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
-            targets(n.target, None)
-        elif isinstance(n, ast.withitem) and n.optional_vars is not None:
-            targets(n.optional_vars, ("with", n.context_expr))
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            values[id(n.targets[0])] = n.value
+        elif isinstance(n, (ast.AnnAssign, ast.NamedExpr)) and isinstance(n.target, ast.Name):
+            values[id(n.target)] = n.value
+        elif isinstance(n, ast.withitem) and isinstance(n.optional_vars, ast.Name):
+            values[id(n.optional_vars)] = ("with", n.context_expr)
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Name) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            add(n.id, values.get(id(n)))
+        elif isinstance(n, (ast.Subscript, ast.Attribute)) and isinstance(n.ctx, (ast.Store, ast.Del)):
+            r = base(n)
+            if isinstance(r, ast.Name):
+                add(r.id, None)                        # p[0] = ..., p.x = ..., del p[0] rebind p
+            elif isinstance(r, ast.Call) and _dotted(r.func) in ("globals", "locals", "vars"):
+                b["*"] = [None]
+        elif isinstance(n, ast.MatchAs) and n.name:
+            add(n.name, None)
+        elif isinstance(n, ast.MatchStar) and n.name:
+            add(n.name, None)
+        elif isinstance(n, ast.MatchMapping) and n.rest:
+            add(n.rest, None)
         elif isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             a = n.args
             for x in a.posonlyargs + a.args + a.kwonlyargs + [y for y in (a.vararg, a.kwarg) if y]:
@@ -541,13 +545,16 @@ def _py_bindings(tree):
         elif isinstance(n, (ast.Global, ast.Nonlocal)):
             for nm in n.names:
                 add(nm, None)
-        elif isinstance(n, ast.Delete):
-            for t in n.targets:
-                if base(t):
-                    add(base(t), None)
-        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _PY_MUTATORS \
-                and base(n.func.value):
-            add(base(n.func.value), None)              # rc18: p.append(...) changes p
+        elif isinstance(n, ast.Call):
+            f = n.func
+            if isinstance(f, ast.Attribute) and f.attr in _PY_MUTATORS:
+                r = base(f.value)
+                if isinstance(r, ast.Name):
+                    add(r.id, None)                    # p.append(...) changes p
+                elif isinstance(r, ast.Call) and _dotted(r.func) in ("globals", "locals", "vars"):
+                    b["*"] = [None]
+            if _dotted(f) in ("exec", "builtins.exec"):
+                b["*"] = [None]
     return b
 
 
@@ -607,6 +614,11 @@ def _canon(name, aliases):
     return aliases[head] + dot + rest if head in aliases else name
 
 
+# names whose .open is a module function (judged by the read-call list), not a method on a value
+_PY_MODULE_NAMES = {"gzip", "bz2", "lzma", "tarfile", "zipfile", "shelve", "io", "codecs", "os", "builtins", "Image",
+                    "PIL", "h5py", "webbrowser", "dbm", "wave", "sunau", "aifc"}
+
+
 def _py_read_target(n, aliases=None, binds=None):
     """the path argument node of a known Python read call (and whether its mode makes it a write); None otherwise.
     rc17: an imported alias is read as its full name; Path.open() on a name bound once to a Path is a read."""
@@ -621,6 +633,12 @@ def _py_read_target(n, aliases=None, binds=None):
     recv_path = isinstance(n.func, ast.Attribute) and (_py_is_path(n.func.value) or (
         binds is not None and isinstance(n.func.value, ast.Name) and len(binds.get(n.func.value.id, [])) == 1
         and isinstance(binds[n.func.value.id][0], ast.AST) and _py_is_path(binds[n.func.value.id][0])))
+    # rc19 (review recheck v18, M6 F3): name.open() on a name that is not bound exactly once (or that the file changes
+    # indirectly) is judged as a read, so it is refused there instead of disappearing
+    if not recv_path and binds is not None and isinstance(n.func, ast.Attribute) and n.func.attr == "open" \
+            and isinstance(n.func.value, ast.Name) and n.func.value.id not in _PY_MODULE_NAMES \
+            and (len(binds.get(n.func.value.id, [])) != 1 or "*" in binds):
+        recv_path = True
     if isinstance(n.func, ast.Attribute) and n.func.attr == "open" and recv_path:
         m = n.args[0] if n.args else kw.get("mode")
         if isinstance(m, ast.Constant) and _write_mode(m.value):
@@ -670,6 +688,9 @@ def _py_judge(n, binds, depth=0):
         return "path", v
     if isinstance(n, ast.Name):
         bl = binds.get(n.id, [])
+        if "*" in binds:
+            return "bad", (f"{n.id} cannot be followed: the file changes names indirectly (globals(), locals(), vars() "
+                           f"or exec()); bind the path to its own name once, with a literal")
         if len(bl) != 1:
             return "bad", (f"{n.id} is bound {len(bl)} times" if bl else f"{n.id} has no literal source in this file")
         v = bl[0]
@@ -711,6 +732,9 @@ def _py_judge(n, binds, depth=0):
                 return "bad", (f"it is built from the environment variable {g[0]}, which the gate does not supply "
                                f"(only the exact GATE_TABLE_<name> / GATE_OUTPUT value is a run path)")
             return "bad", f"it joins or changes the gate's {g[0]} (only the exact GATE_TABLE_<name> / GATE_OUTPUT value is a run path)"
+    if "*" in binds:
+        return "bad", ("it cannot be resolved: the file binds names indirectly (globals() / exec(), or a computed "
+                       "assign() name, list2env, attach, eval or local); bind the path to its own name once, with a literal")
     return "bad", "it is not a literal path and not the run's table or output path"
 
 
@@ -722,7 +746,7 @@ def _py_subst(n, binds, depth=0):
     class _S(ast.NodeTransformer):
         def visit_Name(self, x):
             bl = binds.get(x.id, [])
-            if depth < 12 and len(bl) == 1 and isinstance(bl[0], ast.AST):
+            if depth < 12 and len(bl) == 1 and isinstance(bl[0], ast.AST) and "*" not in binds:   # rc19
                 return _py_subst(copy.deepcopy(bl[0]), binds, depth + 1)
             return x
     return _S().visit(copy.deepcopy(n))
@@ -848,6 +872,13 @@ def _r_bindings(nodes):
                 inner = seq[i + 1]["expr"]
                 if inner and "name" in inner[0]:
                     add(inner[0]["name"], None)
+            # rc19 (review recheck v18, M6 F4): `for (p in x)` parses as a call to for(); its first argument starts with
+            # the loop variable
+            if "call" in x and _r_base(x["call"]) == "for" and x["args"]:
+                a0 = x["args"][0][1]
+                first = a0["expr"][0] if "expr" in a0 and a0["expr"] else a0
+                if "name" in first:
+                    add(re.split(r"[$@]", first["name"])[0], None)
             if "call" in x:
                 if _r_base(x["call"]) == "function":
                     for an, a in x["args"]:
@@ -855,6 +886,11 @@ def _r_bindings(nodes):
                 if _r_base(x["call"]) in ("assign", "delayedAssign", "makeActiveBinding") and x["args"] \
                         and "str" in x["args"][0][1]:
                     add(x["args"][0][1]["str"], None)
+                elif _r_base(x["call"]) in ("assign", "delayedAssign", "makeActiveBinding", "list2env", "attach",
+                                            "sys.source", "eval", "evalq", "local"):
+                    # rc19 (owner ruling): a name bound indirectly (a computed assign() name, list2env, attach, eval)
+                    # makes every name of the file unresolved
+                    b["*"] = [None]
                 for _an, a in x["args"]:
                     scan([a] if "expr" not in a else a["expr"])
                     if "call" in a and "expr" in a:
@@ -894,6 +930,15 @@ def _r_judge(n, binds, depth=0):
         v = _r_eval(_r_subst(n, binds))             # names bound once to a literal path part, inside a join
     if v is not None:
         return "path", v
+    if "name" in n and re.search(r"[$@]", n["name"]):
+        # rc19 (review recheck v18, M6 F4; owner ruling): a read path held in a list element (cfg$path) is not a
+        # variable bound once
+        return "bad", (f"{n['name']} is a list element, not a variable bound once: bind the path to its own name once, "
+                       f"with a literal (p <- 'shared/limits.txt')")
+    if "name" in n and "*" in binds and not (len(binds.get(n["name"], [])) == 1 and isinstance(binds[n["name"]][0], dict)
+                                             and "call" in binds[n["name"]][0]):
+        return "bad", (f"{n['name']} cannot be followed: the file binds names indirectly (a computed assign() name, "
+                       f"list2env, attach, eval or local); bind the path to its own name once, with a literal")
     if "name" in n:
         bl = binds.get(n["name"], [])
         if len(bl) != 1:
@@ -931,6 +976,9 @@ def _r_judge(n, binds, depth=0):
         return any(has_gate(a) for _an, a in x.get("args", [])) or any(has_gate(c) for c in x.get("expr", []))
     if has_gate(_r_subst(n, binds)):
         return "bad", "it joins or changes an environment variable (Sys.getenv; only the exact GATE_TABLE_<name> / GATE_OUTPUT value is a run path)"
+    if "*" in binds:
+        return "bad", ("it cannot be resolved: the file binds names indirectly (globals() / exec(), or a computed "
+                       "assign() name, list2env, attach, eval or local); bind the path to its own name once, with a literal")
     return "bad", "it is not a literal path and not the run's table or output path"
 
 
@@ -938,7 +986,8 @@ def _r_subst(n, binds, depth=0):
     """the R node with every name bound exactly once, to a single value, replaced by that value (up to depth 12)."""
     if "name" in n:
         bl = binds.get(n["name"], [])
-        if depth < 12 and len(bl) == 1 and bl[0] is not None:
+        if depth < 12 and len(bl) == 1 and bl[0] is not None and "*" not in binds \
+                and not re.search(r"[$@]", n["name"]):                       # rc19: no list elements, no indirect names
             return _r_subst(bl[0], binds, depth + 1)
         return n
     if "call" in n:
