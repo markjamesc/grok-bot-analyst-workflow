@@ -535,6 +535,8 @@ variable (`open(f.name)`) was left to tracing before and is refused now; a path 
 
 ## Known limits (rc17)
 
+Superseded by the rc18 list below.
+
 These are logged, not fixed. Each entry says its class and what happens:
 
 - declared fail-closed refusals (each with a repair, not a wrong result): everything in the rc15 list; text against a
@@ -559,3 +561,40 @@ These are logged, not fixed. Each entry says its class and what happens:
   a file opened write-only is not hashed; a variable is followed only when the file assigns it exactly once (scope is
   not tracked, so the same name assigned in two functions is refused); the query runs with SQLite's own semantics on the
   declared types; the expected-result comparison judges the rows.
+
+## Review fixes (release candidate rc18)
+
+rc18 answers the v17 review under the owner's rulings of 2026-11-30, 6:04 PM CT. Both areas keep the rc17 allow-lists;
+the type and binding rules are made exact.
+
+| Finding | Module | Change | Tests |
+|---|---|---|---|
+| N1a mixed results | `sql_tree` | A fourth type, mixed, for a value that can be text or a number. `COALESCE`, `IFNULL`, `NULLIF`, `CASE`, `IIF`, compound (`UNION`, `INTERSECT`, `EXCEPT`) columns and `VALUES` columns are typed only when every branch agrees; text and number branches make the result mixed (`coalesce(amount, '0')`, `coalesce(code, 0)`). A mixed value is refused wherever its type matters: every comparison site of rc17, every number site below, and `ORDER BY`, `GROUP BY`, `PARTITION BY`, a window or ordered-aggregate `ORDER BY` and `min()`/`max()`. A `CAST` to a number or to text is the repair and is allowed. | `test_fix_v01_rc18_findings.py`, `test_fix_v01_rc18_sql_sweep.py` |
+| N1b number sites | `sql_tree` | Text derived from a declared text column (and a mixed value) is refused at every place SQLite reads a number: arithmetic, unary minus, `AND`/`OR`/`NOT`, truth values (`WHERE`, `iif` condition), numeric functions and aggregates (`abs`, `round`, `sum`, `avg`, `total` ...), the number positions of `substr`/`substring`, `char`, `ntile`, `nth_value`, `lag`/`lead` offsets and `likelihood`, `printf`/`format` number conversions (`%d %i %u %f %e %E %g %G %x %X %o`, the `*` width and precision, a computed format), `LIMIT` and `OFFSET`. A generated sweep covers every site, direct and through a CTE. | `test_fix_v01_rc18_sql_sweep.py` |
+| N2 read content as a path | `path_literals` | A read call's path may be a call only if it is a pass-through (`Path`, `PurePath`, `str`, `fs::path` on literals) or a handle or connection constructor (`open`, `io.open`, `codecs.open`, `gzip`/`bz2`/`lzma.open`, `tarfile.open`, `zipfile.ZipFile`, `os.open`, `Path(...).open()`, R `file`/`gzfile`/`bzfile`/`xzfile`/`url`). Text returned by any other read call (including `shelve.open` and `Image.open`, which return objects) is refused as a path, directly or through a variable ("it is the content another read call returns"). Aliases of `Path`, `PurePath` and `pathlib` are resolved for receivers and wrappers. | `test_fix_v01_rc18_findings.py`, `test_fix_v01_rc18_path_forms.py` |
+| N3 bindings | `path_literals` | Every replacement or indirect assignment is a binding: R `[<-`, `[[<-`, `$<-`, `@<-`, replacement functions (`names()<-`, `substr()<-`, `attr()<-`, `levels()[1]<-`), `assign()`, `<<-`, `->`; Python item and attribute assignment, augmented assignment, walrus, `for` and `with` targets, `del`, `global`/`nonlocal` and mutating methods (`append`, `extend`, `update` ...). A name with more than one binding is unresolved and refused at a read. | `test_fix_v01_rc18_findings.py`, `test_fix_v01_rc18_path_forms.py` |
+| N4 JSON types and messages | `sql_tree` | JSON functions are typed: `json`, `json_object`, `json_array`, `json_type`, `json_set`/`insert`/`replace`/`remove`/`patch`, `json_pretty`, `json_group_array`/`object` are text; `json_valid`, `json_array_length`, `json_error_position` are numbers; `json_extract` and `->>` are mixed; `json_quote` and every `jsonb_*` function are unknown. A refusal names the operand the check cannot type and suggests `CAST(<operand> AS TEXT)`. | `test_fix_v01_rc18_findings.py`, `test_fix_v01_rc17_sql_corpus.py` |
+| (c) wordings | `check_contract`, `path_literals`, role docs | Without Rscript the message says the file "cannot be checked by R's parser" and asks for R on the gate machine (or `GATE_RSCRIPT`), not "fix its syntax"; a non-`GATE_` environment variable in a read path is named as such ("built from the environment variable REGION, which the gate does not supply"); the SQL Analyst's rc9 quoted-number sentence and the Gate Runner's rc16 paragraph are marked superseded. | `test_fix_v01_rc18_findings.py`, `test_fix_v01_rc18_docs.py` |
+| Docs | `docs/gates.md`, role docs | The rc18 rules and known limits below; SQL Analyst and Lead Designer rc18 bullets. | `test_fix_v01_rc18_docs.py` |
+
+Effects on existing shapes (reported, not widened): `coalesce(amount, '0') > 5`, `ifnull(code, 0) = 'A'` and other
+mixed branches passed before when the other side matched one branch, and are refused now; `printf('%d', upper(code))`,
+`sum(trim(code))` and `ORDER BY coalesce(amount, 'n')` are refused now; `json_extract(...) = 1`, which passed as unknown
+against a number, is refused now (mixed), while `json_quote(amount) = amount` still passes (unknown is refused only next
+to text); `json_object(...) = 'x'` now passes (text with text); `open(Path('cfg.txt').read_text())` and
+`read.csv(readLines('cfg/current.txt'))` were judged by the inner literal before and are refused now; an R path
+variable changed by `p[[1]] <- ...` or `assign('p', ...)` was followed before and is refused now.
+
+## Known limits (rc18)
+
+These are logged, not fixed. Each entry says its class and what happens:
+
+- declared fail-closed refusals (each with a repair): everything in the rc17 list; a value that can be text or a number
+  wherever its type matters (make the branches agree or `CAST`); derived text at any number site (`CAST` it); a read
+  path built from the content of another read (name the file in the code and declare it); a path variable bound more
+  than once (bind it once);
+- structural limits: 4b, 4c (A2) and 4d as stated in the rc17 list;
+- residual gaps (stated plainly): a mixed value in a final output column, or deduplicated by `DISTINCT` or `UNION`, is
+  not refused (the expected-result comparison judges the rows); text from a literal rather than a column at a number
+  site (`LIMIT upper('2')`) is not judged, as before; `json_quote` is kept unknown as ruled, although SQLite returns
+  text for it; scope is still not tracked (the same name bound in two functions counts as two bindings).
