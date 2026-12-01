@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import sql_preflight as SP
 from gates.tests import fixture_project as F
 from gates.tests.test_fix_v01_rc11_m6_traced import PY, PY_IO, R_IO, RP
@@ -31,7 +32,7 @@ NUM, TXT = ["o.amount", "b.amount"], ["o.id", "o.code", "b.id"]
 
 
 def run(q):
-    return SP.run_on_fixture(q, T, NUM, TXT)
+    return R22.sql_run(q, T, NUM, TXT)
 
 
 class SqlFindings(unittest.TestCase):

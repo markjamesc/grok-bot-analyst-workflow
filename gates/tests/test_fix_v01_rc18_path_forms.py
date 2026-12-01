@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import path_literals as PL
 from gates.tests import fixture_project as F
 from gates.tests.test_fix_v01_rc11_m6_traced import PY, PY_IO, R_IO, RP
 from gates.tests.test_fix_v01_rc13_m6_types_literals import _Typed
 
-read_args = PL.read_args
+read_args = R22.read_args
 PYH = "import os, io, gzip, json, runpy, shutil, linecache, fileinput, codecs, tarfile, zipfile, shelve, sqlite3\n" \
       "import importlib.util\nimport pandas as pd\nimport numpy as np\nfrom pathlib import Path\n"
 LIT = "'shared/limits.txt'"

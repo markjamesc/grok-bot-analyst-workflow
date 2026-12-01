@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import path_literals as PL
 from gates.tests import fixture_project as F
 from gates.tests.test_fix_v01_rc11_m6_traced import PY, PY_IO, R_IO, RP
 from gates.tests.test_fix_v01_rc13_m6_types_literals import _Typed
 
-read_args = getattr(PL, "read_args", None)
+read_args = R22.read_args
 r_parse_problem = getattr(PL, "r_parse_problem", None)
 PYH = "import os, io, json, csv, runpy\nimport pandas as pd\nimport numpy as np\nfrom pathlib import Path\n"
 

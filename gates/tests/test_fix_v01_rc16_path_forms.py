@@ -13,13 +13,14 @@ from __future__ import annotations
 
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import path_literals as _PL
 from gates.path_literals import literal_paths
 
 # rc15 has no unresolved_paths (it finds nothing there), so this file also runs on rc15 with only rc15-fail tests failing.
 # rc17 (review recheck v16, M6 F5): unresolved_paths is removed; the forms are judged where they are a read call's path
 # (read_args), and string building that reaches no read call is not judged
-_read_args = getattr(_PL, "read_args", None)
+_read_args = R22.read_args
 
 
 def unresolved_paths(filename, text_):
@@ -175,7 +176,9 @@ class UnresolvedPaths(_Base):
         self.assertIn("reads a file through a path the gate does not allow", p)
         self.assertIn("GATE_TABLE_<name>", p)
         p = self.r_(UNRESOLVED_R["sprintf"].replace("name", "'limits.txt'"))
-        self.assertIn("reads a file through a path the gate does not allow (readLines(sprintf('shared/%s', 'limits.txt'))", p)
+        # rc22: flagged (unresolved-read-path, listed), not refused; the message still names the read
+        self.assertIn("reads a file through a path the gate does not allow", p)
+        self.assertIn("(readLines(sprintf('shared/%s', 'limits.txt'))", p)
 
 
 class UndeclaredFiles(_Base):

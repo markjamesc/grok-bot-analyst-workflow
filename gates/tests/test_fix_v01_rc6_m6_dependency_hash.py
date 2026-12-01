@@ -16,6 +16,7 @@ import shutil
 import tempfile
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import check_contract as CC
 from gates.tests import fixture_project as F
 
@@ -80,7 +81,7 @@ class _Base(unittest.TestCase):
             runs.append({"tables": {"orders": tab}, "output": o, "expected": exp, "producer_sha256": s_})
         x = {"id": "C_neg", "rule": "flag negative amounts", "producer": prod, "columns": ["order_id", "amount"],
              "kind": "check", "fixture_outputs": runs}
-        return CC._producer_problem(self.r, F.typed(self.r, x), None)[0]
+        return R22.producer_problem(self.r, F.typed(self.r, x), None)[0]
 
 
 class RSource(_Base):

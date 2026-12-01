@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import path_literals as PL
 
 PYH = "import os, json, zipfile\nfrom pathlib import Path\n"
 
 
 def kinds(lang, code):
-    return PL.read_args("a.py" if lang == "py" else "a.R", (PYH if lang == "py" else "") + code + "\n") or []
+    return R22.read_args("a.py" if lang == "py" else "a.R", (PYH if lang == "py" else "") + code + "\n") or []
 
 
 def last_read(lang, code):
@@ -131,7 +132,11 @@ class RBindings(unittest.TestCase):
                      "readLines(obj@path)"):
             code = f"cfg <- list(path = 'shared/limits.txt', dir = 'shared')\nx <- {read}"
             r = last_read("r", code)
-            if not r or r["kind"] != "bad":
+            if read.startswith(("readLines(cfg$path)", "read.csv(cfg$path)")):
+                # rc22: the style guide's CONFIG list (one list literal, never changed) resolves to its literal
+                if not r or r["kind"] != "path" or r["value"] != "shared/limits.txt":
+                    bad[read] = r
+            elif not r or r["kind"] != "bad":
                 bad[read] = r
         self.assertEqual(bad, {})
 

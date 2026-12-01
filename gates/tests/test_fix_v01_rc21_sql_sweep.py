@@ -20,6 +20,7 @@ from __future__ import annotations
 import sqlite3
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import sql_preflight as SP
 from gates.tests.test_fix_v01_rc20_sql_sweep import _calls
 
@@ -36,7 +37,7 @@ NUM, TXT = ["o.amount", "o.seconds"], ["o.id", "o.code"]
 
 
 def run(q):
-    return SP.run_on_fixture(q, T, NUM, TXT)
+    return R22.sql_run(q, T, NUM, TXT)
 
 
 def rows(q):
@@ -49,6 +50,14 @@ def rows(q):
         c.close()
 
 
+def _rc22_in_flags(q, phrase):
+    """rc22 (REFUSE and FLAG): the query is still stopped (another refusal, or SQLite itself refuses to run it) and the
+    expected message is still emitted, as a named flag of the same query"""
+    from gates import sql_preflight as _SP
+    _h, _p, fl = _SP.run_on_fixture_flags(q, T, NUM, TXT)
+    return any(x in f for f in fl for x in (phrase if isinstance(phrase, tuple) else (phrase,)))
+
+
 class _Sweep(unittest.TestCase):
     def sweep(self, cases):
         bad = []
@@ -56,7 +65,7 @@ class _Sweep(unittest.TestCase):
             h, p = run(q)
             if refuse and h is not None:
                 bad.append(("passed", q))
-            elif refuse and phrase and phrase not in (p or ""):
+            elif refuse and phrase and not _rc22_in_flags(q, phrase) and phrase not in (p or ""):
                 bad.append(("wrong message", q, (p or "")[:220]))
             elif not refuse and h is None:
                 bad.append(("refused", q, (p or "")[:220]))

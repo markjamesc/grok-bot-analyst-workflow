@@ -19,6 +19,7 @@ import re
 import sqlite3
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import sql_preflight as SP
 
 
@@ -33,7 +34,7 @@ NUM, TXT = ["o.amount", "o.seconds", "o.jd"], ["o.id", "o.code"]
 
 
 def run(q):
-    return SP.run_on_fixture(q, T, NUM, TXT)
+    return R22.sql_run(q, T, NUM, TXT)
 
 
 def sqlite_rows(q):
@@ -46,6 +47,14 @@ def sqlite_rows(q):
         c.close()
 
 
+def _rc22_in_flags(q, phrase):
+    """rc22 (REFUSE and FLAG): the query is still stopped (another refusal, or SQLite itself refuses to run it) and the
+    expected message is still emitted, as a named flag of the same query"""
+    from gates import sql_preflight as _SP
+    _h, _p, fl = _SP.run_on_fixture_flags(q, T, NUM, TXT)
+    return any(x in f for f in fl for x in (phrase if isinstance(phrase, tuple) else (phrase,)))
+
+
 class _Sweep(unittest.TestCase):
     def sweep(self, cases):
         bad = []
@@ -53,7 +62,7 @@ class _Sweep(unittest.TestCase):
             h, p = run(q)
             if refuse and h is not None:
                 bad.append(("passed", q))
-            elif refuse and phrase and phrase not in (p or ""):
+            elif refuse and phrase and not _rc22_in_flags(q, phrase) and phrase not in (p or ""):
                 bad.append(("wrong message", q, (p or "")[:200]))
             elif not refuse and h is None:
                 bad.append(("refused", q, (p or "")[:200]))
@@ -145,8 +154,12 @@ class ColumnFree(_Sweep):
         self.assertEqual(sqlite_rows("SELECT sum(trim('amount')) FROM o"), [(0.0,)])
 
     def test_cast_of_a_column_free_value_refused(self):                                   # rc19-fail
-        cases = [(f"SELECT CAST({v} AS {t}) AS c FROM o", True, "names no column") for v in FREE_VALUES for t in CAST_TYPES]
-        cases += [(f"SELECT id FROM o WHERE CAST({v} AS REAL) > amount", True, "names no column") for v in FREE_VALUES]
+        # rc22 (review recheck v21, N6): a CAST of numbers only gives exactly those numbers and passes; its wrong twin
+        # (CAST(5 AS REAL) where CAST(amount AS REAL) was meant) is caught by the comparison
+        # (test_fix_v01_rc22_flags.WrongResultTwins.test_numeric_cast)
+        num = {"5", "2.5", "1 + 0", "abs(-2)", "(SELECT 1)", "julianday('2026-01-01')"}
+        cases = [(f"SELECT CAST({v} AS {t}) AS c FROM o", v not in num, "names no column") for v in FREE_VALUES for t in CAST_TYPES]
+        cases += [(f"SELECT id FROM o WHERE CAST({v} AS REAL) > amount", v not in num, "names no column") for v in FREE_VALUES]
         self.assertEqual(self.sweep(cases), [])
 
     def test_aggregate_over_a_column_free_value_refused(self):                            # rc19-fail

@@ -14,13 +14,14 @@ from __future__ import annotations
 
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import path_literals as PL
 
 PYH = "import os, json, zipfile, tarfile\nfrom pathlib import Path\n"
 
 
 def kinds(lang, code):
-    return PL.read_args("a.py" if lang == "py" else "a.R", (PYH if lang == "py" else "") + code + "\n") or []
+    return R22.read_args("a.py" if lang == "py" else "a.R", (PYH if lang == "py" else "") + code + "\n") or []
 
 
 def last(lang, code):

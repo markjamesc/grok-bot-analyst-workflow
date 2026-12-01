@@ -9,6 +9,7 @@ source()) recursively and reads absolute paths inside the project like relative 
 folders only. Tests marked rc12-fail fail on rc12 (842495e) and pass on rc13; unmarked tests are controls."""
 from __future__ import annotations
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import check_contract as CC
 from gates.tests import fixture_project as F
 from gates.tests.test_fix_v01_rc11_m6_traced import PY, PY_IO, R_IO, RP, _Base
@@ -29,7 +30,7 @@ class _Typed(_Base):
         p = {"path": prod, **({"reads": reads} if reads is not None else {})}
         x = {"id": "C_neg", "rule": "flag negative amounts", "producer": p, "columns": ["order_id", "amount"],
              "kind": "check", "fixture_outputs": runs, **{k: v for k, v in TYPES.items() if k not in drop}}
-        return CC._producer_problem(self.r, x, None, None)[0]
+        return R22.producer_problem(self.r, x, None, None)[0]
 
 
 class CodeProducerTypes(_Typed):

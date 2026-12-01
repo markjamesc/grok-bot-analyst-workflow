@@ -11,6 +11,7 @@ import sqlite3
 import tempfile
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import check_contract as CC
 from gates import path_literals as PL
 from gates import sql_preflight as SP
@@ -26,7 +27,7 @@ NUM, TXT = ["o.amount", "o.seconds"], ["o.id", "o.code"]
 
 
 def run(q):
-    return SP.run_on_fixture(q, T, NUM, TXT)
+    return R22.sql_run(q, T, NUM, TXT)
 
 
 def lite(q):
@@ -41,7 +42,7 @@ def lite(q):
 
 def rd(lang, code):
     hdr = "import os, zipfile, tarfile\nfrom pathlib import Path\n" if lang == "py" else ""
-    return PL.read_args("a.py" if lang == "py" else "a.R", hdr + code + "\n") or []
+    return R22.read_args("a.py" if lang == "py" else "a.R", hdr + code + "\n") or []
 
 
 class Sql(unittest.TestCase):
@@ -120,7 +121,7 @@ class Paths(unittest.TestCase):
                 os.makedirs(os.path.join(d, "producers"), exist_ok=True)
                 with open(os.path.join(d, rel), "w") as fh:
                     fh.write(text)
-                probs = CC.unseen_literal_paths(d, rel, None, [rel], set(), None)
+                probs = R22.unseen_literal_paths(d, rel, None, [rel], set(), None)
                 self.assertTrue(any("through a path the gate does not allow" in x for x in probs), (rel, probs))
         finally:
             shutil.rmtree(d, ignore_errors=True)

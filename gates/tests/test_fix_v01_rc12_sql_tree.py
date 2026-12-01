@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import sql_preflight as SP
 from gates.tests import fixture_project as F
 
@@ -73,7 +74,7 @@ class TreeSeesThroughWrappers(unittest.TestCase):
         # rc13 (review recheck v12, SQL): an undeclared column is refused (missing declaration); declared numeric, the
         # query runs on the declared types with SQLite's own semantics (no literal rewriting; e.g. unary + removes the
         # column's affinity, as on the real database), and the expected-result comparison judges the rows
-        header, prob = SP.run_on_fixture(q, self.O)
+        header, prob = R22.sql_run(q, self.O)
         self.assertIsNone(header, q)
         self.assertIn("o.amount", prob, q)
         # rc17 (review recheck v16, SQL F1): declared numeric, the quoted '9' is text against a number: refused by the
@@ -93,10 +94,16 @@ class TreeSeesThroughWrappers(unittest.TestCase):
         # rc20 (review recheck v19, N1; owner ruling): COLLATE is refused anywhere, so the COLLATE form is refused
         # with the COLLATE repair on the typed check (its unquoted twin is refused too); untyped it stays refused
         q = "SELECT id FROM o WHERE amount COLLATE NOCASE < '9'"
-        self.assertIsNone(SP.run_on_fixture(q, self.O)[0], q)
-        for h, p in (F.run_typed(q, self.O, ["o.amount"]), F.run_typed(q.replace("'9'", "9"), self.O, ["o.amount"])):
-            self.assertIsNone(h, q)
-            self.assertIn("COLLATE is not accepted", p, q)
+        self.assertIsNone(R22.sql_run(q, self.O)[0], q)
+        # rc22 (REFUSE and FLAG): COLLATE is a named flag; the quoted form stays refused (text compared with a number),
+        # the unquoted twin compares numbers and passes with the COLLATE flag
+        h, p = F.run_typed(q, self.O, ["o.amount"])
+        self.assertIsNone(h, q)
+        self.assertIn("text is compared", p, q)
+        n, t = F.declare_rest_text(self.O, ["o.amount"], ())
+        h, _rows, fl = SP.run_on_fixture_flags(q.replace("'9'", "9"), self.O, n, t)
+        self.assertIsNotNone(h, q)
+        self.assertTrue(any(x.startswith("FLAG collate: COLLATE is not accepted") for x in fl), fl)
 
     def test_renamed_undeclared_column_keeps_its_pairing(self):                         # rc11-fail
         for q in ("SELECT i FROM (SELECT id AS i, amount AS a FROM o) WHERE (a) < '9'",

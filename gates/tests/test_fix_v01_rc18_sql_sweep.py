@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import sql_preflight as SP
 
 
@@ -92,7 +93,7 @@ class Sweep(unittest.TestCase):
         bad, n = [], 0
         for q, refuse in cases:
             n += 1
-            h, p = SP.run_on_fixture(q, T, NUM, TXT)
+            h, p = R22.sql_run(q, T, NUM, TXT)
             typed = h is None and any(m in (p or "") for m in TYPE_MSG)
             if refuse and not typed:
                 bad.append(("should be refused", q, (p or "")[:120]))

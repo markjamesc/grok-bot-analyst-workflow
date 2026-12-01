@@ -23,6 +23,7 @@ import shutil
 import tempfile
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import check_contract as CC
 from gates.tests import fixture_project as F
 
@@ -73,7 +74,7 @@ class _Base(unittest.TestCase):
             p["reads"] = reads
         x = {"id": "C_neg", "rule": "flag negative amounts", "producer": p, "columns": ["order_id", "amount"],
              "kind": "check", "fixture_outputs": runs}
-        return CC._producer_problem(self.r, F.typed(self.r, x), None, roots)[0]
+        return R22.producer_problem(self.r, F.typed(self.r, x), None, roots)[0]
 
     def refused_outside(self, prod, path, **k):
         p = self.check(prod, **k) or ""
@@ -205,8 +206,10 @@ class Writes(_Base):
         F.wt(self.r, PY, "import tempfile\nT = 0\nopen('/etc/hostname').read() if __import__('os').path.exists('/etc/hostname') else None\n"
                          "f = tempfile.NamedTemporaryFile('w+', delete=False); f.write('1'); f.close(); open(f.name).read()\n" + PY_IO)
         p = self.check(PY) or ""
-        self.assertIn("open(f.name)", p)
-        self.assertIn("(and 1 more)", p)                  # the other: /etc/hostname, not a file of the project
+        # rc22 (REFUSE and FLAG): /etc/hostname, a literal that is not a file of the project, stays refused; open(f.name)
+        # (no literal source) is now a named flag for the Risk Reviewer (listed in rc22_moved_to_flag.json)
+        self.assertIn("/etc/hostname", p)
+        self.assertIn("not a file of the project", p)
         # the tracer still ignores system and temporary reads made by a call the allow-list does not know
         F.wt(self.r, PY, "import tempfile, io\nT = 0\nf = tempfile.NamedTemporaryFile('w+', delete=False); f.write('1'); "
                          "f.close(); io.FileIO(f.name).read()\n" + PY_IO)

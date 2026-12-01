@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import sql_preflight as SP
 from gates.tests import fixture_project as F
 from gates.tests.test_fix_v01_rc11_m6_traced import PY, PY_IO, R_IO, RP
@@ -31,7 +32,14 @@ TYPE_MSG = ("computed from a text column", "declared as text but used as a numbe
 
 
 def run(q):
-    return SP.run_on_fixture(q, T, NUM, TXT)
+    return R22.sql_run(q, T, NUM, TXT)
+
+
+def _rc22_in_flags(q, phrase):
+    """rc22 (REFUSE and FLAG): the expected message is still emitted, as a named flag of the same (refused) query"""
+    from gates import sql_preflight as _SP
+    _h, _p, fl = _SP.run_on_fixture_flags(q, T, NUM, TXT)
+    return any(phrase in f for f in fl)
 
 
 class SqlFindings(unittest.TestCase):
@@ -40,7 +48,7 @@ class SqlFindings(unittest.TestCase):
         self.assertIsNone(h, q)
         self.assertTrue(any(m in (p or "") for m in TYPE_MSG), (q, p))
         for w in want:
-            self.assertIn(w, p or "", q)
+            self.assertTrue(w in (p or "") or _rc22_in_flags(q, w), (w, p, q))   # rc22: or in its flags
         return p
 
     def passes(self, q):
@@ -171,7 +179,8 @@ class ProducerFindings(_Typed):
             body = ("T <- 0\nregion <- 'north'\np <- 'cfg/base.txt'\nif (Sys.getenv('NEVER_ON_FIXTURES') != '') "
                     + form + "\nT <- as.numeric(readLines(p))\n")
             out = self.r_(body, reads=["cfg/base.txt"])
-            if "p is bound 2 times" not in out:
+            # rc22: a rebinding to an undeclared literal is refused by the literal rule (it wins over the flag)
+            if "p is bound 2 times" not in out and "names shared/north.txt, which is not declared" not in out:
                 bad[form] = out
         self.assertEqual(bad, {})
 
@@ -181,7 +190,8 @@ class ProducerFindings(_Typed):
             body = (f"import os\nT = 0\np = 'cfg/base.txt'\nif os.environ.get('NEVER_ON_FIXTURES'):\n    {form}\n"
                     f"T = float(open(p).read())\n")
             out = self.py(body, reads=["cfg/base.txt"])
-            if ALLOW not in out:
+            # rc22: a rebinding to an undeclared literal is refused by the literal rule (it wins over the flag)
+            if ALLOW not in out and "names shared/north.txt, which is not declared" not in out:
                 bad[form] = out
         self.assertEqual(bad, {})
 
@@ -195,7 +205,7 @@ class ProducerFindings(_Typed):
         keep = PL.r_parse_problem
         PL.r_parse_problem = lambda f, t, *a, **k: "Rscript is not available to parse it"
         try:
-            out = " ".join(CC.unseen_literal_paths(self.r, "analysis/checks/h.R", [], [], set(), []))
+            out = " ".join(R22.unseen_literal_paths(self.r, "analysis/checks/h.R", [], [], set(), []))
         finally:
             PL.r_parse_problem = keep
         self.assertIn("cannot be checked by R's parser", out)

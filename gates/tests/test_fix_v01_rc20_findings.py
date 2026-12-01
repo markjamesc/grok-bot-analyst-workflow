@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import unittest
 
+from gates.tests import rc22_outcome as R22   # rc22: odd-form cases moved to FLAG (listed)
 from gates import sql_preflight as SP
 from gates.tests import fixture_project as F
 from gates.tests.test_fix_v01_rc11_m6_traced import PY, PY_IO, R_IO, RP
@@ -28,7 +29,14 @@ NUM, TXT = ["o.amount", "o.seconds"], ["o.id", "o.code"]
 
 
 def run(q):
-    return SP.run_on_fixture(q, T, NUM, TXT)
+    return R22.sql_run(q, T, NUM, TXT)
+
+
+def _rc22_in_flags(q, phrase):
+    """rc22 (REFUSE and FLAG): the expected message is still emitted, as a named flag of the same (refused) query"""
+    from gates import sql_preflight as _SP
+    _h, _p, fl = _SP.run_on_fixture_flags(q, T, NUM, TXT)
+    return any(phrase in f for f in fl)
 
 
 class SqlFindings(unittest.TestCase):
@@ -36,7 +44,7 @@ class SqlFindings(unittest.TestCase):
         h, p = run(q)
         self.assertIsNone(h, q)
         for w in want:
-            self.assertIn(w, p or "", q)
+            self.assertTrue(w in (p or "") or _rc22_in_flags(q, w), (w, p, q))   # rc22: or in its flags
         return p
 
     def passes(self, q):
