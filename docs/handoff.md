@@ -14,16 +14,19 @@ ALLOWED TO SEE: <list>
 NOT ALLOWED TO SEE: answer key; peer paths before freeze; <others>
 RULES: <only the rules this task needs>
 EXPECTED OUTPUT: <named output paths and format; parts if large>
-REPLY ENDS WITH: ANSWERED <PACKET_ID> + list of produced files
+REPLY ENDS WITH: ANSWERED <PACKET_ID> + list of produced files, then END_REPLY <SEND_ID> <nonce>
 ```
 
-Every reply ends like this, with the `PRODUCED FILES:` list never blank and `ANSWERED` as the last line:
+The Gate Runner's renderer (`gates.handoff prepare`) adds `SEND_ID: <send id>` and writes the REPLY ENDS WITH line with this send's one nonce; nobody types them.
+
+Every reply ends like this, with the `PRODUCED FILES:` list never blank, then `ANSWERED`, then `END_REPLY` as the last line (nothing after it):
 
 ```text
 PRODUCED FILES:
 - <path of each file written>
 
 ANSWERED <PACKET_ID>
+END_REPLY <SEND_ID> <nonce>
 ```
 
 A reply that settled a missing item from the public files says so before the list, one line per item, and keeps working:
@@ -39,15 +42,15 @@ MISSING INPUT: <item>
 ```
 
 ## Parent duties
-Gate runs (G0 included), captures, promotes, seals and closes are done by the Gate Runner; SQL is executed by the Database Connector; stage advancement is the Coordinator's (docs/roles/). The parent's own duties:
-- List every packet in `artifacts/packets/index.json` (id, path, status draft/sent/answered, sealed sha256, and the sealed reply once answered) and have the Gate Runner run G0 before each send and after each capture.
+Gate runs (G0 included), captures, promotes, seals and closes are done by the Gate Runner; SQL is executed by the Database Connector; stage advancement is the Coordinator's (docs/roles/). Every `gates.handoff` command (request, prepare, send-record, intake, resume, close) and `gates.techlock lock` are run by the Gate Runner, never by the parent. The parent's own duties:
+- Write each packet's text and hand it to the Gate Runner; the Gate Runner's `gates.handoff prepare` lists it in `artifacts/packets/index.json` (id, path, status draft/sent/answered, sealed sha256, and the sealed reply once answered) and runs G0 before each send and after each capture. You never edit the index by hand.
 - Build each sent packet from the template as a new file; never send the template. G0 rejects `TEMPLATE` text, `{{placeholders}}` and the format's `<...>` placeholders.
-- A packet is answered only when the child's reply arrives and ends with `ANSWERED <PACKET_ID>`. A file appearing on disk is not a completed send.
-- Record send time, the packet hash, and the captured reply hash in the run ledger.
-- Name the output paths in each packet under EXPECTED OUTPUT. The child writes only to those paths.
+- A packet is answered only when the child's reply arrives and ends with `ANSWERED <PACKET_ID>` then `END_REPLY <SEND_ID> <nonce>`, and the Gate Runner's `gates.handoff intake` promotes it on a G0 PASS. A file appearing on disk is not a completed send.
+- The runner records the send time, the packet hash and the captured reply hash in the run ledger (`send-record`, `intake`); your own ledger lines are only your decisions (`parent_notes`), which the runner names in its next request. You never write a clerical ledger line by hand.
+- Name the output paths in each packet under EXPECTED OUTPUT, in a directory of their own that does not exist yet or is empty (for example `work/risk_reviewer/<PACKET_ID>/`). `prepare` refuses a packet whose output directory already holds a file (rc4: checked at prepare only; at `send-record` the child may already be writing), or that another live packet already names (rc5: one directory per live packet). rc6: a superseded packet keeps its directory reserved until it is closed (its reply captured, or the Gate Runner's `gates.handoff child-stopped` recorded that its child is stopped); a replacement packet always uses a fresh directory. rc7: a superseded draft too (it may have been delivered before its send was recorded). The child writes only to those paths.
 - Check the reply against EXPECTED OUTPUT before the Gate Runner seals it.
 - A correction is a new packet with a `-vN` suffix that names what it supersedes.
-- When a packet is replaced (for example a sent packet that failed G0), mark the old row in `artifacts/packets/index.json` with `superseded_by` (the newer packet id), `superseded_reason` and `superseded_at` (ISO timestamp with zone). Never edit or reseal the old packet.
+- When a packet is replaced (for example a sent packet that failed G0), give the Gate Runner the new version and the reason; its `gates.handoff prepare --supersedes <old id>` marks the old row in `artifacts/packets/index.json` with `superseded_by` (the newer packet id), `superseded_reason` and `superseded_at` (ISO timestamp with zone). Never edit or reseal the old packet, and never edit the index yourself.
 - List the public schema, brief and bundle files as inputs in every packet that might need them, so a child can derive a value meaning or a mapping instead of stopping.
 - Never attach a template JSON (`*.example.json`) or any JSON with placeholder references as an input. Attach the adapted, real file or a prose summary (G0).
 
@@ -58,7 +61,9 @@ The Stakeholder gets no packet. It is briefed with exactly two files, the public
 python3 -m gates.stakeholder init <root> --stage 1 --brief <brief> --persona <persona> --run-kind live
 python3 -m gates.stakeholder capture <root> --stage 1 --id S1-M01 --speaker stakeholder --timestamp <ISO with zone> --text-file <exact chat text>
 python3 -m gates.stakeholder statement <root> --stage 1 --id ST1 --capture S1-M01 --kind brief_fact --quote "<exact words>" --brief-quote "<brief line>"
-python3 -m gates.stakeholder lock <root> --stage 1 --capture <owner capture id> --quote "<owner's lock words>"
+python3 -m gates.receipt render <root> --stage 1        # the view is rendered from the receipt the Lead wrote
+python3 -m gates.receipt check <root> --stage 1         # owner card: bytes and sha256 from the files; must PASS
+python3 -m gates.stakeholder lock <root> --stage 1 --capture <owner capture id> --quote "<owner's lock words>" --expect-sha256 <sha256 from the card>
 ```
 
 - The text file holds the message exactly as it appears in the chat (copied from the chat record, not retyped). The tool writes `captures/stage<N>_chat/<id>.txt` once, read-only, computes its sha256 and regenerates `SHA256SUMS`.
@@ -97,3 +102,35 @@ python3 -m gates.stakeholder lock <root> --stage 1 --capture <owner capture id> 
 - **Revision briefs that change a report path** say, in the brief: "update the `deliverable` field of every claim that quotes the moved report, not only the deliverables list". G5P catches a miss before placement.
 - **Builders' corrections** before send are logged in `artifacts/stage4/corrections.json`; the brief never asks the parent to unlock or re-freeze a builder's file, and the parent never writes the extract.
 - **Owner decisions** in a packet or brief are stated plain-language first (what is being decided, the options, what each does), then the technical detail.
+
+## Review v01 additions
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
+
+- **Run context and next actor.** Every packet identifies, directly or through an attached hashed run-context
+  record: run id, project root, workflow commit, applicable role and hand-off version, required framework and tool
+  versions (executable helpers by path and hash) and any owner-authorized exception to the pinned procedure. It also
+  states who receives the reply, who checks or requests the next step, and what evidence permits that step.
+  Relaying a request or result does not transfer that role's authority.
+- **Evidence completeness.** List every file the task asks the recipient to check against (dictionary, schema, owner
+  records, and both the exact proposal and the owner's words when an approval adopts a recommendation). Do not ask
+  for a check against a record the recipient may not open.
+- **Project-relative paths.** In `PRODUCED FILES:`, write each path exactly as the packet's EXPECTED OUTPUT spells it: relative to the project root, never an absolute path. The existing hash suffix for recheck records is kept.
+- **Preparation is not delivery.** A request to the Gate Runner to prepare or check a packet is a control request.
+  Deliver the task only after the required pre-send checks pass and the prepared packet is sealed; a control
+  packet's exclusion from the analytical index does not waive its pre-send checks.
+- **No reconstructed captures.** Never rebuild a message from memory, snippets or matching prefixes and suffixes and
+  label it verbatim. If the full message is unavailable, request an exact resend and record the earlier copy as
+  unverified; when the verified copy arrives, register statements against it and refresh every dependent document.
+- **Chat receipt and capture.** The Parent acknowledges receipt of requested chat answers and records capture as a
+  separate pending action; a format repair that delays capture is not a wait on the Stakeholder.
+- **Versions.** Every operative document reference names the version that describes the current candidate. If a
+  referenced view no longer matches, create a new version, update dependent paths and hashes, and send the revised
+  candidate to the required reviewers. Never instruct a blanket version for all paths.
+- **Search scope.** Search and open only the input paths listed in the packet; never widen a search to neighbouring files or a directory-wide glob. If you open an unlisted file, report the exposure in your reply separately from any claim that you did not use it.
+- **Times.** Record event times with a timezone and keep request, receipt, completion and ledger-append times
+  distinct. Timeline readers use `at` when present and otherwise `done_at`, keep ledger line order, and flag time
+  inversions; a gap that contains a recorded operation is not idle time.
+- **Waits and pauses.** The Parent owns every open wait (5-minute check, 10-minute status or resend request,
+  escalation 10 minutes later) and writes a `paused, waiting on <role or item>` ledger line whenever it stops work on
+  an open run (docs/roles/parent.md).

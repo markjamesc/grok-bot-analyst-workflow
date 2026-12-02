@@ -14,6 +14,12 @@ A plain large-output assembler. Split spec (JSON, project-relative):
 Each reply must end with its end marker line and hold exactly one fenced block (```json or ```), extracted byte-exact.
 Nothing is written unless every check passes; every write is exclusive-create (write-once).
 usage: python3 -m gates.assembly ROOT SPLIT [--report-only]
+
+Stage package (FIX_PLAN_v01 item 4; rc2 review M7): package_plan(root, stage) returns the generated stage package manifest
+(gates.package.build_manifest) after rendering the receipt views through receipt.render (gates.receipt.render_views);
+package(root, stage) writes the manifest (artifacts/stage3/package_manifest.json). G3 checks that the written manifest
+equals a rebuild.
+usage: python3 -m gates.assembly package ROOT [--stage 3]
 """
 from __future__ import annotations
 
@@ -216,8 +222,33 @@ def assemble(root, split_rel, report_only=False):
     return report
 
 
+def package_plan(root, stage="3"):
+    """Render the receipt views (receipt.render) and return the generated stage package manifest (nothing else written)."""
+    from gates import package as PKG
+    from gates import receipt as RC
+    if str(stage) != "3":
+        raise ValueError("the stage package manifest is defined for Stage 3")
+    RC.render_views(root, "3")
+    return PKG.build_manifest(root, "3")
+
+
+def package(root, stage="3"):
+    """Write the generated stage package manifest (atomic; it is regenerated, never typed). Returns its {path, sha256}."""
+    from gates import package as PKG
+    from gates.common import ref_of, write_json_atomic
+    man = package_plan(root, stage)
+    write_json_atomic(man, os.path.join(root, PKG.MANIFEST["3"]))
+    return dict(ref_of(root, PKG.MANIFEST["3"]), files=len(man["files"]))
+
+
 def main(argv=None):
     a = list(sys.argv[1:] if argv is None else argv)
+    if a and a[0] == "package":
+        if len(a) < 2 or not os.path.isdir(a[1]):
+            print(__doc__)
+            return 2
+        print(json.dumps(package(a[1], a[a.index("--stage") + 1] if "--stage" in a else "3"), indent=1))
+        return 0
     if len(a) < 2:
         print(__doc__)
         return 2

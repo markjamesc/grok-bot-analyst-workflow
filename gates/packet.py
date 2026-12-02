@@ -40,11 +40,12 @@ import re
 from gates import guards
 from gates.common import GATE_DIR, Gate, PLACEHOLDER_RE, TIMESTAMP_RE, load_json_strict, read_json_strict, ref_current, safe_rel, sha256_file, text
 from gates.derivability import derivability_checks, raised_in_replies
+from gates import reply_binding as RB
 
 INDEX = "artifacts/packets/index.json"
 FIELDS = ["PACKET_ID", "ROLE", "STAGE", "TASK", "INPUTS", "ALLOWED TO SEE", "NOT ALLOWED TO SEE", "RULES",
           "EXPECTED OUTPUT", "REPLY ENDS WITH"]
-OPTIONAL = ["SUPERSEDES"]
+OPTIONAL = ["SEND_ID", "SUPERSEDES", "KIND", "OUTPUT_RULES", "CHECKPOINT_OUTPUT_RULES", "CHECKPOINTS", "RECEIPT_DEPENDENCIES", "ACCEPTED_CODE"]  # kind fields: gates/packet_kind.py
 STAGES = {"1", "2", "2F", "3", "4", "5"}
 ROLES = {"lead-designer", "second-designer", "risk-reviewer", "sql-analyst", "analyst-r-a", "analyst-r-b"}
 DEFAULT_FORBIDDEN_PREFIXES = ["private/"]
@@ -53,7 +54,7 @@ STATUSES = ("draft", "sent", "captured", "answered")
 FIELD_RE = re.compile(r"^(" + "|".join(re.escape(f) for f in sorted(FIELDS + OPTIONAL, key=len, reverse=True)) + r"):[ \t]*(.*)$")
 INPUT_RE = re.compile(r"^\s*-\s+(?P<path>\S+)\s+sha256=(?P<sha>[0-9A-Fa-f]{64})\s+bytes=(?P<bytes>[0-9]+)"
                       r"(?:\s+part\s+(?P<k>[0-9]+)\s+of\s+(?P<K>[0-9]+))?\s*$")
-LIST_RE = re.compile(r"^\s*-\s+(\S+)\s*$")
+LIST_RE = re.compile(r"^\s*-\s+(\S+)(?:\s+sha256:([0-9a-fA-F]{64}))?\s*$")
 TEMPLATE_RES = [(re.compile(r"\bTEMPLATE\b"), "TEMPLATE marker"),
                 (re.compile(r"\{\{[^{}]*\}\}"), "{{placeholder}}"),
                 (re.compile(r"<(?:run|stage|seq|child role|one paragraph|relative path|hash|n|list|others|"
@@ -86,7 +87,8 @@ def _list_paths(lines):
 
 
 def parse_reply(body):
-    """Produced-files list: lines `- <path>` after a `PRODUCED FILES:` line, up to the next blank line or the end."""
+    """Produced-files list: lines `- <path>` (optionally `- <path> sha256:<hex>`, rc3) after a `PRODUCED FILES:` line, up to
+    the next blank line or the end."""
     lines = body.splitlines()
     start = next((i for i, x in enumerate(lines) if x.strip().upper().rstrip(":") == "PRODUCED FILES"), None)
     produced = []
@@ -98,6 +100,21 @@ def parse_reply(body):
             produced.append(m.group(1))
     last = next((x.strip() for x in reversed(lines) if x.strip()), "")
     return start is not None, produced, last
+
+
+def produced_hashes(body):
+    """rc3 review M7: {path: sha256} for produced-files entries written `- <path> sha256:<64 hex>` (the hash the producing
+    role states for what it produced); entries without a hash are absent."""
+    lines = body.splitlines()
+    start = next((i for i, x in enumerate(lines) if x.strip().upper().rstrip(":") == "PRODUCED FILES"), None)
+    out = {}
+    for x in lines[start + 1:] if start is not None else []:
+        m = LIST_RE.match(x)
+        if not m:
+            break
+        if m.group(2):
+            out[m.group(1)] = m.group(2).lower()
+    return out
 
 
 def _read(full):
@@ -119,6 +136,28 @@ def g0(root):
     fp = DEFAULT_FORBIDDEN_PREFIXES + ([s for s in fp if text(s)] if isinstance(fp, list) else [])
     unanswered, superseded, captured = [], [], []
     by_id = {p.get("id"): p for p in pk if isinstance(p, dict)}
+    # FIX_PLAN_v01 item 3: once the runner renders bound packets (index reply_binding = end_reply), every live packet
+    # must carry its own send id and nonce, and no nonce or send id is used twice.
+    bound_run = idx.get(RB.INDEX_FLAG[0]) == RB.INDEX_FLAG[1]
+    g.extra["reply_binding"] = RB.INDEX_FLAG[1] if bound_run else "legacy"
+    seen_n, seen_s, dup = {}, {}, []
+    for p in pk:
+        if not isinstance(p, dict) or not text(p.get("path")):
+            continue
+        full = safe_rel(root, p["path"])
+        if full is None or not os.path.isfile(full):
+            continue
+        try:
+            sid, nonce = RB.packet_binding(parse_packet(_read(full)))
+        except UnicodeDecodeError:
+            continue
+        for val, seen in ((nonce, seen_n), (sid, seen_s)):
+            if val:
+                if val in seen and seen[val] != p.get("id"):
+                    dup.append(f"{p.get('id')} reuses the {'nonce' if seen is seen_n else 'send id'} of {seen[val]}")
+                seen.setdefault(val, p.get("id"))
+    if pk:
+        g.add("Packet send ids and nonces unique", not dup, "; ".join(dup[:4]) if dup else "one send id and one nonce per send")
     for p in pk:
         if not isinstance(p, dict):
             continue
@@ -126,7 +165,7 @@ def g0(root):
             _check_superseded(g, root, p, by_id)
             superseded.append(p.get("id"))
             continue
-        _check_packet(g, root, p, set(ids), fs, fp)
+        _check_packet(g, root, p, set(ids), fs, fp, bound_run)
         if p.get("status") != "answered":
             unanswered.append(p.get("id"))
         if p.get("status") == "captured":
@@ -171,7 +210,7 @@ def _check_superseded(g, root, p, by_id):
             g.use(rel)
 
 
-def _check_packet(g, root, p, all_ids, forbidden_strings, forbidden_prefixes):
+def _check_packet(g, root, p, all_ids, forbidden_strings, forbidden_prefixes, bound_run=False):
     pid = p.get("id")
     lab = f"Packet {pid}"
     status = p.get("status")
@@ -224,6 +263,11 @@ def _check_packet(g, root, p, all_ids, forbidden_strings, forbidden_prefixes):
     if (f.get("STAGE") or [""])[0].strip().upper() == "5" and _norm_role((f.get("ROLE") or [""])[0]) in ("second-designer", "risk-reviewer"):
         ips = {m.group("path"): m.group("sha").lower() for m in (INPUT_RE.match(x) for x in in_lines) if m}
         precheck_checks(g, root, lab, ips)
+    if (f.get("STAGE") or [""])[0].strip().upper() == "4":
+        # Change 15b: a Stage 4 packet is complete for its kind (build packets carry the locked contract sections).
+        from gates import packet_kind
+        for name, ok_k, det_k in packet_kind.kind_checks(root, f, lab):
+            g.add(name, ok_k, det_k)
     tph = guards.placeholder_refs(root, [m.group("path") for m in (INPUT_RE.match(x) for x in in_lines) if m])
     g.add(f"{lab} no template placeholder references", not tph,
           (guards.describe(tph) + " -- " + guards.TEMPLATE_HINT) if tph else "none")
@@ -240,6 +284,25 @@ def _check_packet(g, root, p, all_ids, forbidden_strings, forbidden_prefixes):
     rew = " ".join(f.get("REPLY ENDS WITH") or [])
     g.add(f"{lab} reply contract", f"ANSWERED {pid}" in rew and "produced files" in rew.lower(),
           f"REPLY ENDS WITH must require `ANSWERED {pid}` and a list of produced files")
+    sid, nonce = RB.packet_binding(f)
+    # rc2 review m11: END_REPLY binding is required for every packet governed by this release, whatever the index flag
+    # says; only an index row marked pre_fix_history (an answered packet from before the fix) is exempt.
+    legacy = p.get("pre_fix_history") is True
+    legacy_ok = False
+    if legacy:
+        # rc3 review NEW-2: the flag needs proof that the packet predates the fix (a ledger line naming it before the
+        # write-once fix pin). rc5 (review recheck v04, migration): the proof, not the run's bound flag, decides; the
+        # first prepare after a migration binds the index, and genuine pre-fix packets with ledger proof stay exempt.
+        # A packet prepared by the runner carries binding fields, so it can never qualify.
+        prf, prd = RB.pre_fix_proof(root, pid)
+        legacy_ok = status in ("answered",) and not (sid or nonce) and prf
+        g.add(f"{lab} pre-fix history packet", legacy_ok,
+              "pre_fix_history is allowed only for an answered packet from before END_REPLY (no binding fields), with a "
+              f"ledger line naming it before the fix pin: {prd}")
+    need = not legacy_ok
+    if need or sid or nonce:
+        okb, detb = RB.contract_ok(f)
+        g.add(f"{lab} END_REPLY binding in the reply contract", okb, detb)
     expected = _list_paths(f.get("EXPECTED OUTPUT") or [])
     g.add(f"{lab} expected outputs named", bool(expected) and all(safe_rel(root, x) for x in expected),
           "EXPECTED OUTPUT: one `- <project path>` line per output")
@@ -248,7 +311,7 @@ def _check_packet(g, root, p, all_ids, forbidden_strings, forbidden_prefixes):
         sup = (f.get("SUPERSEDES") or [""])[0].strip()
         g.add(f"{lab} names what it supersedes", text(sup) and sup in all_ids and sup != pid, "SUPERSEDES: <earlier packet id in the index>")
     if status in ("captured", "answered"):
-        _check_reply(g, root, p, pid, lab, expected)
+        _check_reply(g, root, p, pid, lab, expected, (sid, nonce) if (need or sid or nonce) else None)
 
 
 G5P_HISTORY_PREFIX = "G5P-"
@@ -348,7 +411,7 @@ def precheck_checks(g, root, lab, inputs):
           + (f"; {why[:3]}" if why and not good else ""))
 
 
-def _check_reply(g, root, p, pid, lab, expected):
+def _check_reply(g, root, p, pid, lab, expected, binding=None):
     r = p.get("reply")
     ok = ref_current(root, r)
     g.add(f"{lab} reply sealed", ok, "reply {path, sha256} current (captured and sealed by the parent)")
@@ -361,7 +424,16 @@ def _check_reply(g, root, p, pid, lab, expected):
         g.add(f"{lab} reply is UTF-8 text", False, r["path"])
         return
     has_list, produced, last = parse_reply(body)
-    g.add(f"{lab} reply ends with ANSWERED", last == f"ANSWERED {pid}", f"last non-empty line must be `ANSWERED {pid}`; got {last[:80]!r}")
+    if binding is None:
+        g.add(f"{lab} reply ends with ANSWERED", last == f"ANSWERED {pid}", f"last non-empty line must be `ANSWERED {pid}`; got {last[:80]!r}")
+    else:
+        # FIX_PLAN_v01 item 3: a bound reply ends with `ANSWERED <id>` then `END_REPLY <send id> <nonce>` (shared rule).
+        lines = [x.strip() for x in body.splitlines() if x.strip()]
+        prev = lines[-2] if len(lines) > 1 else ""
+        g.add(f"{lab} reply ends with ANSWERED", prev == f"ANSWERED {pid}",
+              f"the line before END_REPLY must be `ANSWERED {pid}`; got {prev[:80]!r}")
+        okt, dett = RB.reply_tail(body, pid, binding[0], binding[1]) if all(binding) else (False, "packet binding incomplete")
+        g.add(f"{lab} reply END_REPLY binding", okt, dett)
     g.add(f"{lab} produced-files list not blank", has_list and bool(produced), "`PRODUCED FILES:` followed by `- <path>` lines")
     missing = [x for x in expected if x not in produced]
     g.add(f"{lab} produced files cover expected outputs", has_list and not missing, f"not listed: {missing}" if missing else "ok")

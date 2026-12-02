@@ -28,3 +28,12 @@
 
 ## Outputs
 - Chat messages only. The Gate Runner captures every message the stage relies on, exactly, with its timestamp (see docs/handoff.md, "Live Stakeholder chat").
+
+## Review v01 additions
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
+
+- Reply to each opening, clarification or confirm-or-correct request in the group chat. If the answer is not ready,
+  say so and give an expected reply time.
+- If the parent asks for an answer you already sent, repost the complete answer and name the time of the earlier
+  message.

@@ -45,14 +45,15 @@ class PublishAfterFirstRead:
     opens it a second time, `finish()` replaces it after the gate returns: either way the replacement comes after the read
     the gate judged, so the gate's record must not be current afterwards."""
 
-    def __init__(self, path, new_bytes):
+    def __init__(self, path, new_bytes, at_open=2):
         self.path, self.new, self.opens, self.done = os.path.abspath(path), new_bytes, 0, False
+        self.at_open = at_open      # rc3: the open before which the replacement is published (default: the second)
 
     def __call__(self, file, mode="r", *args, **kw):
         if isinstance(file, (str, bytes, os.PathLike)) and os.path.abspath(os.fsdecode(file)) == self.path \
                 and "r" in mode and "+" not in mode:
             self.opens += 1
-            if self.opens == 2 and not self.done:
+            if self.opens == self.at_open and not self.done:
                 self.done = True
                 _put(self.path, self.new)
         return REAL_OPEN(file, mode, *args, **kw)
@@ -137,15 +138,32 @@ class RepairRound4(unittest.TestCase):
 
     # ---- 3. G6 records the earlier gate records it judged
     def test_g6_does_not_record_a_g0_fail_published_after_it_judged_the_pass(self):
+        # rc3: since the Stage 4 lock validator re-runs the close checks, G6 reads G0 more than once. The replacement is
+        # published after G6's last read of G0 (counted on a dry copy), so G6 judged only the PASS: it must PASS and its
+        # attempt must not stay current. A replacement published between two reads must never leave G6 PASS and current.
+        d = self.copy()
+        dcur = os.path.join(d, "artifacts/gates/G0.json")
+        count = PublishAfterFirstRead(dcur, _bytes(dcur), at_open=10 ** 9)
+        with mock.patch("builtins.open", count):
+            run_gate("G6", d, attempt_id="G6-r4-0", record=False)
+        self.assertGreaterEqual(count.opens, 1)
         r = self.copy()
         cur = os.path.join(r, "artifacts/gates/G0.json")
-        hook = PublishAfterFirstRead(cur, _fail_copy(cur))
+        hook = PublishAfterFirstRead(cur, _fail_copy(cur), at_open=count.opens + 1)
         with mock.patch("builtins.open", hook):
             g6 = run_gate("G6", r, attempt_id="G6-r4-1")
         hook.finish()
         self.assertEqual(g6["result"], "PASS", failed(g6))
         ok, det = A.attempt_check(r, "G6", "G6-r4-1")
         self.assertFalse(ok, f"the G0 record G6 judged was replaced by a FAIL; G6 must not stay current: {det}")
+        r2 = self.copy()
+        cur2 = os.path.join(r2, "artifacts/gates/G0.json")
+        mid = PublishAfterFirstRead(cur2, _fail_copy(cur2))
+        with mock.patch("builtins.open", mid):
+            g6b = run_gate("G6", r2, attempt_id="G6-r4-2")
+        mid.finish()
+        ok2, _ = A.attempt_check(r2, "G6", "G6-r4-2")
+        self.assertFalse(g6b["result"] == "PASS" and ok2, "a G0 FAIL published mid-run left G6 PASS and current")
 
 
 class ExplainerRoles(unittest.TestCase):

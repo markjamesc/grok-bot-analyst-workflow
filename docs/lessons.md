@@ -75,3 +75,4 @@ Repair round 4 of the 2026-11-22 changes (independent review; no case content or
 - L48 | G5P parsed one ledger and recorded another's hash | Gate.load records the parsed bytes' hash | test_g5p_never_passes_a_ledger_it_did_not_parse
 - L49 | G6 judged an earlier PASS and recorded the hash of a FAIL published right after | gate_record_read | test_g6_does_not_record_a_g0_fail_published_after_it_judged_the_pass
 - L50 | The explainer still gave G1 and G3S to the parent | name the Gate Runner and Database Connector | test_explainer_names_the_gate_runner
+- L51 | A standalone close kept old fixture-output evidence, and a technical-lock recheck missed a later returned clearance (known limits KL-LC1, KL-LC2) | rerun the affected gates after every edit and run a fresh direct close before advancing; keep both checks (owner approval 2026-12-02, role review v01) | NOT YET WRITTEN

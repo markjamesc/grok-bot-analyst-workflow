@@ -70,10 +70,18 @@ def lint(sql):
     first = re.match(r"\s*\(*\s*([A-Za-z]+)", body)
     if not first or first.group(1).upper() not in ("SELECT", "WITH"):
         probs.append("statement must start with SELECT or WITH")
-    words = {w.upper() for w in re.findall(r"[A-Za-z_][A-Za-z_0-9]*", body)}
+    # rc15 (owner decision, review recheck v14): replace(x, a, b) is a read-only scalar text function and is allowed.
+    # Only that form is exempt: REPLACE directly followed by "(" (no SQLite write statement has REPLACE before "(":
+    # REPLACE INTO, INSERT OR REPLACE, UPDATE OR REPLACE and ON CONFLICT REPLACE all stay forbidden, and INSERT, UPDATE,
+    # INTO and CREATE are forbidden words of their own). The engine's authorizer still denies every write.
+    scan = re.sub(r"(?i)(?<![A-Za-z_0-9])REPLACE(?=\s*\()", " replace_fn ", body)
+    words = {w.upper() for w in re.findall(r"[A-Za-z_][A-Za-z_0-9]*", scan)}
     bad = sorted(words & set(FORBIDDEN))
     if bad:
-        probs.append(f"forbidden keywords: {bad}")
+        # rc14 (review recheck v13, SQL sweep): the refusal names a repair
+        fix = (" (write and session statements are not allowed; if a word is a column or table name, write it in double "
+               f"quotes, e.g. \"{bad[0].lower()}\"")
+        probs.append(f"forbidden keywords: {bad}{fix})")
     return probs
 
 

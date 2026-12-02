@@ -14,6 +14,9 @@ Commands (all paths project-relative; each refuses and changes nothing on a bad 
   python3 -m gates.stakeholder statement <root> --stage 1|2 --id <ST id> --capture <ID> --kind <kind> --quote <text>
           [--brief-quote <text>] [--authorized-by <owner capture ID> --authorized-quote <text>]
   python3 -m gates.stakeholder lock <root> --stage 1|2 --capture <owner capture ID> --quote <text>
+          --expect-sha256 <receipt sha256 from `python3 -m gates.receipt check`>
+  (lock refuses unless the structured-receipt precheck PASSes and the lock capture is strictly later than every
+  capture the receipt cites; captures need seconds-precision timestamps)
 
 Files: conversation record artifacts/stage<N>/conversation.json; captures captures/stage<N>_chat/<ID>.txt plus
 captures/stage<N>_chat/SHA256SUMS (sha256sum format, regenerated from the files); owner lock
@@ -48,6 +51,7 @@ STAGES = ("1", "2")
 SUBJECT = {"1": "artifacts/stage1_decision.json", "2": "artifacts/stage2_framing.json"}
 SUMS = "SHA256SUMS"
 MOCK_LABEL = "REHEARSAL MOCK"
+SECONDS_TS_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(Z|[+-][0-9]{2}:[0-9]{2})$")
 
 # A Stakeholder input may never be one of these (docs/rules.md 32). Case-insensitive, matched on the whole path.
 FORBIDDEN_INPUT_RE = re.compile(r"(^|/)(private[^/]*|original|scoring|keys?|packets|reviews?|captures|replies)(/|$)"
@@ -92,9 +96,37 @@ def norm(s):
     return re.sub(r"\s+", " ", s or "").strip()
 
 
-def numbers(s):
+# Number-trace false alarms (v03 ST1-20 '12' vs the brief's 'twelve'; ST1-23 '9:41' read as 9 and 41; slimming review
+# change 1). Clock times are not quantities: H:MM or HH:MM(:SS), hours 0-23, minutes 00-59, optional am/pm. A ratio such
+# as 7:3 (one-digit right side) is still read as numbers. Spelled numbers are read on the brief side only (words=True),
+# so a digit in a statement can trace to a word in the brief; an invented number is still untraced.
+CLOCK_RE = re.compile(r"(?<![\w.:])(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?(?:\s?[ap]\.?m\.?)?(?![\w:])", re.I)
+_UNITS = ("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+          "seventeen eighteen nineteen").split()
+_TENS = {"twenty": 20, "thirty": 30, "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70, "eighty": 80, "ninety": 90}
+NUM_WORDS = dict({w: i for i, w in enumerate(_UNITS)}, **_TENS, hundred=100)
+NUM_WORD_RE = re.compile(r"\b(?:(" + "|".join(_TENS) + r")[-\s](one|two|three|four|five|six|seven|eight|nine)|("
+                         + "|".join(NUM_WORDS) + r"))\b", re.I)
+
+
+def word_numbers(s):
+    """Spelled-out numbers in s as the same strings numbers() returns ('twelve' -> '12.0', 'twenty-five' -> '25.0')."""
     out = set()
-    for m in NUM_RE.finditer(s or ""):
+    for m in NUM_WORD_RE.finditer(s or ""):
+        if m.group(1):
+            out.add(str(float(_TENS[m.group(1).lower()] + NUM_WORDS[m.group(2).lower()])))
+        else:
+            out.add(str(float(NUM_WORDS[m.group(3).lower()])))
+    return out
+
+
+def numbers(s, words=False):
+    """Numbers written in s (clock times skipped). words=True also reads spelled-out numbers (brief side only)."""
+    out = set()
+    s = CLOCK_RE.sub(" ", s or "")
+    if words:
+        out |= word_numbers(s)
+    for m in NUM_RE.finditer(s):
         t = m.group(0).replace(",", "").rstrip("%").lstrip("+")
         try:
             out.add(str(float(t)))
@@ -197,8 +229,9 @@ def capture(root, stage, cid, speaker, timestamp, chat_bytes, label=None):
         raise Refused("capture id: letters, digits, _ . - only")
     if speaker not in SPEAKERS:
         raise Refused(f"speaker must be one of {SPEAKERS}")
-    if parse_ts(timestamp) is None:
-        raise Refused("timestamp must be ISO 8601 with a zone, e.g. 2026-11-16T19:40:12-06:00")
+    if parse_ts(timestamp) is None or not SECONDS_TS_RE.match(timestamp):
+        raise Refused("timestamp must be ISO 8601 with seconds and a zone, e.g. 2026-11-16T19:40:12-06:00 "
+                      "(minute-rounded captures cannot prove a strictly later lock)")
     if any(c.get("id") == cid for c in rec["captures"]):
         raise Refused(f"capture {cid} already recorded; captures are write-once")
     try:
@@ -255,20 +288,58 @@ def statement(root, stage, sid, cid, kind, quote, brief_quote=None, auth_cid=Non
     return st
 
 
-def lock(root, stage, cid, quote):
+def _cited_capture_times(root, stage, subject):
+    """(capture id, time) of every capture the receipt's sources cite, through statements or directly (Stages 1-2)."""
+    obj, err = load_json_strict(os.path.join(root, SUBJECT[stage]))
+    sources = obj.get("sources") if isinstance(obj, dict) and isinstance(obj.get("sources"), list) else []
+    out = []
+    for st in STAGES[: int(stage)]:
+        rec, err = load_json_strict(os.path.join(root, record_rel(st)))
+        if err or not isinstance(rec, dict):
+            continue
+        caps = {c.get("id"): c for c in rec.get("captures", []) if isinstance(c, dict)}
+        stm = {x.get("id"): x for x in rec.get("statements", []) if isinstance(x, dict)}
+        for s in sources:
+            if not isinstance(s, dict):
+                continue
+            cid = stm.get(s.get("statement"), {}).get("capture") if s.get("statement") else s.get("capture")
+            if cid in caps:
+                out.append((cid, parse_ts(caps[cid].get("timestamp"))))
+    return out
+
+
+def lock(root, stage, cid, quote, expect_sha256=None):
+    """Write the owner lock. Refuses unless: the capture is the owner's, the quote is in it and is a plain lock; the
+    stage receipt passes the structured-receipt precheck (gates/receipt.py: receipt built, view rendered from it);
+    the expected sha256 (from the owner card, never typed) equals the current receipt; and the lock capture is strictly
+    later than every capture the receipt cites (slimming review section 1C and change 3)."""
+    from gates import receipt as RC
     rec = _load_record(root, stage)
     c, body = _capture_body(root, rec, cid)
     if c is None or c.get("speaker") != "owner":
         raise Refused("a lock cites an owner capture; the Stakeholder's approval is never a lock")
     if norm(quote) not in norm(body):
         raise Refused(f"the quote is not in capture {cid}")
+    if not plain_lock(quote):
+        raise Refused("the quote is not a plain lock (lock word, not negated or conditional)")
     p = os.path.join(root, lock_rel(stage))
     if os.path.exists(p):
         raise Refused(f"{lock_rel(stage)} exists; a new lock is a new version (supersede it first)")
-    obj = {"stage": stage, "subject": ref_of(root, SUBJECT[stage]), "conversation": record_rel(stage),
-           "capture": cid, "quote": quote}
-    if obj["subject"]["sha256"] is None:
+    subj = ref_of(root, SUBJECT[stage])
+    if subj["sha256"] is None:
         raise Refused(f"{SUBJECT[stage]} missing")
+    if expect_sha256 is not None and expect_sha256 != subj["sha256"]:
+        raise Refused(f"expected sha256 {expect_sha256!r} is not the current {SUBJECT[stage]} ({subj['sha256']}); "
+                      "generate the owner card from the file (python3 -m gates.receipt check)")
+    pc = RC.precheck_record(root, stage, [expect_sha256] if expect_sha256 is not None else None)
+    if pc["result"] != "PASS":
+        raise Refused(f"structured-receipt precheck FAIL for Stage {stage}: {pc['failing']}")
+    t = parse_ts(c.get("timestamp"))
+    early = [x for x, tx in _cited_capture_times(root, stage, subj) if tx is None or t is None or not t > tx]
+    if early:
+        raise Refused(f"the lock capture {cid} is not strictly later than cited capture(s) {sorted(set(early))}")
+    obj = {"stage": stage, "subject": subj, "conversation": record_rel(stage), "capture": cid, "quote": quote,
+           "receipt_precheck": pc}
     write_json_atomic(obj, p)
     return obj
 
@@ -398,7 +469,7 @@ def statement_checks(g, L, conv):
     sts = sts if isinstance(sts, list) else None
     g.add(f"{L}: statements listed", sts is not None, "statements: [{id, capture, kind, quote, ...}]")
     shape, missing, fact_bad, pref_fact, rule_bad, num_bad = [], [], [], [], [], []
-    brief_nums = numbers(conv.brief_text)
+    brief_nums = numbers(conv.brief_text, words=True)
     for s in sts or []:
         if not (isinstance(s, dict) and text(s.get("id")) and s.get("kind") in KINDS and text(s.get("quote"))):
             shape.append(s.get("id") if isinstance(s, dict) else s)
@@ -518,8 +589,12 @@ def lock_checks(g, stage, conv, cited_ts):
     g.add(f"{L}: plain lock words", plain_lock(q),
           "the quote says lock/approve/confirm/agree/go ahead/sign off/accept, not negated or conditional ('no changes' is fine)")
     t = parse_ts(c.get("timestamp")) if c else None
-    late = t is not None and all(t >= x for x in cited_ts)
-    g.add(f"{L}: after every message it relies on", late, "the lock capture is not earlier than any cited capture")
+    late = t is not None and all(t > x for x in cited_ts)
+    g.add(f"{L}: after every message it relies on", late,
+          "the lock capture is strictly later than every cited capture (a tie is refused; slimming review 1C, probe P6)")
+    from gates import receipt as RC
+    ok_pc, det_pc = RC.recorded_precheck_ok(g.root, lk, stage)
+    g.add(f"{L}: structured receipt checked before the lock", ok_pc, det_pc)
 
 
 # ------------------------------------------------------------------------------------------------ CLI
@@ -557,7 +632,9 @@ def main(argv=None):
             res = statement(root, stage, o["id"], o["capture"], o["kind"], o["quote"], o.get("brief_quote"),
                             o.get("authorized_by"), o.get("authorized_quote"))
         else:
-            res = lock(root, stage, o["capture"], o["quote"])
+            if not text(o.get("expect_sha256")):
+                raise Refused("--expect-sha256 <the receipt sha256 from the owner card> is required for a lock")
+            res = lock(root, stage, o["capture"], o["quote"], o["expect_sha256"])
     except (Refused, KeyError, FileNotFoundError, FileExistsError) as e:
         print(json.dumps({"result": "REFUSED", "error": f"{type(e).__name__}: {e}"}))
         return 1

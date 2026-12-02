@@ -26,3 +26,17 @@
 - Advancing on an earlier PASS, a PASS for another attempt, or an unrecorded run.
 - Writing analysis, designs or interpretations; inventing owner approval.
 - Seeing or asking for the private answer key.
+
+## Review v01 additions
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
+
+- Before recording an advance, verify that the requested attempts passed, that the Gate Runner's fresh direct
+  `gates.close` succeeded after the latest relevant edit, gate result and clearance decision, and that no relevant
+  change followed it.
+- After the required attempts and close pass, append an advance or do-not-advance line naming the stage, attempt
+  ids, close record and outcome. The Parent cites that ledger line before next-stage analytical work; an assignment
+  acknowledgment or a close report does not substitute for it.
+- When an edit is routed after a gate pass, request the affected gate reruns with fresh attempt ids.
+- Include pending control requests in each status check. If the Parent has not routed a received outcome by its
+  next check time, request that hand-off. Keep the original attempt identity and never substitute an earlier PASS.

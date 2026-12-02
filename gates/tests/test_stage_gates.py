@@ -40,6 +40,7 @@ class StageGates(unittest.TestCase):
         for g in ORDER:
             if g == "G4c":
                 F.add_g4c_review(cls.base)
+            F.before_gate(cls.base, g)
             rec = run_gate(g, cls.base)
             cls.records[g] = rec
         cls.n = 0
@@ -164,7 +165,12 @@ class StageGates(unittest.TestCase):
         F.add_feasibility(r, feas="partly")
         self.assertFailsOn("G2F", r, "Owner decision on partly/no")
         f = F.rj(r, "artifacts/stage2f_feasibility.json")
+        # rc2 (review B1), stricter: bare approval text plus a timestamp no longer counts; the owner's words must be captured.
         f["owner_decision"] = {"decision": "proceed", "approval_text": "Proceed with partial coverage", "approval_timestamp": "2026-11-09T10:00:00Z"}
+        F.wj(r, "artifacts/stage2f_feasibility.json", f)
+        F.review(r, "artifacts/stage2f/reviews/risk_reviewer_feasibility.json", "risk_reviewer", ["artifacts/stage2f_feasibility.json"])
+        self.assertFailsOn("G2F", r, "Owner decision on partly/no")
+        f["owner_decision"] = F.owner_2f_decision(r, words="Proceed with partial coverage.")
         F.wj(r, "artifacts/stage2f_feasibility.json", f)
         F.review(r, "artifacts/stage2f/reviews/risk_reviewer_feasibility.json", "risk_reviewer", ["artifacts/stage2f_feasibility.json"])
         self.assertEqual(run_gate("G2F", r)["result"], "PASS")
@@ -290,15 +296,17 @@ class StageGates(unittest.TestCase):
         self.assertFailsOn("G3K", r, "Repair count consistent with status")
 
     # ---------------------------------------------------------------- G3
-    def test_g3_owner_approval_missing(self):
+    # FIX_PLAN_v01 item 5 (lock split): Stage 3 is locked technically; the two tests below were "owner approval missing"
+    # and "design changed after approval". They now check the same two failures against the technical lock.
+    def test_g3_technical_lock_missing(self):
         r = self.copy()
-        os.remove(os.path.join(r, "artifacts/stage3_owner_approval.json"))
-        self.assertFailsOn("G3", r, "Owner approved the exact design hash")
+        os.remove(os.path.join(r, "artifacts/stage3_technical_lock.json"))
+        self.assertFailsOn("G3", r, "Stage 3 technical lock: receipt written by the lock tool")
 
-    def test_g3_design_changed_after_approval(self):
+    def test_g3_design_changed_after_technical_lock(self):
         r = self.copy()
         d = F.rj(r, "artifacts/stage3_grok_design.json"); d["note"] = "late edit"; F.wj(r, "artifacts/stage3_grok_design.json", d)
-        self.assertFailsOn("G3", r, "Owner approved the exact design hash")
+        self.assertFailsOn("G3", r, "Stage 3 technical lock: bound evidence current")
 
     def test_g3_placeholder_approval(self):
         r = self.copy()
@@ -370,10 +378,11 @@ class StageGates(unittest.TestCase):
         d = F.rj(r, "artifacts/stage3_grok_design.json")
         d["reporting_rules"] = ["Report each group's rate and the difference in points, labeled descriptive (associational).",
                                 "Do not present the rate difference as a causal effect of the program."]
-        F.wj(r, "artifacts/stage3_grok_design.json", d); F.approve_design(r)
+        F.wj(r, "artifacts/stage3_grok_design.json", d)
         F.review(r, "artifacts/stage3/reviews/second_designer_compare.json", "second_designer", d["review_subjects"])
         F.review(r, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", d["review_subjects"])
         self.assertEqual(run_gate("G3K", r)["result"], "PASS")
+        F.before_gate(r, "G3")   # FIX_PLAN_v01 item 1: the lock step comes after the reviews and G3K are current
         rec = run_gate("G3", r)
         self.assertEqual(rec["result"], "PASS", failed(rec))
 
@@ -410,11 +419,12 @@ class StageGates(unittest.TestCase):
         d["reconciliation"]["outputs"][0]["tolerance"] = {"fields": ["total"], "absolute_tolerance": 1e-6, "relative_tolerance": 0,
                                                        "rounding_reason": "R and SQL round the summed amount differently"}
         F.wj(r, "artifacts/stage3_grok_design.json", d)
-        F.approve_design(r)
+        # item 5: no owner approval at Stage 3 (lock split); the technical lock is made by before_gate below
         F.review(r, "artifacts/stage3/reviews/second_designer_compare.json", "second_designer", d["review_subjects"])
         F.review(r, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", d["review_subjects"])
         self.assertFailsOn("G3", r, "G3K PASS and current")  # G3K read the old design
         self.assertEqual(run_gate("G3K", r)["result"], "PASS")
+        F.before_gate(r, "G3")   # FIX_PLAN_v01 item 1: the lock step comes after the reviews and G3K are current
         self.assertEqual(run_gate("G3", r)["result"], "PASS")
         self.assertEqual(run_gate("G4a", r)["result"], "PASS")
         self.assertEqual(run_gate("G4b", r)["result"], "PASS")

@@ -11,7 +11,7 @@
 9. Large outputs come in parts, with assembly and a log.
 10. No push to `main` without one owner approval.
 11. After a repair, the current file goes back to every required reviewer before its gate. A review of a superseded version does not count.
-12. A child's work is done only when its reply reaches the parent and ends with `ANSWERED <PACKET_ID>` after a non-blank list of produced files. A file on disk is not a reply.
+12. A child's work is done only when its reply reaches the parent and ends, after a non-blank list of produced files, with `ANSWERED <PACKET_ID>` then `END_REPLY <SEND_ID> <nonce>` as the last line. A file on disk is not a reply.
 13. Never send a template. Sent packets are new versions with no `TEMPLATE` text or `{{placeholders}}` (G0).
 14. **Check public files before stopping.** A missing input or mapping (what a field value means, which entity is which, a code list, a unit) is first checked against the public schema, brief and bundle files. If they settle it, record the derivation and continue. Only an item they do not settle may stop the work, and it goes to the owner. The parent records every check in `artifacts/derivability.json`; G0 and GD fail a stop that was not checked or that a public file already answers.
 15. **Descriptive rates are allowed and expected.** Report group rates and their differences (for example each group's rate and the gap in points) when the question calls for them, labeled descriptive or associational, not causal. Never write a blanket "no rates" rule; restrict causal wording instead. G3 fails a design that bans rates; G5 fails a rate claim without a descriptive label.

@@ -10,7 +10,7 @@
 - Before you stop on a missing input or mapping (what a field value means, which entity is which, a code list, a unit), check the public schema, brief and bundle files in your packet. If they settle it, write `DERIVED: <item> from <path>: <how>` in your reply and keep working. Stop only if they do not, with one `MISSING INPUT: <item>` line per item. The parent re-checks the public files before it accepts the stop.
 - Descriptive rates and differences (each group's rate and the gap in points) are allowed and expected when the question compares groups. Label them descriptive or associational, not causal. Never write or accept a blanket "no rates" rule; restrict causal wording instead.
 - When you finish, send your reply to the parent. Writing the files is not enough: the parent does not treat a file that appears on disk as a completed send.
-- End every reply with a `PRODUCED FILES:` line followed by one `- <path>` line per file you wrote (never blank), and make the last line `ANSWERED <PACKET_ID>`.
+- End every reply with a `PRODUCED FILES:` line followed by one `- <path>` line per file you wrote (never blank; for a recheck result record write `- <path> sha256:<64 hex>`, the hash of the record as you wrote it), then end with `ANSWERED <PACKET_ID>` on one line and `END_REPLY <SEND_ID> <nonce>` (both from the packet's REPLY ENDS WITH line) as the last line, with nothing after it.
 - Report any rule in the packet you think is wrong; do not silently ignore it.
 - At Stage 3, first write your own independent design from the Stage 3 inputs only. Do not see or ask for the Lead Designer's draft or reasoning until that design is sealed. Then compare against the lead's design and report the differences.
 - At Stage 5, read the G5P precheck log in your packet first. For each failing check, say whether it is a real defect in the ledger or a tool limit, with the evidence.
@@ -39,3 +39,10 @@
 - Seeing or asking for the private answer key.
 - Overwriting or resealing any sent, reviewed, or frozen file. Corrections are new versions.
 - Writing to any live system.
+
+## Review v01 additions
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
+
+- Search and open only the input paths listed in the packet; never widen a search to neighbouring files or a directory-wide glob. If you open an unlisted file, report the exposure in your reply separately from any claim that you did not use it.
+- In `PRODUCED FILES:`, write each path exactly as the packet's EXPECTED OUTPUT spells it: relative to the project root, never an absolute path.

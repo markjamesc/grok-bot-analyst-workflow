@@ -16,10 +16,16 @@ import os
 import re
 from decimal import Decimal, InvalidOperation
 
+from gates import check_contract as CC
+from gates import package as PKG
+from gates import techlock as TL
+from gates import feasibility_ruling as FR
+from gates import decision_fit as DF
 from gates import methodology as M
 from gates import procedure as P
 from gates import guards, reconcile, repair, sql_select_only
 from gates import stakeholder as SH
+from gates import approval as AP
 from gates import workflow_gate as WG
 from gates.common import (FAIL, GATE_DIR, PASS, PLACEHOLDER_RE, Gate, ToolError, approval_ok, gate_record_current, gate_record_read, ref_current, ref_of,
                           review_checks, safe_rel, sha256_file, text, write_once, TIMESTAMP_RE)
@@ -43,11 +49,29 @@ def r_stage_checks(g, step_id):
     try:
         g.extend(P.validate_stage_receipt(step_id, receipt, g.root), "R: ")
         g.extend(M.m_operations(g.root, None, step_id, receipt=rel), "R: ")
+        _use_operations(g, step_id)     # rc2 review B3: the operations evidence the R checks read is an input
         closure = P.step_closure(g.root, step_id, receipt)
         g.add("R: Stage evidence closure", closure is not None, "All receipt and packet references must remain valid before completion")
     except (RError, P.Stop) as e:
         g.add("R: stage checks ran", False, f"the R gate stops on this input: {e}")
     return receipt
+
+
+def _use_operations(g, step_id):
+    from gates.common import load_json_strict
+    rel = f"artifacts/operations/{step_id}.json"
+    full = safe_rel(g.root, rel)
+    if full is None or not os.path.isfile(full):
+        return
+    g.use(rel)
+    o, err = load_json_strict(full)
+    for s in (o.get("sends") if isinstance(o, dict) and isinstance(o.get("sends"), list) else []):
+        if not isinstance(s, dict):
+            continue
+        refs = [s.get("packet"), s.get("reply"), s.get("capture")] + (s.get("attachments") if isinstance(s.get("attachments"), list) else [])
+        for r in refs:
+            if isinstance(r, dict) and text(r.get("path")) and safe_rel(g.root, r["path"]) and os.path.isfile(os.path.join(g.root, r["path"])):
+                g.use(r["path"])
 
 
 def _plain(rel, g):
@@ -135,12 +159,16 @@ def stage2_conversation_checks(g, f):
     if c1 and c2:
         g.add("Stage 2 chat: same brief as Stage 1", c1.rec.get("brief") == c2.rec.get("brief"), "brief {path, sha256} equal in both records")
     ts = SH.source_checks(g, "Framing", f.get("sources"), convs, brief)
-    allowed = SH.numbers(brief)
+    # Slimming review change 1 (probe P5): the brief and owner-authorised quotes are read with spelled numbers, and clock
+    # times are skipped, so a brief that says "ten" traces a threshold of 10. The threshold side is read as written.
+    # The check itself is kept whole: it caught the wait-trigger numbers placed inside the threshold (practice run
+    # 2026-11-23, F5: untraced 15, 25, 5 ...), and that replay must still FAIL.
+    allowed = SH.numbers(brief, words=True)
     for c in convs:
         for s in c.statements.values():
             if s.get("kind") in ("rule_change", "twist") and SH._in(s.get("quote"), c.bodies.get(s.get("capture"))) \
                     and SH._authorized(c, s):
-                allowed |= SH.numbers(s.get("quote"))
+                allowed |= SH.numbers(s.get("quote"), words=True)
     th = f.get("threshold")
     th_nums = SH.numbers(json.dumps(th) if not isinstance(th, str) else th)
     extra = sorted(th_nums - allowed)
@@ -152,7 +180,9 @@ def stage2_conversation_checks(g, f):
 
 # ------------------------------------------------------------------------------------------------ G2F feasibility
 F_TOP = {"stage", "questions", "owner_decision", "sources"}
-F_Q = {"question_id", "feasibility", "reason", "structure", "quality"}
+F_Q = {"question_id", "feasibility", "reason", "structure", "quality", "terms"}
+F_TERM = {"term", "confirmed", "reason", "limit", "measured"}   # rc2 B1: limit / measured are checked against the ruling
+FEAS_RANK = {"yes": 2, "partly": 1, "no": 0}
 F_STRUCT = {"table", "column", "type", "nullable", "primary_key", "foreign_key", "grain", "description", "available"}
 F_QUAL = {"table", "column", "issue", "null_rate", "duplicate_rate", "coverage", "freshness", "note", "severity"}
 F_SOURCE = {"name", "kind", "description"}
@@ -204,13 +234,60 @@ def g2f(root):
     leaks = [p for p, k, v in _walk(fz) if isinstance(v, str) and ("answer_key" in v.lower() or "answer key" in v.lower())]
     g.add("Structure and quality only (no values, no answer key)", not bad and not leaks,
           f"forbidden keys {bad}; answer-key mentions {leaks}" if bad or leaks else "ok")
-    needs_owner = any(isinstance(q, dict) and q.get("feasibility") in ("partly", "no") for q in qs)
-    if needs_owner:
+    # Slimming review 1C / change 7 (case01 RR-2F-01): a question-level "yes" can hide a term confirmed only "partly".
+    # Term confirmations are read; the weakest of the question and its terms decides whether the owner must rule.
+    weak_terms = []
+    for i, q in enumerate(qs):
+        q = q if isinstance(q, dict) else {}
+        lab = f"Question {q.get('question_id', i)}"
+        terms = q.get("terms", [])
+        ok_t = isinstance(terms, list) and all(isinstance(t, dict) and set(t) <= F_TERM and text(t.get("term"))
+                                               and t.get("confirmed") in FEAS_RANK for t in terms)
+        g.add(f"{lab} term confirmations well-formed", ok_t, f"terms: [{{term, confirmed yes|partly|no, reason?}}] (keys {sorted(F_TERM)})")
+        qrank = FEAS_RANK.get(q.get("feasibility"), 0)
+        below = [t.get("term") for t in (terms if ok_t else []) if FEAS_RANK[t["confirmed"]] < qrank]
+        weak_terms += [t.get("term") for t in (terms if ok_t else []) if t["confirmed"] in ("partly", "no")]
         od = fz.get("owner_decision")
-        g.add("Owner decision on partly/no", approval_ok(od) and isinstance(od, dict) and od.get("decision") in ("proceed", "stop"),
-              "owner_decision {decision: proceed|stop, approval_text, approval_timestamp} required when any answer is partly or no")
-        if isinstance(od, dict) and od.get("decision") == "stop":
-            g.add("Owner decided to proceed", False, "owner chose stop")
+        ruled = FR.owner_decision_checks(root, od)[0]    # rc2 B1: the owner's captured words, never bare approval text
+        g.add(f"{lab} no term weaker than the question unless the owner ruled", not below or ruled,
+              "question feasibility equals its weakest term, or an owner_decision records the ruling"
+              + (f"; weaker terms: {below}" if below else ""))
+    needs_owner = any(isinstance(q, dict) and q.get("feasibility") in ("partly", "no") for q in qs) or bool(weak_terms)
+    # FIX_PLAN_v01 item 5/7: a conditional 2F ruling captured at the Stage 2 lock lets limits within the owner's stated
+    # conditions proceed without pause; anything outside them escalates to the owner. rc2 (review B1): the limit itself is
+    # checked against the stated conditions, an explicit owner stop is honoured in every branch, and the escalated decision
+    # must be the owner's captured words.
+    present, valid, conds, rdet = FR.load(g)
+    od = fz.get("owner_decision")
+    if present:
+        # rc5 (review recheck v04): an invalid ruling (wording outside the phrase list, a measure that does not match the
+        # owner's words) never lets a limit proceed; everything escalates. Once the owner's escalated decision is captured
+        # in his own words, the invalid ruling no longer blocks G2F (the decision, not the ruling, governs).
+        decided = (not valid and isinstance(od, dict) and od.get("decision") in ("proceed", "stop")
+                   and FR.owner_decision_checks(root, od)[0])
+        g.add("Owner's conditional 2F ruling captured at the Stage 2 lock", valid or decided or not needs_owner,
+              rdet if valid else (rdet + ("; not used: every partly/no limit escalated and the owner's captured decision governs"
+                                          if decided else "; not used: no partly/no answer" if not needs_owner else
+                                          "; the ruling is not used: escalate every partly/no limit to the owner")))
+    if od is not None:
+        okd, detd = FR.owner_decision_checks(root, od)
+        g.add("Owner decision captured in the owner's words", okd, detd)
+        cap = od.get("capture") if isinstance(od, dict) else None
+        if isinstance(cap, dict) and text(cap.get("path")) and safe_rel(root, cap["path"]) is not None:
+            g.use(cap["path"])
+    if isinstance(od, dict) and od.get("decision") == "stop":
+        g.add("Owner decided to proceed", False, "owner chose stop (honoured whatever the conditional ruling says)")
+    if needs_owner:
+        esc = FR.outside(qs, conds) if valid else None
+        if valid and not esc:
+            g.add("Limits within the owner's stated 2F conditions proceed", True,
+                  f"every partly/no limit is within the ruling ({rdet}); no pause")
+        else:
+            okd = FR.owner_decision_checks(root, od)[0] if od is not None else False
+            g.add("Owner decision on partly/no", okd and isinstance(od, dict) and od.get("decision") in ("proceed", "stop"),
+                  "owner_decision {decision: proceed|stop, approval_text, approval_timestamp, capture} captured in the owner's "
+                  "words required when any answer is partly or no"
+                  + (f"; outside the owner's stated conditions, escalate to the owner: {esc}" if esc else ""))
     review_checks(g, "artifacts/stage2f/reviews/risk_reviewer_feasibility.json", "risk_reviewer", [FEASIBILITY], "Risk Reviewer feasibility")
     return g.result()
 
@@ -380,6 +457,10 @@ def g3k(root):
             g.add(f"{lab} reconciles", False, f"unreadable: {e}")
             continue
         g.add(f"{lab} reconciles", n == exp, f"{n} rows; expected {exp}")
+    # Change 8: G3K also checks the assembled design package names the locked version (FR-01), before the lock card.
+    s3k = _plain(R_STEP["G3"][1], g)
+    design_version_checks(g, s3k)
+    assembled_version_checks(g, root, s3k, d)
     repair.cap_checks(g, gates_scope={"G3K", "G3S"})
     return g.result()
 
@@ -387,6 +468,15 @@ def g3k(root):
 # ------------------------------------------------------------------------------------------------ G3 design lock
 def g3(root):
     g = Gate("G3", root)
+    g3_core_checks(g)
+    g3_lock_checks(g)
+    return g.result()
+
+
+def g3_core_checks(g):
+    """Every non-lock G3 check (FIX_PLAN_v01 item 1). Shared by G3, gates.readiness (and through it gates.receipt check
+    --stage 3 and gates.lockprecheck), so the three entry points run the same checks under the same names."""
+    root = g.root
     s3 = r_stage_checks(g, "design")
     d = g.load(GROK_DESIGN, "Grok design") or {}
     g.add("ML mode explicit", M.is_list(s3) and M.dollar(s3, "ml_mode") in ("None", "A", "B"), "ml_mode None | A | B")
@@ -418,7 +508,11 @@ def g3(root):
     decision_flip_checks(g, d)
     rounding_tolerance_checks(g, d)
     design_version_checks(g, _plain(R_STEP["G3"][1], g))
+    assembled_version_checks(g, root, _plain(R_STEP["G3"][1], g), d)
     stale_nested_ref_checks(g, root, "design")
+    PKG.package_checks(g)          # FIX_PLAN_v01 item 4: manifest-backed reference lint, decision labels, G3S rerun
+    CC.contract_checks(g, d)       # FIX_PLAN_v01 item 4: check contract (producers, scopes, overbroad stops)
+    DF.stage3_checks(g, d)         # FIX_PLAN_v01 item 6: every design choice links to the locked framing or an owner ruling
     review_checks(g, "artifacts/stage3/reviews/second_designer_compare.json", "second_designer", subj, "Second Designer compare")
     review_checks(g, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", subj, "Risk Reviewer red-team")
     review_checks(g, "artifacts/stage3/reviews/risk_reviewer_source_gates.json", "risk_reviewer",
@@ -426,13 +520,37 @@ def g3(root):
     for gid in ("G3S", "G3K"):
         okg, det, _ = gate_record_current(root, gid)
         g.add(f"{gid} PASS and current", okg, det)
+    return s3
+
+
+def g3_lock_checks(g):
+    """The lock checks of G3; kept apart from the readiness checks, which never include them.
+    FIX_PLAN_v01 item 5 (lock split): Stage 3 is locked technically by the Gate Runner (gates.techlock) after every check
+    passes; no owner approval is needed. An owner approval file that is present is still validated in full (a fabricated
+    or stale "owner approved" record FAILs; it never substitutes for the technical lock)."""
+    TL.gate_checks(g, "3")
+    stage3_approval_checks(g)
+
+
+def stage3_approval_checks(g):
+    """A present Stage 3 owner approval is validated in full (G3, and the technical lock's preconditions; rc2 review B2)."""
+    root = g.root
+    if not os.path.exists(os.path.join(root, "artifacts/stage3_owner_approval.json")):
+        return
     ap = g.load("artifacts/stage3_owner_approval.json", "Owner design approval") or {}
     cur_design = ref_of(root, R_STEP["G3"][1])["sha256"]
     cur_grok = ref_of(root, GROK_DESIGN)["sha256"]
     g.add("Owner approved the exact design hash", approval_ok(ap) and cur_design is not None and cur_grok is not None
           and str(ap.get("design_sha256", "")).lower() == cur_design and str(ap.get("grok_design_sha256", "")).lower() == cur_grok,
           "stage3_owner_approval.json design_sha256 and grok_design_sha256 must equal the current files")
-    return g.result()
+    _use_capture(g, ap)
+    AP.owner_approval_checks(g, root, ap, "3", "Owner design approval")
+
+
+def _use_capture(g, ap):
+    cap = ap.get("capture") if isinstance(ap, dict) else None
+    if isinstance(cap, dict) and text(cap.get("path")) and safe_rel(g.root, cap["path"]) is not None:
+        g.use(cap["path"])
 
 
 # Fields the nested R Workflow Gate (gates/workflow_gate.py, run inside G4d) reads from the locked Stage 3 design.
@@ -488,6 +606,10 @@ def lock_completeness_checks(g, d, outs):
           and isinstance(do.get("hold_values"), list) and do["hold_values"] and all(text(v) for v in do["hold_values"])
           and isinstance(holds, list) and holds
           and all(isinstance(h, dict) and text(h.get("id")) and text(h.get("owner_source")) and text(h.get("statement")) for h in holds))
+    if ok:
+        from gates import decision_fit as DF
+        _t, tprob = DF.hold_triggers(oh)
+        ok = tprob is None          # rc2 review M5: more than one hold -> each names its trigger {field, value}
     g.add("Owner holds declared with source", ok,
           "owner_holds: {decision_output {output (a reconciled output), final_action_field, rule_action_fields[], hold_values[]}, "
           "holds [{id, owner_source, statement}]}: a hold comes from an owner decision and the output keeps the rule's action beside it")
@@ -647,6 +769,63 @@ def design_version_checks(g, s3):
           + ("" if dv is not None else "; design_version has no version number"))
 
 
+VERSIONED_STAGE3_REF = re.compile(r"(?<![\w/.-])((?:[\w.-]+/)*docs/stage3/[\w./-]*?_v(\d+)\.[A-Za-z0-9]+)(?![\w])")
+SUPERSEDE_LINE = re.compile(r"supersed|replaced by|replaces\b|history", re.IGNORECASE)
+
+
+def assembled_files(root, s3, d):
+    """Project paths of the assembled design package: the locked design's deliverables and stage_records, the
+    review_subjects of GROK_DESIGN (the pin's design file), and the two design receipts themselves."""
+    s3 = s3 if isinstance(s3, dict) else {}
+    d = d if isinstance(d, dict) else {}
+    out = [R_STEP["G3"][1], GROK_DESIGN]
+    for x in s3.get("deliverables") or [] if isinstance(s3.get("deliverables"), list) else []:
+        p = x if isinstance(x, str) else (x.get("path") if isinstance(x, dict) else None)
+        if text(p):
+            out.append(p)
+    for x in s3.get("stage_records") or [] if isinstance(s3.get("stage_records"), list) else []:
+        if isinstance(x, dict) and text(x.get("path")):
+            out.append(x["path"])
+    out += [x for x in d.get("review_subjects") or [] if text(x)] if isinstance(d.get("review_subjects"), list) else []
+    return list(dict.fromkeys(out))
+
+
+def assembled_version_checks(g, root, s3, d):
+    """Slimming review change 8 (case02 FR-01: the assembled deliverables still named the v02 design files after the
+    design was locked at a later version; the Risk Reviewer caught it, G3 did not). Every versioned docs/stage3 path
+    named INSIDE an assembled design file (deliverables, stage records, review subjects, the design receipts) carries the
+    locked design version (fixture files: the fixture version). rc2 review M8: a path may name an older version only with
+    an explicit marker right before it ("history: <path>", "superseded: <path>", "[historical] <path>"); a word such as
+    "superseded" elsewhere on the line no longer exempts it. The file-name check of case02 change A7 stays as it is."""
+    s3 = s3 if isinstance(s3, dict) else {}
+    dv, fv = _version_number(s3.get("design_version")), _version_number(s3.get("fixture_version"))
+    wrong, unreadable = [], []
+    for rel in assembled_files(root, s3, d):
+        full = safe_rel(root, rel)
+        if full is None or not os.path.isfile(full):
+            unreadable.append(rel)
+            continue
+        try:
+            with open(full, "r", encoding="utf-8") as fh:
+                body = fh.read()
+        except UnicodeDecodeError:
+            continue   # binary files name no paths
+        g.use(rel)
+        for line in body.splitlines():
+            for m in VERSIONED_STAGE3_REF.finditer(line):
+                if PKG._marked_historical(line, m.start(1)):
+                    continue        # rc2 review M8: only an explicit marker right before the path, never a whole line
+                want = fv if "/fixtures/" in m.group(1) else dv
+                if want is not None and int(m.group(2)) != want:
+                    wrong.append(f"{rel} names {m.group(1)} (locked v{want:02d})")
+    g.add("Assembled design files name the locked design version", dv is not None and not wrong and not unreadable,
+          f"design_version {s3.get('design_version')!r}"
+          + (f"; older/other version named: {sorted(set(wrong))[:6]}" if wrong else "")
+          + (f"; assembled file missing: {unreadable[:4]}" if unreadable else "")
+          + ("" if dv is not None else "; design_version has no version number")
+          + ("" if wrong or unreadable or dv is None else "; every versioned docs/stage3 path inside the package matches"))
+
+
 def stale_nested_refs(root, stage):
     """Case02 change A10. [(send id, attachment, nested path, cited sha256)] for every {path, sha256} reference inside a
     JSON attachment of a send in artifacts/operations/<stage>.json that no longer matches the current file, and that is
@@ -725,6 +904,8 @@ def _design_and_outputs(g):
     o = g.load(OUTPUTS, "Stage 4 outputs record") or {}
     ok3, det3, _ = gate_record_current(g.root, "G3")
     g.add("G3 PASS and current (design locked)", ok3, det3)
+    bad3 = [f"{n}: {d}" for n, ok, d in TL.validate(g.root, "3") if not ok]
+    g.add("Stage 3 technical lock valid", not bad3, f"{bad3[:3]}" if bad3 else "valid; bound evidence current")
     snapshot_binding_checks(g, g.root, o)
     return d, o
 
@@ -802,6 +983,13 @@ def g4b(root):
 # ------------------------------------------------------------------------------------------------ G4c post-reconciliation review
 def g4c(root):
     g = Gate("G4c", root)
+    g4c_core_checks(g)
+    return g.result()
+
+
+def g4c_core_checks(g):
+    """Every G4c check (shared with gates.readiness at Stage 4)."""
+    root = g.root
     okb, detb, refb = gate_record_current(root, "G4b")
     g.add("G4b PASS and current", okb, detb)
     o = _plain(OUTPUTS, g) or {}
@@ -812,7 +1000,8 @@ def g4c(root):
                 files.append(r["path"])
     corr = corrections_checks(g, root)
     review_checks(g, "artifacts/stage4/reviews/risk_reviewer_g4c.json", "risk_reviewer", files + corr, "Risk Reviewer post-reconciliation")
-    return g.result()
+    # FIX_PLAN_v01 item 6: decision fit (same rule; no owner hold suppressed). Through readiness it blocks the Stage 4 lock.
+    DF.stage4_checks(g, _plain(GROK_DESIGN, g) or {}, o)
 
 
 CORRECTIONS = "artifacts/stage4/corrections.json"
@@ -856,6 +1045,9 @@ def g4d(root):
         if ref:
             g.inputs.append(ref)
     repair.cap_checks(g)
+    # Change 15c: a later PASS supersedes an earlier FAIL receipt; no stale FAIL receipt is left current at close.
+    from gates import stage4_receipts
+    stage4_receipts.checks(g)
     r_stage_checks(g, "execution")
     # If the R Procedure Gate already recorded its Workflow Gate report (R `complete execution`), never overwrite it:
     # recompute every check without writing and require the recorded report to be unchanged.
@@ -938,6 +1130,7 @@ def sealed_evidence(root):
 
 def g5(root):
     g = Gate("G5", root)
+    TL.gate_checks(g, "4")
     r5 = r_stage_checks(g, "finish")
     ok4, det4, _ = gate_record_current(root, "G4d")
     g.add("G4d PASS and current (release)", ok4, det4)
@@ -963,6 +1156,8 @@ def g5(root):
     status_word_checks(g, root, [pth for pth in dpaths if text(pth)] + comps)
     stale_nested_ref_checks(g, root, "finish")
     finish_order_checks(g, root, c, ap5 or {}, comps)
+    _use_capture(g, ap5)
+    AP.owner_approval_checks(g, root, ap5 or {}, "5", "Owner finish approval")
     subj = [CLAIMS] + [pth for pth in dpaths if text(pth)] + comps
     review_checks(g, S5_REVIEWS[0], "second_designer", subj, "Second Designer inference")
     review_checks(g, S5_REVIEWS[1], "risk_reviewer", subj, "Risk Reviewer numbers")
@@ -1276,6 +1471,7 @@ def g5p(root, ledger=CLAIMS):
     """G5P: the G5 claim and content checks on any claims ledger (e.g. a child's reply before placement). Writes nothing unless run
     through gates.run with a record; no R, review or G4d checks. A clean G5P means these G5 checks will pass on the placed ledger."""
     g = Gate("G5P", root)
+    TL.gate_checks(g, "4")    # FIX_PLAN_v01 item 5: Stage 5 starts only after the Stage 4 technical lock
     # repair round 4: the ledger's hash is taken from the same read that is parsed (Gate.load), and compared again at the end
     c = g.load(ledger, "Claims ledger") or {}
     ledger_start = dict(getattr(g, "last_loaded", None) or ref_of(root, ledger))
@@ -1326,6 +1522,7 @@ def _t(rec):
 
 def g6(root):
     g = Gate("G6", root)
+    TL.gate_checks(g, "4")
     recs, refs = {}, {}
     for gid in CHAIN:
         ok, det, ref, rec = gate_record_read(root, gid)   # repair round 4: verdict, hash and inputs from one read
@@ -1366,6 +1563,8 @@ def g6(root):
           and str(ap.get("claims_sha256", "")).lower() == cur_claims and bool(adl) and adl == cdl
           and all(ref_current(root, {"path": k, "sha256": v}) for k, v in adl.items()),
           "stage5_owner_approval.json claims_sha256 and deliverables must equal the current claims ledger and files")
+    _use_capture(g, ap)
+    AP.owner_approval_checks(g, root, ap, "5", "Owner finish approval")
     # R Procedure Gate certificate, and every hash it recorded still current
     cert = g.load(R_CERT, "R final certificate") or {}
     g.add("R certificate PASS", cert.get("result") == PASS and cert.get("certified") is True

@@ -130,8 +130,42 @@ def add_live_stakeholder(root):
     """Stages 1 and 2 as captured group chats: brief, persona, captures, statements and the owner locks."""
     wt(root, "inputs/public/brief.md", BRIEF)
     wt(root, "inputs/stakeholder/persona.md", PERSONA)
+    render_receipt_views(root, "1", "2")     # structured-receipt step: views rendered before the owner locks
     add_conversation(root, "1", CHAT1, STATEMENTS1, "S1-M04", "Confirm Stage 1 as written, lock it.")
     add_conversation(root, "2", CHAT2, STATEMENTS2, "S2-M02", "Approved, lock the framing.")
+
+
+def render_receipt_views(root, *stages):
+    """Render the readable views of the stage receipts (gates/receipt.py); a receipt that does not parse is skipped so a
+    planted defect still reaches the gate."""
+    from gates import receipt as RC
+    for st in stages:
+        try:
+            RC.render_views(root, st)
+        except (FileNotFoundError, PermissionError, ValueError, UnicodeDecodeError):
+            pass
+
+
+def owner_capture(root, stage, text, timestamp):
+    """An owner capture for a Stage 3/5 approval (gates/approval.py layout), written directly so tests can make several."""
+    d = os.path.join(root, f"captures/stage{stage}_owner")
+    os.makedirs(d, exist_ok=True)
+    n = len([x for x in os.listdir(d) if x.endswith(".txt")]) + 1
+    cid = f"A{stage}-{n:02d}"
+    body = (f"CAPTURE_ID: {cid}\nSTAGE: {stage}\nSPEAKER: owner\nTIMESTAMP: {timestamp}\n---\n{text}\n").encode("utf-8")
+    with open(os.path.join(d, f"{cid}.txt"), "wb") as fh:
+        fh.write(body)
+    return ref(root, f"captures/stage{stage}_owner/{cid}.txt")
+
+
+def _now_ts():
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _step_done(root, step):
+    st = rj(root, "artifacts/procedure/run_state.json")
+    return st["completed_steps"][step]["completed_at_utc"]
 
 # Repair round 1 (2026-11-22): c3 totals exactly the threshold of 10 (TH1: expand only above 10), so an implementation that
 # uses >= 10 instead of > 10 writes "expand" for c3 and fails G4a against the worked answer and G4b against its peers.
@@ -166,7 +200,10 @@ def add_stage2(root, pin_base):
 
 def add_feasibility(root, feas="yes", extra_q=None):
     q = {"question_id": "question-1", "feasibility": feas, "reason": "All needed tables exist with keys",
-         "structure": [{"table": "orders", "column": "id", "type": "integer", "primary_key": True}],
+         "structure": [{"table": "orders", "column": "id", "type": "integer", "primary_key": True},
+                       {"table": "orders", "column": "customer_id", "type": "text"},
+                       {"table": "orders", "column": "amount", "type": "real"},
+                       {"table": "customers", "column": "id", "type": "text", "primary_key": True}],
          "quality": [{"table": "orders", "column": "amount", "null_rate": 0.0}]}
     if extra_q:
         q.update(extra_q)
@@ -199,7 +236,9 @@ def make_snapshot(path, dup_order=False):
 SNAPSHOT_ID = "snap-A"
 
 
-def add_stage3(root, sql_overrides=None):
+def add_stage3(root, sql_overrides=None, design_extra=None):
+    """design_extra: fields merged into the Grok design before the reviews are written (rc2 M5: a design with owner
+    holds declared before the lock, so no locked file is edited afterwards)."""
     make_snapshot(os.path.join(root, "data/snapshot.sqlite"))
     gates = []
     for name, (kind, q) in SQL.items():
@@ -221,20 +260,219 @@ def add_stage3(root, sql_overrides=None):
                   {"kind": "pooling", "fixture": "F1", "flips": "pooling both customers puts the total above 10 for everyone"},
                   {"kind": "missing_values", "not_applicable": "amount has no missing values in the frozen schema (G2F quality)"},
                   {"kind": "duplicate_join", "fixture": "F1", "flips": "a duplicated customer row would double c2's total to 14"}],
+              "design_choices": [
+                  {"id": "DC1", "choice": "count active customers only", "basis": {"kind": "framing", "quote": "Active customers"},
+                   "interpretation_sensitive": False},
+                  {"id": "DC2", "choice": "sum order amount per customer and expand only strictly above the threshold",
+                   "basis": {"kind": "framing", "quote": "Order amount per customer"}, "interpretation_sensitive": True, "fixture": "F1",
+                   "fixture_row": {"customer_id": "c3"}, "action_column": "decision",
+                   "interpretations": [{"reading": "strictly above TH1 (c3 totals exactly 10)", "action": "hold", "chosen": True,
+                                        "rule": {"column": "total", "op": ">", "value": 10, "then": "expand", "else": "hold"}},
+                                       {"reading": "at or above TH1", "action": "expand",
+                                        "rule": {"column": "total", "op": ">=", "value": 10, "then": "expand", "else": "hold"}}]}],
               "review_subjects": ["artifacts/stage3_grok_design.json", "artifacts/stage3_locked_design.json"]}
+    design.update(design_extra or {})
     wj(root, "artifacts/stage3_grok_design.json", design)
+    add_check_contract(root, gates)
     subj = design["review_subjects"]
     review(root, "artifacts/stage3/reviews/second_designer_compare.json", "second_designer", subj)
     review(root, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", subj)
     review(root, "artifacts/stage3/reviews/risk_reviewer_source_gates.json", "risk_reviewer",
            ["artifacts/stage3/source_gates/manifest.json"] + [g["sql"]["path"] for g in gates])
-    approve_design(root)
 
 
-def approve_design(root, text="Approved: design hash as listed"):
+def owner_2f_decision(root, decision="proceed", words="Proceed with the partly confirmed term and state the limit.",
+                      ts="2026-11-09T11:00:00-06:00", cid="D2F-01", quote=None):
+    """rc2 B1: an escalated Stage 2F owner decision captured in the owner's own words (gates.approval capture --stage 2F);
+    returns the owner_decision record that cites the capture. Synthetic words only."""
+    from gates import approval as AP
+    cap = AP.capture(root, "2F", cid, ts, words.encode("utf-8"))
+    return {"decision": decision, "approval_text": quote or words, "approval_timestamp": ts, "capture": cap}
+
+
+SQL_COLUMNS = {"completeness": ["problem"], "keys": ["id", "n"], "joins": ["id"], "counts": ["t"]}
+STOP_SQL = "SELECT id, amount FROM orders WHERE amount < 0"
+
+
+CUSTOMERS_OK = "id\nc1\nc2\nc3\n"
+# rc3 M6: synthetic fixture tables for running each SQL producer in memory: (tables, expected) per run; one run where the
+# query returns rows and one where it returns none.
+FIXTURE_TABLES = {
+    "fixtures/sql/orders_ok.csv": CSV_ORDERS,
+    "fixtures/sql/orders_dup.csv": CSV_ORDERS + "3,c2,7\n",
+    "fixtures/sql/orders_orphan.csv": CSV_ORDERS + "5,c9,1\n",
+    "fixtures/sql/orders_negative.csv": "id,customer_id,amount\n1,c1,10\n2,c1,5.5\n3,c2,7\n4,c3,-1\n",
+    "fixtures/sql/customers_ok.csv": CUSTOMERS_OK,
+    "fixtures/sql/customers_short.csv": "id\nc1\nc2\n",
+}
+# rc8 (review recheck v07, SQL): every fixture column is text unless the run declares it numeric ("table.column")
+SQL_NUMERIC = {"STOP_negative_amount": ["orders.amount"]}
+# rc13 (review recheck v12, SQL): explicit types, no inference: every column of every fixture table is declared, and every
+# output column is declared text (compared exactly) or numeric (compared by value)
+SQL_TYPES = {"numeric_columns": ["orders.amount"], "text_columns": ["orders.id", "orders.customer_id", "customers.id"]}
+SQL_OUTPUT_TYPES = {"completeness": ([], ["problem"]), "keys": (["n"], ["id"]), "joins": ([], ["id"]), "counts": ([], ["t"]),
+                    "STOP_negative_amount": (["amount"], ["id"])}
+
+
+def output_types(pid):
+    """rc13: {numeric_output_columns, text_output_columns} of a synthetic SQL check."""
+    n, t = SQL_OUTPUT_TYPES.get(pid, ([], SQL_COLUMNS.get(pid, ["violations"])))
+    return {"numeric_output_columns": list(n), "text_output_columns": list(t)}
+SQL_RUNS = {   # producer id -> [(orders, customers, expected csv)]
+    "completeness": [("orders_ok", "customers_ok", "problem\n"), ("orders_dup", "customers_ok", "problem\norders short\n")],
+    "keys": [("orders_ok", "customers_ok", "id,n\n"), ("orders_dup", "customers_ok", "id,n\n3,2\n")],
+    "joins": [("orders_ok", "customers_ok", "id\n"), ("orders_orphan", "customers_ok", "id\n5\n")],
+    "counts": [("orders_ok", "customers_ok", "t\n"), ("orders_ok", "customers_short", "t\ncustomers\n")],
+    "STOP_negative_amount": [("orders_ok", "customers_ok", "id,amount\n"), ("orders_negative", "customers_ok", "id,amount\n4,-1\n")],
+}
+
+
+def fixture_runs(root, pid):
+    """rc3 M6: fixture_runs for one SQL producer (writes the synthetic fixture tables and expected results)."""
+    for rel, body in FIXTURE_TABLES.items():
+        if not os.path.exists(os.path.join(root, rel)):
+            wt(root, rel, body)
+    out = []
+    for i, (o, c, exp) in enumerate(SQL_RUNS[pid]):
+        e = wt(root, f"fixtures/sql/expected_{pid}_{i + 1}.csv", exp)
+        out.append({"tables": {"orders": ref(root, f"fixtures/sql/{o}.csv"), "customers": ref(root, f"fixtures/sql/{c}.csv")},
+                    "expected": e, **{k: list(v) for k, v in SQL_TYPES.items()}})
+    return out
+
+
+def add_check_contract(root, gates, extra=None, negatives=None):
+    """Synthetic check contract (FIX_PLAN_v01 item 4): every rule names its producer, columns, consumer, stage, scope.
+    rc2 M6: the declared columns are the ones each producer really returns; the stop has a machine condition; every
+    negative is a fixture that holds the case or a verifiable not_applicable."""
+    checks = [{"id": f"C_{g['id']}", "rule": f"{g['check']} check on the frozen snapshot", "producer": {"path": g["sql"]["path"]},
+               "columns": SQL_COLUMNS.get(g["id"], ["violations"]), "consumer": "G3S", "stage": "3", "scope": "snapshot",
+               "failing_example": "one violating row makes the gate FAIL", "kind": "check", **output_types(g["id"]),
+               **({"fixture_runs": fixture_runs(root, g["id"])} if g["id"] in SQL_RUNS else {})} for g in gates]
+    stop = wt(root, "sql/stops/negative_amount.sql", STOP_SQL + "\n")
+    checks.append({"id": "STOP_negative_amount", "rule": "stop when any amount is negative", "producer": {"path": stop["path"]},
+                   "columns": ["id", "amount"], "consumer": "Stage 4 implementation", "stage": "4", "scope": "snapshot",
+                   "failing_example": "an order with amount -1 stops the run", "kind": "stop",
+                   "when": {"column": "amount", "op": "<", "value": 0}, "hits_fixtures": [], **output_types("STOP_negative_amount"),
+                   "fixture_runs": fixture_runs(root, "STOP_negative_amount")})
+    checks += list(extra or [])
+    na = {"reason": "the synthetic schema has no name or free-text column", "absent_columns": ["customer_name"]}
+    negatives = negatives if negatives is not None else [
+        {"category": "null_empty_spaces_names", "not_applicable": na},
+        {"category": "case_edge_space_near_miss", "not_applicable": na},
+        {"category": "lost_or_duplicated_rows", "fixture": "F1"},
+        {"category": "class_counts", "fixture": "F1"},
+        {"category": "stop_rule_scope", "fixture": "F1"}]
+    return wj(root, "artifacts/stage3/check_contract.json", {"checks": checks, "negatives": negatives})
+
+
+def before_gate(root, gate_id):
+    """The workflow step a good-path run takes right before a gate (FIX_PLAN_v01 item 1): the Stage 3 lock step runs
+    after G3S and G3K have PASSed, because the lock precheck and the receipt check now run the full readiness checks.
+    FIX_PLAN_v01 item 5 (lock split): that step is the Gate Runner's technical lock; no owner approval is written."""
+    if gate_id == "G3":
+        lock_design(root)
+    if gate_id in ("G5P", "G5", "G6"):
+        lock_stage4(root)
+
+
+def _technical_lock(root, stage):
+    """Lock the stage technically (gates.techlock); a current receipt is superseded first. Returns the receipt or None
+    when the tool refuses (a test of a broken project then sees the gate FAIL on the lock too)."""
+    from gates import techlock as TL
+    from gates import handoff as H
+    if os.path.exists(os.path.join(root, TL.RECEIPT[stage])):
+        if all(ok for _, ok, _ in TL.validate(root, stage)):
+            return rj(root, TL.RECEIPT[stage])
+        TL.supersede(root, stage, "re-lock after a change (test fixture)")
+    ensure_g0(root)      # rc2 review B2: the lock needs each gate's close, and a close needs a current G0 PASS
+    led = H.ledger_path(root)
+    try:
+        return TL.lock(root, stage, expect=H.ledger_prefix(led))
+    except TL.Refused:
+        return None
+
+
+STAGE3_PACKET = "CASE-3-01"
+
+
+def bound_packet(root, pid, stage="3", inputs=("artifacts/stage2_framing.json",),
+                 expected="work/risk_reviewer/CASE-3-01_review.json", sid=None, nonce=None, role="Risk Reviewer"):
+    """(packet text, reply text) bound by SEND_ID and END_REPLY (FIX_PLAN_v01 item 3), synthetic."""
+    from gates import reply_binding as RB
+    sid = sid or f"{pid}-S000001"
+    nonce = nonce or "0123456789abcdef0123456789abcdef"
+    body = packet_text(root, pid, role=role, stage=stage, inputs=list(inputs), expected=expected, extra=f"SEND_ID: {sid}\n")
+    body = body.replace(f"REPLY ENDS WITH: ANSWERED {pid} + list of produced files\n", RB.contract_line(pid, sid, nonce) + "\n")
+    return body, reply_text(pid, (expected,)) + f"END_REPLY {sid} {nonce}\n"
+
+
+ROLE_NAMES = {"risk_reviewer": "Risk Reviewer", "second_designer": "Second Designer", "lead_designer": "Lead Designer",
+              "sql_analyst": "SQL Analyst"}
+
+
+def recheck_record(root, batch, reviewer, ruling, checked, pid=None, verdict="PASS", packet=True):
+    """rc2 M7: a recheck RESULT record for a repair batch, produced by an answered, bound packet of that reviewer
+    (packet=False writes the record alone, e.g. to test that an unauthenticated record is refused)."""
+    import hashlib
+    rel = f"artifacts/stage3/repairs/rechecks/{batch}_{reviewer}.json"
+    wj(root, rel, {"batch": batch, "reviewer": reviewer, "ruling": ruling, "verdict": verdict,
+                   "checked": [ref(root, p) for p in checked]})
+    if packet:
+        pid = pid or f"RC-{batch}-{reviewer}".replace("_", "-")
+        nonce = hashlib.sha256(pid.encode()).hexdigest()[:32]
+        body, rep = bound_packet(root, pid, expected=rel, nonce=nonce, role=ROLE_NAMES[reviewer])
+        rep = rep.replace(f"- {rel}\n", f"- {rel} sha256:{ref(root, rel)['sha256']}\n", 1)   # rc3 M7: bound by hash
+        idx = rj(root, "artifacts/packets/index.json") if os.path.exists(os.path.join(root, "artifacts/packets/index.json")) \
+            else {"packets": [], "forbidden_path_prefixes": ["keys/"]}
+        pr = wt(root, f"packets/grok/{pid}.md", body)
+        idx["packets"].append({"id": pid, "path": pr["path"], "status": "answered", "sha256": pr["sha256"],
+                               "reply": wt(root, f"replies/grok/{pid}_reply.md", rep)})
+        wj(root, "artifacts/packets/index.json", idx)
+    return ref(root, rel)
+
+
+def ensure_g0(root):
+    """The Gate Runner's G0 run before a close: a project with no packets gets one answered, bound Stage 3 review packet."""
+    from gates.run import run_gate
+    if not os.path.exists(os.path.join(root, "artifacts/packets/index.json")):
+        wj(root, "work/risk_reviewer/CASE-3-01_review.json", {"role": "risk_reviewer", "findings": []})
+        body, rep = bound_packet(root, STAGE3_PACKET)
+        add_packets(root, [(STAGE3_PACKET, body, "answered", rep)])
+    return run_gate("G0", root)
+
+
+def lock_design(root):
+    """The Stage 3 lock step: receipt views, the lock precheck, then the technical lock."""
+    from gates import assembly as AS
+    from gates import lockprecheck as LP
+    render_receipt_views(root, "3")
+    try:
+        AS.package(root, "3")        # rc2 M7: the generated stage package manifest (views through receipt.render)
+    except (FileNotFoundError, PermissionError, ValueError, UnicodeDecodeError):
+        pass
+    LP.record(root, LP.run(root))
+    return _technical_lock(root, "3")
+
+
+def lock_stage4(root):
+    return _technical_lock(root, "4")
+
+
+def approve_design(root, text="Approved: design hash as listed", timestamp=None):
+    """Owner design approval in the hardened form (gates/approval.py): the owner's captured words, a seconds-precision
+    time after the framing step, and the structured-receipt precheck recorded."""
+    from gates import lockprecheck as LP
+    from gates import receipt as RC
+    render_receipt_views(root, "3")
+    LP.record(root, LP.run(root))   # change 9: the lock precheck runs before any Stage 3 card or approval
+    ts = timestamp or _now_ts()
     wj(root, "artifacts/stage3_owner_approval.json", {"design_sha256": sha(os.path.join(root, "artifacts/stage3_locked_design.json")),
                                                      "grok_design_sha256": sha(os.path.join(root, "artifacts/stage3_grok_design.json")),
-                                                     "approval_text": text, "approval_timestamp": "2026-11-09T12:00:00-06:00"})
+                                                     "approval_text": text, "approval_timestamp": ts,
+                                                     "capture": owner_capture(root, "3", text, ts),
+                                                     "receipt_precheck": RC.precheck_record(root, "3"),
+                                                     "lockprecheck": LP.history_ref(root)})
+    _technical_lock(root, "3")   # item 5: the Stage 3 lock is technical; an approval present is validated as well
 
 
 def add_stage4_outputs(root, overrides=None):
@@ -248,10 +486,13 @@ def add_stage4_outputs(root, overrides=None):
     wj(root, "artifacts/stage4/outputs.json", o)
 
 
-def add_g4c_review(root, findings=None):
+def add_g4c_review(root, findings=None, decision_fit=None):
     o = rj(root, "artifacts/stage4/outputs.json")
     files = ["artifacts/gates/G4b.json"] + [r["path"] for impl in ("ra", "rb", "sql") for r in o["outputs"][impl].values()]
-    review(root, "artifacts/stage4/reviews/risk_reviewer_g4c.json", "risk_reviewer", files, findings)
+    rv = review(root, "artifacts/stage4/reviews/risk_reviewer_g4c.json", "risk_reviewer", files, findings)
+    d = rj(root, "artifacts/stage4/reviews/risk_reviewer_g4c.json")
+    d["decision_fit"] = dict({"rule_ids": ["TH1"], "same_rule": True, "holds_exposed": [], "triggered_rows": 0}, **(decision_fit or {}))
+    return wj(root, "artifacts/stage4/reviews/risk_reviewer_g4c.json", d)
 
 
 def add_assembly(root):
@@ -314,6 +555,7 @@ def claims_ledger(root, claims=None):
 
 
 def add_stage5(root, claims=None):
+    lock_stage4(root)            # item 5: Stage 5 starts after the Stage 4 technical lock
     claims_ledger(root, claims)
     subj = ["artifacts/stage5_claims.json"] + list(DELIVERABLES)
     # Role-prefixed finding ids (case02 change A9): the two Stage 5 reviews never share a finding id.
@@ -323,10 +565,16 @@ def add_stage5(root, claims=None):
            [{"id": "RR5-01", "class": "advisory", "status": "open"}])
 
 
-def approve_finish(root, text="Approved: finish package as listed"):
+def approve_finish(root, text="Approved: finish package as listed", timestamp=None):
+    """Owner finish approval in the hardened form. The R project here completed every step at build time, so the
+    approval is stamped at the R finish completion (allowed: not after it) and is later than the execution step."""
+    from gates import receipt as RC
+    ts = timestamp or _step_done(root, "finish")
+    render_receipt_views(root, "5")
     return wj(root, "artifacts/stage5_owner_approval.json", {
         "claims_sha256": sha(os.path.join(root, "artifacts/stage5_claims.json")),
-        "deliverables": [ref(root, d) for d in DELIVERABLES], "approval_text": text, "approval_timestamp": "2026-11-10T09:00:00-06:00"})
+        "deliverables": [ref(root, d) for d in DELIVERABLES], "approval_text": text, "approval_timestamp": ts,
+        "capture": owner_capture(root, "5", text, ts), "receipt_precheck": RC.precheck_record(root, "5")})
 
 
 def packet_text(root, pid, role="Risk Reviewer", stage="4", inputs=None, extra="", expected="artifacts/stage4/reviews/risk_reviewer_g4c.json",
@@ -352,15 +600,134 @@ def reply_text(pid, produced=("artifacts/stage4/reviews/risk_reviewer_g4c.json",
     return body + (last if last is not None else f"ANSWERED {pid}") + "\n"
 
 
+def bind_texts(pid, body, rep):
+    """rc2 m11: every packet governed by this release is bound. A synthetic packet without SEND_ID gets this send's id and
+    nonce (as the runner's renderer adds them) and its reply gets the END_REPLY line, unless it already has one."""
+    import hashlib
+    from gates import reply_binding as RB
+    if "SEND_ID:" in body:
+        return body, rep
+    sid, nonce = f"{pid}-S000001", hashlib.sha256(pid.encode()).hexdigest()[:32]
+    out = []
+    for line in body.splitlines(keepends=True):
+        if line.startswith("REPLY ENDS WITH:"):
+            out.append(RB.contract_line(pid, sid, nonce) + "\n")
+            continue
+        out.append(line)
+        if line.startswith("PACKET_ID:"):
+            out.append(f"SEND_ID: {sid}\n")
+    if rep is not None and "END_REPLY" not in rep:
+        rep = rep.rstrip("\n") + "\n" + f"END_REPLY {sid} {nonce}\n"
+    return "".join(out), rep
+
+
+def pre_fix_pin(root, pids, after=()):
+    """rc3 NEW-2: ledger lines naming each pre-fix packet id (as the historical send log did), then the Gate Runner's
+    END_REPLY fix pin. Ids in `after` are named only after the pin (they cannot be pre-fix history)."""
+    from gates import handoff as H
+    led = H.ledger_path(root)
+    for pid in pids:
+        H.append_ledger(led, {"event": "packet sent (historical log)", "packet": pid})
+    out = H.pin_fix(root, "deadbee", H.ledger_prefix(led), ledger=led)
+    for pid in after:
+        H.append_ledger(led, {"event": "packet sent", "packet": pid})
+    return out
+
+
 def add_packets(root, packets=None):
-    """One answered Stage 4 packet (G4c review) by default. packets: list of (id, packet text, status, reply text|None)."""
+    """One answered Stage 4 packet (G4c review) by default. packets: list of (id, packet text, status, reply text|None
+    [, {"pre_fix_history": True}]). rc2 m11: packets are bound (bind_texts) unless the row is marked pre-fix history."""
     packets = packets if packets is not None else [("CASE-4-01", packet_text(root, "CASE-4-01"), "answered", reply_text("CASE-4-01"))]
     rows = []
-    for pid, body, status, rep in packets:
+    for item in packets:
+        pid, body, status, rep = item[:4]
+        opt = item[4] if len(item) > 4 else {}
+        if not opt.get("pre_fix_history"):
+            body, rep = bind_texts(pid, body, rep)
         pr = wt(root, f"packets/grok/{pid}.md", body)
         row = {"id": pid, "path": pr["path"], "status": status, "sha256": pr["sha256"]}
+        if opt.get("pre_fix_history"):
+            row["pre_fix_history"] = True
         if rep is not None:
             row["reply"] = wt(root, f"replies/grok/{pid}_reply.md", rep)
         rows.append(row)
     return wj(root, "artifacts/packets/index.json", {"packets": rows, "forbidden_strings": ["do-not-ship-marker"],
                                                      "forbidden_path_prefixes": ["keys/"]})
+
+
+def traced_sha(root, prod, tables, helpers=None, helper_roots=None, reads=None):
+    """rc11 (review recheck v10, M6): the producer_sha256 a traced run records: run the producer under file tracing on
+    {table name: fixture ref or path} and hash its static files plus the project files it read."""
+    from gates import check_contract as CC
+    paths = {k: (v["path"] if isinstance(v, dict) else v) for k, v in tables.items()}
+    tr = CC.traced_closure(root, prod, paths, helpers, helper_roots, reads)
+    return tr["sha"]
+
+
+def traced(root, prod, tables, helpers=None, helper_roots=None, reads=None):
+    """rc11: the full traced_closure result for {table name: fixture ref or path}."""
+    from gates import check_contract as CC
+    paths = {k: (v["path"] if isinstance(v, dict) else v) for k, v in tables.items()}
+    return CC.traced_closure(root, prod, paths, helpers, helper_roots, reads)
+
+
+# rc13 (review recheck v12, SQL/M6): explicit types, no inference. The rc4-rc12 tests left some columns undeclared and
+# relied on the defaults of those builds (an undeclared fixture column was text; an undeclared output column was compared
+# by value). These helpers write those declarations out explicitly in the test's contract before calling the gate, so
+# each older test keeps checking what it was written for; the gate itself refuses any missing declaration.
+def declare_rest_text(tables, num=(), text=()):
+    """(numeric_columns, text_columns) with every fixture column not already declared added to text_columns."""
+    from gates import sql_preflight as SP
+    cover = set()
+    for d in num or ():
+        hit = SP._resolve(tables, *d.split(".")) if isinstance(d, str) and d.count(".") == 1 else None
+        if hit:
+            cover.add(hit)
+    for d in text or ():
+        cover |= set(SP._text_targets(tables, d)) if isinstance(d, str) else set()
+    rest = [f"{t}.{c}" for t, (h, _r) in tables.items() for c in h if (t, c) not in cover]
+    return list(num or ()), list(text or ()) + rest
+
+
+def run_typed(sql, tables, num_decl=(), text_columns=()):
+    """sql_preflight.run_on_fixture with the rc4-rc12 implicit text declarations written out (declare_rest_text)."""
+    from gates import sql_preflight as SP
+    n, t = declare_rest_text(tables, num_decl, text_columns)
+    return SP.run_on_fixture(sql, tables, n, t)
+
+
+def typed(root, x):
+    """A copy of check x with the rc4-rc12 implicit declarations written out: in every fixture run, each input column not
+    declared is declared text; each output column not in text_output_columns is declared in numeric_output_columns."""
+    import copy
+    from gates import check_contract as CC
+    x = copy.deepcopy(x)
+    if not isinstance(x, dict):
+        return x
+    header = None
+    for key in ("fixture_runs", "fixture_outputs"):
+        for run in x.get(key) or []:
+            if not isinstance(run, dict) or not isinstance(run.get("tables"), dict):
+                continue
+            loaded = {}
+            for name, ref in run["tables"].items():
+                tb, prob = CC._fixture_table(root, ref)
+                if tb is not None and not prob:
+                    loaded[name] = tb
+            chk_n = x.get("numeric_columns") if isinstance(x.get("numeric_columns"), list) else []
+            chk_t = x.get("text_columns") if isinstance(x.get("text_columns"), list) else []
+            run_n = run.get("numeric_columns") if isinstance(run.get("numeric_columns"), list) else []
+            run_t = run.get("text_columns") if isinstance(run.get("text_columns"), list) else []
+            if isinstance(run.get("numeric_columns", []), list) and isinstance(run.get("text_columns", []), list):
+                _n, t = declare_rest_text(loaded, chk_n + run_n, chk_t + run_t)
+                extra = t[len(chk_t + run_t):]
+                if extra:
+                    run["text_columns"] = run_t + extra
+            for k in ("expected", "output"):
+                tb, prob = CC._fixture_table(root, run.get(k)) if isinstance(run.get(k), dict) else (None, "x")
+                if tb is not None and not prob and header is None:
+                    header = tb[0]
+    tout = x.get("text_output_columns", [])
+    if header is not None and isinstance(tout, list) and "numeric_output_columns" not in x:
+        x["numeric_output_columns"] = [c for c in header if c not in tout]
+    return x
