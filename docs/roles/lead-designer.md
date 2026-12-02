@@ -78,7 +78,19 @@ select-list position mistakes and case-sensitive from case-insensitive order, as
 This applies to SQL results and code-producer `fixture_outputs`; the existing ordering flags still need clearance.
 
 Local helper arguments and literal configuration keys are checked only when they supply the read path. Numeric-only
-`strftime` columns retain their numeric-use permission through CTEs and subqueries. Self-transformations of a run path,
+`strftime` columns retain their permission for arithmetic and explicit numeric casts through CTEs and subqueries;
+a comparison with a number needs `CAST(strftime(...) AS INTEGER)` first (rc24.1). Self-transformations of a run path,
 including quoted trimming arguments, retain `rebound-path-variable`; fallback files and unsupported environment
 sources remain refused. Code fixture input, recorded output, expected file or declaration edits require fresh flag
 clearance after rerunning the gate.
+
+## Review v01 additions
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
+
+- rc24.1 date-part rule (supersedes the rc24 sentence that numeric comparisons of date-part text pass): a numeric-only `strftime` date part (`%Y`, `%m`, ...) compared with a number using `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IN` or `BETWEEN` is refused, including through a CTE, subquery or alias, because SQLite compares that text with a number by storage class and `WHERE strftime('%Y', d) > 2023` keeps every row. Write `CAST(strftime(...) AS INTEGER)`, or cast the derived date-part column, before the comparison. Arithmetic and explicit numeric casts still pass, and an explicitly cast date part compared with a number passes (docs/gates.md, rc24.1). When a design filters or groups by a date part, state the cast form in the design and give fixtures
+  with dates outside the intended window.
+- For every report whose order the decision depends on, set `"ordered_output": true`; omission means the order is
+  not checked (known limit).
+- Search and open only the input paths listed in the packet; never widen a search to neighbouring files or a directory-wide glob. If you open an unlisted file, report the exposure in your reply separately from any claim that you did not use it.
+- In `PRODUCED FILES:`, write each path exactly as the packet's EXPECTED OUTPUT spells it: relative to the project root, never an absolute path.

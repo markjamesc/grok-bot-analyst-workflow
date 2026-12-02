@@ -39,3 +39,10 @@
 - Seeing or asking for the private answer key.
 - Overwriting or resealing any sent, reviewed, or frozen file. Corrections are new versions.
 - Writing to any live system.
+
+## Review v01 additions
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
+
+- Search and open only the input paths listed in the packet; never widen a search to neighbouring files or a directory-wide glob. If you open an unlisted file, report the exposure in your reply separately from any claim that you did not use it.
+- In `PRODUCED FILES:`, write each path exactly as the packet's EXPECTED OUTPUT spells it: relative to the project root, never an absolute path.

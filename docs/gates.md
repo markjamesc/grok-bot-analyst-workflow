@@ -882,3 +882,12 @@ every row. The repair is `CAST(strftime(...) AS INTEGER)` before the comparison.
 kept: arithmetic (`y + 1`) and an explicit CAST still pass, and an explicitly CAST date part compared with a number
 passes. The rc24 sentence that numeric comparisons of date-part text pass is superseded. Other known limits are
 unchanged.
+
+## Review v01 lifecycle clarification (no gate change)
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01). Ownership of the rc24 lifecycle rules: the Parent routes every edit made after a gate pass; the Coordinator
+requests the affected reruns with fresh attempt ids; the Gate Runner reruns them on the edited bytes and forwards the
+current flag ids; the Risk Reviewer issues a new clearance version (written in its packet directory and placed
+unchanged in `artifacts/flags/` by the Gate Runner); immediately before advancement the Gate Runner runs a fresh
+direct `gates.close`; the Coordinator verifies it and records advance or do-not-advance. A technical-lock receipt or
+an earlier close is not a substitute.

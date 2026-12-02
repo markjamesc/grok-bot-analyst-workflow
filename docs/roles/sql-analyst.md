@@ -46,3 +46,25 @@
 - Seeing or asking for the private answer key.
 - Overwriting or resealing any sent, reviewed, or frozen file. Corrections are new versions.
 - Writing to any live system.
+
+## rc23, rc24 and rc24.1 rules
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01). These rules were previously only in the build-24 role drafts; they supersede the corresponding older rules above.
+
+- rc23: for a numeric date part write `CAST(strftime('%Y', d) AS INTEGER)`. Numeric-only formats (`%Y`, `%m`, `%d`,
+  `%H`, `%M`, `%S`, `%j`, `%W`, `%w`, `%s`, `%J`, or `%f` alone) yield numeric text. Do not use a numeric CAST of
+  other derived text: `CAST(substr(start_date, 1, 4) AS INTEGER)` produces `explicit-text-cast` and needs review.
+  Implicit numeric use of derived text and a numeric CAST of a declared text column remain refused. Give review
+  fixtures that distinguish intended extraction from truncation. Use a distinct output alias
+  (`lower(code) AS code_out ORDER BY code_out`); an alias that clashes with an input column in ORDER BY produces
+  `alias-order`. Never put quoted names in `count()`; count rows with `count(*)`. Odd forms stay flags; the Risk
+  Reviewer must clear each before close.
+- rc24: numeric-only `strftime` date parts keep their permission for arithmetic and explicit numeric casts through
+  CTE columns, subqueries and aliases, including explicit CTE column lists; a compound column keeps it only when
+  every branch has it. Arithmetic on `strftime('%Y-%m', d)` or `substr(d, 1, 4)` remains refused.
+- rc24.1 date-part rule (supersedes the rc24 sentence that numeric comparisons of date-part text pass): a numeric-only `strftime` date part (`%Y`, `%m`, ...) compared with a number using `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IN` or `BETWEEN` is refused, including through a CTE, subquery or alias, because SQLite compares that text with a number by storage class and `WHERE strftime('%Y', d) > 2023` keeps every row. Write `CAST(strftime(...) AS INTEGER)`, or cast the derived date-part column, before the comparison. Arithmetic and explicit numeric casts still pass, and an explicitly cast date part compared with a number passes (docs/gates.md, rc24.1).
+- When report order matters, follow the Lead Designer's `"ordered_output": true` declaration and expected row
+  sequence; use distinct named output columns and the intended tie-breaker. Alias, position and collation forms keep
+  their flags; an ordered comparison does not clear them.
+- Changed SQL means the gate is rerun on the new bytes before any close; old flag clearances do not cover edited work.
+- In `PRODUCED FILES:`, write each path exactly as the packet's EXPECTED OUTPUT spells it: relative to the project root, never an absolute path.

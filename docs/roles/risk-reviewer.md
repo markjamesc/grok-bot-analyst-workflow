@@ -51,3 +51,23 @@
 - Seeing or asking for the private answer key.
 - Overwriting or resealing any sent, reviewed, or frozen file. Corrections are new versions.
 - Writing to any live system.
+
+## Review v01 additions (rc24 and rc24.1)
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
+
+- **Ordered reports (rc24).** For a report whose order matters, check that the Lead Designer set
+  `"ordered_output": true`, gave expected rows in sequence and specified tie-breakers. Review fixtures that
+  distinguish numeric from text order, select-list position mistakes and case-sensitive from case-insensitive order,
+  as applicable. A missing declaration on an order-sensitive report is a must_fix design defect. The ordered check
+  proves only the fixture sequence; alias, position and collation forms still need clearance.
+- **Fixture outputs (rc24).** Re-clear after a `fixture_outputs` edit too: the flag basis covers the declaration and
+  every referenced input, recorded output and expected file. An ordering requirement change invalidates existing
+  clearance.
+- **Date selection (rc24.1).** rc24.1 date-part rule (supersedes the rc24 sentence that numeric comparisons of date-part text pass): a numeric-only `strftime` date part (`%Y`, `%m`, ...) compared with a number using `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IN` or `BETWEEN` is refused, including through a CTE, subquery or alias, because SQLite compares that text with a number by storage class and `WHERE strftime('%Y', d) > 2023` keeps every row. Write `CAST(strftime(...) AS INTEGER)`, or cast the derived date-part column, before the comparison. Arithmetic and explicit numeric casts still pass, and an explicitly cast date part compared with a number passes (docs/gates.md, rc24.1). Check that each date filter selects the intended window.
+- **Where to write a clearance.** Write each clearance version only at the output path named in your packet (the
+  packet's own fresh directory). After intake, the Gate Runner places a byte-identical copy at
+  `artifacts/flags/flag_clearance_vNN.json`; you never write into `artifacts/flags/` directly.
+- **After reruns.** Use the Gate Runner's rerun records and issue a new clearance version for the current flag ids.
+  Re-review changed design meaning even when a flag id is unchanged. An earlier clearance does not approve edited
+  work.

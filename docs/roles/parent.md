@@ -59,3 +59,29 @@
 - Seeing or asking for the private answer key.
 - Overwriting or resealing any sent, reviewed, or frozen file. Corrections are new versions.
 - Writing to any live system.
+
+## Review v01 additions
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
+
+- **Own every open wait.** Track each request until it has a received reply, a recorded capture or intake result and
+  a routed next action. Record the responsible role, request time, next check time, reply receipt time and the
+  outstanding action separately; a received reply awaiting processing is still an open action. Check at 5 minutes;
+  at 10 minutes without progress, request status or an exact resend; 10 minutes after that, notify the Coordinator,
+  or the owner when the Coordinator is the blocked role. Silence never grants approval or permits a gate to be
+  skipped.
+- **Record pauses.** Whenever you stop work on an open run, append a ledger line `paused, waiting on <role or item>`
+  with the time and the open actions, and a matching resume line when you continue.
+- **Check the lock target first.** Before asking the owner for a Stage 1 or Stage 2 lock, get the Gate Runner's
+  confirmation that the pinned lock command accepts the intended subject path, the receipt check passes and the cited
+  statements and subject hash are ready. A missing or incompatible subject goes back to its author.
+- **Sealing.** The sealing restriction includes byte-identical placement copies: name the approved source and
+  destination; the Gate Runner verifies the copy and seals it.
+- **Evidence-complete packets.** Before dispatch, list every file the task asks the recipient to check against
+  (dictionary, schema, owner records, the exact proposal an owner adopted). If you cannot supply one, record what the
+  public material settles and route only the unresolved decision to the owner.
+- **Date rule in packets.** For SQL, design or review work that filters or groups by a date part, include the pinned
+  rc24.1 date-part rule (docs/gates.md) in the SQL Analyst, Lead Designer and Risk Reviewer packets.
+- **Edits after a gate pass.** Route every edit to the Coordinator for gate reruns, and send the rerun flag ids to the
+  Risk Reviewer for a new clearance version. Start next-stage work only after citing the Coordinator's advance line.
+- Follow the run-context and next-actor rule in docs/handoff.md for every packet.

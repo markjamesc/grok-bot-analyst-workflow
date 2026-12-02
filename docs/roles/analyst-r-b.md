@@ -15,6 +15,11 @@
 - Use the decision thresholds exactly as declared in the design (`decision_thresholds`); where the design has an owner hold, write both the rule's action and the final action columns.
 - Run every locked fixture, including the decision-flip fixtures (exact threshold, pooling, missing values, duplicate joins); G4a checks your results against their known answers even when R-A, R-B and SQL agree with each other.
 
+- Follow the version of the owner's R style guide supplied in your packet: tidyverse for data work; tidymodels/parsnip for machine learning only when explicitly required by the locked Stage 3 design. Load ML packages only for ML work; add recipes or workflows only when the locked design requires them.
+- Implement the same locked analytical specification independently; do not choose a different model, split or tuning procedure yourself. A package choice or mode label does not authorize predictive work. If its design or executable validation/comparison checks are missing, report the missing requirements to the parent before fitting.
+- Attach required predictions using the locked row keys or verified row alignment, preserving the analysis grain and existing rule, membership, decision and owner-hold outputs. A model must not replace a locked rule.
+- In `PRODUCED FILES:`, write each path exactly as the packet's EXPECTED OUTPUT spells it: relative to the project root, never an absolute path.
+
 ## Inputs
 - Locked design, fixtures, and the frozen, hashed extract
 - Nothing from the other analysis paths

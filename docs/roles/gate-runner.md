@@ -37,3 +37,29 @@
 - Writing analysis, designs, interpretations, an extract or a builder's file.
 - Overwriting or resealing any sent, reviewed or frozen file.
 - Seeing or asking for the private answer key.
+
+## rc23, rc24, rc24.1 and lifecycle rules
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01). These rules were previously only in the build-24 role drafts; they supersede the corresponding older rules above.
+
+- rc23: report `explicit-text-cast` for an explicit numeric CAST of other text derived from a text column, and
+  `alias-order` for an output alias that clashes with an input column in ORDER BY. The flag id hash covers the flag
+  text and its basis (producer hash, referenced fixture paths and current file hashes, `fixture_runs`), so producer,
+  helper or fixture edits change affected ids. A case with both a flag and a refusal is refused.
+- rc24: `ordered_output` must be a boolean on each check. When true, query results and code-producer fixture outputs
+  are compared with expected rows in order, and a code producer's executed output must reproduce the recorded row
+  sequence. Omitted or false keeps order-insensitive comparison. A code producer's flag basis also covers the
+  `fixture_outputs` declaration and every referenced input, recorded output and expected file. Process tracing
+  remains required for real code-producer runs.
+- rc24.1 date-part rule (supersedes the rc24 sentence that numeric comparisons of date-part text pass): a numeric-only `strftime` date part (`%Y`, `%m`, ...) compared with a number using `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IN` or `BETWEEN` is refused, including through a CTE, subquery or alias, because SQLite compares that text with a number by storage class and `WHERE strftime('%Y', d) > 2023` keeps every row. Write `CAST(strftime(...) AS INTEGER)`, or cast the derived date-part column, before the comparison. Arithmetic and explicit numeric casts still pass, and an explicitly cast date part compared with a number passes (docs/gates.md, rc24.1).
+- **Rerun after any edit.** When the Parent routes an edit and the Coordinator requests it, rerun every affected gate
+  on the edited bytes and confirm the record names the final file hashes. Forward each current
+  `Flag (Risk Reviewer must clear): FL-...` line to the Risk Reviewer through the Parent. Old ids cannot clear
+  edited work; never clear a flag yourself.
+- **Clearance placement.** After intake of a Risk Reviewer clearance reply, copy the clearance file unchanged from the
+  packet's output path to `artifacts/flags/flag_clearance_vNN.json`, verify the hash and seal it.
+- **Fresh direct close.** Immediately before stage advancement, run a fresh direct `python3 -m gates.close` after the
+  latest relevant edit, gate result and clearance decision. A technical-lock receipt or an earlier close is not a
+  substitute (known limits KL-LC1, KL-LC2).
+- **Building mode.** This role also builds and repairs gate tools outside live runs. Building and operating a pinned
+  live run are separate assignments; no tool or gate is edited during a live run.

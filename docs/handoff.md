@@ -102,3 +102,35 @@ python3 -m gates.stakeholder lock <root> --stage 1 --capture <owner capture id> 
 - **Revision briefs that change a report path** say, in the brief: "update the `deliverable` field of every claim that quotes the moved report, not only the deliverables list". G5P catches a miss before placement.
 - **Builders' corrections** before send are logged in `artifacts/stage4/corrections.json`; the brief never asks the parent to unlock or re-freeze a builder's file, and the parent never writes the extract.
 - **Owner decisions** in a packet or brief are stated plain-language first (what is being decided, the options, what each does), then the technical detail.
+
+## Review v01 additions
+
+Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
+
+- **Run context and next actor.** Every packet identifies, directly or through an attached hashed run-context
+  record: run id, project root, workflow commit, applicable role and hand-off version, required framework and tool
+  versions (executable helpers by path and hash) and any owner-authorized exception to the pinned procedure. It also
+  states who receives the reply, who checks or requests the next step, and what evidence permits that step.
+  Relaying a request or result does not transfer that role's authority.
+- **Evidence completeness.** List every file the task asks the recipient to check against (dictionary, schema, owner
+  records, and both the exact proposal and the owner's words when an approval adopts a recommendation). Do not ask
+  for a check against a record the recipient may not open.
+- **Project-relative paths.** In `PRODUCED FILES:`, write each path exactly as the packet's EXPECTED OUTPUT spells it: relative to the project root, never an absolute path. The existing hash suffix for recheck records is kept.
+- **Preparation is not delivery.** A request to the Gate Runner to prepare or check a packet is a control request.
+  Deliver the task only after the required pre-send checks pass and the prepared packet is sealed; a control
+  packet's exclusion from the analytical index does not waive its pre-send checks.
+- **No reconstructed captures.** Never rebuild a message from memory, snippets or matching prefixes and suffixes and
+  label it verbatim. If the full message is unavailable, request an exact resend and record the earlier copy as
+  unverified; when the verified copy arrives, register statements against it and refresh every dependent document.
+- **Chat receipt and capture.** The Parent acknowledges receipt of requested chat answers and records capture as a
+  separate pending action; a format repair that delays capture is not a wait on the Stakeholder.
+- **Versions.** Every operative document reference names the version that describes the current candidate. If a
+  referenced view no longer matches, create a new version, update dependent paths and hashes, and send the revised
+  candidate to the required reviewers. Never instruct a blanket version for all paths.
+- **Search scope.** Search and open only the input paths listed in the packet; never widen a search to neighbouring files or a directory-wide glob. If you open an unlisted file, report the exposure in your reply separately from any claim that you did not use it.
+- **Times.** Record event times with a timezone and keep request, receipt, completion and ledger-append times
+  distinct. Timeline readers use `at` when present and otherwise `done_at`, keep ledger line order, and flag time
+  inversions; a gap that contains a recorded operation is not idle time.
+- **Waits and pauses.** The Parent owns every open wait (5-minute check, 10-minute status or resend request,
+  escalation 10 minutes later) and writes a `paused, waiting on <role or item>` ledger line whenever it stops work on
+  an open run (docs/roles/parent.md).
