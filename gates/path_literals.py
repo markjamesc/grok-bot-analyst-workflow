@@ -284,7 +284,7 @@ class _RParse:
             if v == "(" and self.k < len(self.t) and self.t[self.k] == ("op", "("):   # (f)(x)
                 self.k += 1
                 return {"expr": inner + [{"call": "", "args": self.args()}]}
-            return {"expr": inner}
+            return {"expr": inner, "bracket": v} if v == "[" else {"expr": inner}
         self.k += 1
         return {"tok": (kind, v)}
 
@@ -408,7 +408,8 @@ def _r_show(n):
     if "call" in n:
         return f"{n['call']}(" + ", ".join((f"{an} = " if an else "") + _r_show(a) for an, a in n["args"]) + ")"
     if "expr" in n:
-        return " ".join(_r_show(c) for c in n["expr"][:4])
+        value = " ".join(_r_show(c) for c in n["expr"][:4])
+        return "[" + value + "]" if n.get("bracket") == "[" else value
     return str(n.get("tok", ("", "?"))[1])
 
 
@@ -788,7 +789,8 @@ def _py_judge(n, binds, depth=0):
             return _py_judge(n.func.value, binds, depth + 1)
     if _dotted(n) in _PY_HANDLES:
         return "skip", "standard input"
-    for x in ast.walk(_py_subst(n, binds)):
+    scan = n if isinstance(n, ast.Subscript) else _py_subst(n, binds)
+    for x in ast.walk(scan):
         g = _py_gate_key(x)
         if g is not None:
             if not g[0].startswith("GATE_"):                # rc18 (c): not one of the gate's variables
@@ -1185,29 +1187,159 @@ _ENV_READ = {"r": re.compile(r"""Sys\.getenv\(\s*["']([^"']+)["']\s*([),])"""),
 _RUN_KEY = re.compile(r"GATE_TABLE_\w+|GATE_OUTPUT")
 
 
+def _parts(text_):
+    """Split arguments/entries without crossing quotes or nested brackets."""
+    out, start, depth, quote, escaped = [], 0, 0, None, False
+    for i, ch in enumerate(text_):
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in "\"'":
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            if depth == 0:
+                out.append(text_[start:i].strip())
+                return out
+            depth -= 1
+        elif ch == ',' and depth == 0:
+            out.append(text_[start:i].strip())
+            start = i + 1
+    out.append(text_[start:].strip())
+    return out
+
+
+_ELEMENT = re.compile(r"([A-Za-z_]\w*)\s*(?:\$([\w.]+)|\[\[?\s*(['\"])(.*?)\3\s*\]\]?|\[\s*(\d+)\s*\])")
+
+
+def _path_refs(line):
+    """Keep a literal element selection attached to its container."""
+    refs = []
+    def element(m):
+        refs.append(m.group(0))
+        return ' '
+    rest = _ELEMENT.sub(element, line)
+    return refs + _names(rest)
+
+
+def _selection(var):
+    m = _ELEMENT.fullmatch(re.sub(r"\s+(?=\[)", "", var))
+    if not m:
+        return var, None
+    key = m.group(2) if m.group(2) is not None else m.group(4)
+    return m.group(1), key if key is not None else int(m.group(5))
+
+
 def _bindings(text_, lang, var):
-    """The right-hand sides bound to var: plain assignments, assign("var", ...), and for a list or dict (cfg) its element
-    writes (cfg$path <-, cfg[["path"]] <-, cfg['path'] =)."""
-    v = re.escape(var)
-    el = r"(?:\$[\w.]+|\[\[?[^\]]*\]\]?|@[\w.]+)*" if lang == "r" else r"(?:\[[^\]]*\]|\.[A-Za-z_]\w*)*"
-    lhs = (rf"(?<![\w.$@]){v}{el}\s*(?:<<?-|=(?!=))\s*(.+)" if lang == "r"
-           else rf"(?<![\w.]){v}{el}\s*(?::=|\+=|=(?!=))\s*(.+)")
-    out = re.findall(lhs, text_)
-    out += re.findall(rf"""assign\(\s*["']{v}["']\s*,(.+)""", text_)
+    """rc24: only bindings of the selected variable or literal container element."""
+    base, key = _selection(var)
+    if lang == 'py':
+        try:
+            tree = ast.parse(text_)
+        except SyntaxError:
+            return []
+        out = []
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+                continue
+            value = node.value
+            if value is None:
+                continue
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name) and target.id == base:
+                    if key is None:
+                        out.append(ast.unparse(value))
+                    elif isinstance(value, ast.Dict):
+                        out += [ast.unparse(v) for k, v in zip(value.keys, value.values)
+                                if isinstance(k, ast.Constant) and k.value == key]
+                    elif isinstance(value, (ast.List, ast.Tuple)) and isinstance(key, int) and key < len(value.elts):
+                        out.append(ast.unparse(value.elts[key]))
+                    elif isinstance(value, ast.Name):
+                        out.append(f'{value.id}[{key!r}]')
+                elif isinstance(target, ast.Subscript) and isinstance(target.value, ast.Name) \
+                        and target.value.id == base and isinstance(target.slice, ast.Constant) \
+                        and key is not None and target.slice.value == key:
+                    out.append(ast.unparse(value))
+        return out
+    v = re.escape(base)
+    lhs = rf"(?<![\w.$@])({v}(?:\$[\w.]+|\[\[?[^\]]*\]\]?|@[\w.]+)*)\s*(?:<<?-|=(?!=))\s*(.+)"
+    out = []
+    for target, value in re.findall(lhs, text_):
+        tb, tk = _selection(target)
+        if tb == base and tk == key:
+            out.append(value)
+        elif target == base and key is not None:
+            if value.lstrip().startswith('list('):
+                for part in _parts(value[value.index('(') + 1:]):
+                    m = re.match(r'([\w.]+)\s*=\s*(.*)', part, re.S)
+                    if m and m.group(1) == key:
+                        out.append(m.group(2))
+            elif re.fullmatch(r'[A-Za-z_]\w*', value.strip()):
+                out.append(f'{value.strip()}[[{key!r}]]')
+    if key is None:
+        out += re.findall(rf"""assign\(\s*["']{v}["']\s*,(.+)""", text_)
     return out
 
 
 def _call_args(text_, lang, var):
-    """rc23: when var is a parameter of a function defined in the file, the argument texts of the calls to it."""
-    v = re.escape(var)
-    fdef = (rf"([A-Za-z_.][\w.]*)\s*(?:<<?-|=)\s*function\s*\(([^)]*)\)" if lang == "r"
-            else rf"def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)")
+    """rc24: follow only the actual argument matching the path parameter."""
+    base, key = _selection(var)
+    fdef = (r"([A-Za-z_.][\w.]*)\s*(?:<<?-|=)\s*function\s*\(([^)]*)\)" if lang == "r"
+            else r"def\s+([A-Za-z_]\w*)\s*\(([^)]*)\)")
     out = []
     for fn, params in re.findall(fdef, text_):
-        if not re.search(rf"(?<![\w.]){v}(?![\w.])", params):
+        names = [re.split(r'[=:]', p.strip())[0].strip() for p in _parts(params)]
+        if base not in names:
             continue
-        out += re.findall(rf"(?<![\w.$]){re.escape(fn)}\s*\(([^\n]*)", re.sub(fdef, "", text_))
+        position = names.index(base)
+        calls = re.finditer(rf"(?<![\w.$]){re.escape(fn)}\s*\(", re.sub(fdef, "", text_))
+        body = re.sub(fdef, "", text_)
+        for call in calls:
+            parts = _parts(body[call.end():])
+            named, positional = {}, []
+            for part in parts:
+                m = re.match(r'([A-Za-z_]\w*)\s*=(?!=)\s*(.*)', part, re.S)
+                if m:
+                    named[m.group(1)] = m.group(2)
+                else:
+                    positional.append(part)
+            # Named arguments reserve their parameters in R's argument matching.
+            available = [n for n in names if n not in named] if lang == 'r' else names
+            idx = available.index(base) if base in available else position
+            value = named.get(base, positional[idx] if idx < len(positional) else '')
+            if value:
+                out.append(f'{value}[{key!r}]' if key is not None else value)
     return out
+
+
+def _self_transform(value, lang, var):
+    """A value requiring the old path is a reviewable transformation, not an independent fallback."""
+    if lang == 'py':
+        try:
+            n = ast.parse(value, mode='eval').body
+        except SyntaxError:
+            return False
+        def carries(n):
+            if isinstance(n, ast.Name):
+                return n.id == var
+            if isinstance(n, ast.BinOp):
+                return carries(n.left) or carries(n.right)
+            if isinstance(n, ast.BoolOp):
+                return all(carries(v) for v in n.values)
+            if isinstance(n, ast.IfExp):
+                return carries(n.body) and carries(n.orelse)
+            if isinstance(n, ast.Call):
+                return ((isinstance(n.func, ast.Attribute) and carries(n.func.value)) or
+                        any(carries(a) for a in n.args) or any(carries(k.value) for k in n.keywords))
+            return False
+        return carries(n)
+    return value.strip() == var or bool(re.match(r'[\w.:]+\s*\(', value.strip()) and var in _names(value))
 
 
 _NOT_NAMES = {"if", "else", "not", "and", "or", "in", "is", "None", "True", "False", "NULL", "TRUE", "FALSE", "NA",
@@ -1218,18 +1350,8 @@ def _first_arg(show):
     """The first argument of a call's text (the path argument), up to its top-level comma or closing parenthesis."""
     if "(" not in show:
         return ""
-    depth, out = 0, []
-    for ch in show[show.find("(") + 1:]:
-        if ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            if depth == 0:
-                break
-            depth -= 1
-        elif ch == "," and depth == 0:
-            break
-        out.append(ch)
-    return "".join(out)
+    arg = _parts(show[show.find("(") + 1:])[0]
+    return re.sub(r"^[A-Za-z_]\w*\s*=(?!=)\s*", "", arg)
 
 
 def _names(line):
@@ -1245,6 +1367,9 @@ def _env_source(text_, lang, r):
     binding of the same variable gives a literal or environment fallback is the realistic stale-fallback mistake (the
     fixture run takes the fallback and matches; a real run reads another file). None, or the refusal text.
 
+    rc24: parameter positions and literal container keys restrict which values can reach the path.
+    Quoted arguments of a self-transformation do not by themselves establish a fallback.
+
     rc23 (review recheck v22, provenance): the scan follows the value back a bounded way (three steps): names on a
     binding's right-hand side, a list's or dict's element writes and literal (cfg$path <-, cfg['path'] =), and the
     arguments of calls to a local function whose parameter is read. rc23 (F3): a run key rebound only through a
@@ -1254,8 +1379,9 @@ def _env_source(text_, lang, r):
     m = re.match(r"([A-Za-z_.][\w.]*)(?:\$[\w.]+|\[[^\]]*\])* (?:is |cannot |has )", r["value"])
     var = m.group(1) if m and m.group(1) not in ("it",) else None
     show = r.get("show", "")
-    starts = [var] if var else _names(_first_arg(show))
-    src, own = [show], []
+    path = _first_arg(show)
+    starts = _path_refs(path) or ([var] if var else [])
+    src, own = [path], []
     if starts:
         seen, todo = set(starts), [(n, 0) for n in starts]
         while todo:
@@ -1267,7 +1393,7 @@ def _env_source(text_, lang, r):
             if depth >= 3:
                 continue
             for line in got:
-                for n2 in _names(line):
+                for n2 in _path_refs(line):
                     if n2 not in seen:
                         seen.add(n2)
                         todo.append((n2, depth + 1))
@@ -1284,8 +1410,7 @@ def _env_source(text_, lang, r):
                 return f"{name} is read with a default (the gate gives no such fallback)"
             if not _RUN_KEY.fullmatch(name):                   # GATE_ROOT / GATE_DIR ...: changed-run-path stays a flag
                 continue
-            if rebound and any(g.group(0) not in x and (re.search(r"""["']""", x) or (_ENV_READ[lang].search(x)
-                               and _ENV_READ[lang].search(x).group(0) != g.group(0))) for x in own):
+            if rebound and any(g.group(0) not in x and not _self_transform(x, lang, var) for x in own):
                 return (f"{name} is the run path, but another binding of {var} gives it a fallback (the gate gives "
                         f"no such fallback; read the run path once and do not replace it)")
     return None

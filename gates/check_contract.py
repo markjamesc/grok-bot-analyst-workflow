@@ -240,12 +240,25 @@ def _fixture_table(root, ref):
     return _csv(root, ref), None
 
 
+def _comparison_rows(rows, x):
+    """rc24: preserve report order only when the check explicitly requires it."""
+    return list(rows) if x.get("ordered_output") is True else sorted(rows)
+
+
+def _order_problem(x):
+    if "ordered_output" in x and type(x["ordered_output"]) is not bool:
+        return "ordered_output must be a boolean"
+    return None
+
+
 def sql_result_problem(root, x, body, sql_path, flags=None):
     """rc3 review M6: a SQL producer is verified by its result on synthetic fixtures (in memory). Every SQL check carries
     fixture_runs [{tables {name: fixture CSV ref}, expected: fixture CSV ref}]: the query must return exactly the expected
-    rows (columns and rows, order ignored), with at least one run where it returns rows (the check catches its case) and
+    rows (order preserved when ordered_output is true), with at least one run where it returns rows (the check catches its case) and
     one where it returns none. For a stop, the machine condition `when` evaluated on the run's tables must agree with
     whether the query returns rows."""
+    if _order_problem(x):
+        return _order_problem(x)
     runs = x.get("fixture_runs")
     if not (isinstance(runs, list) and runs):
         return f"{sql_path}: no fixture_runs (a SQL producer is verified by its result on synthetic fixtures)"
@@ -280,8 +293,8 @@ def sql_result_problem(root, x, body, sql_path, flags=None):
         tout, tprob = output_types(x, header)
         if tprob:
             return f"{sql_path} run {i + 1}: {tprob}"
-        got = sorted(tuple(_cell_key(v, c in tout) for c, v in zip(header, r)) for r in rows)
-        want = sorted(tuple(_cell_key(r.get(c), c in tout) for c in exp[0]) for r in exp[1])
+        got = _comparison_rows((tuple(_cell_key(v, c in tout) for c, v in zip(header, r)) for r in rows), x)
+        want = _comparison_rows((tuple(_cell_key(r.get(c), c in tout) for c in exp[0]) for r in exp[1]), x)
         if got != want:
             return (f"{sql_path} run {i + 1}: result ({len(got)} row(s)) differs from the expected result ({len(want)} "
                     f"row(s)); text output columns are compared exactly, numeric ones by value")
@@ -960,6 +973,8 @@ def main(argv=None):
 
 
 def code_result_problem(root, x, full, p, helper_roots=None, flags=None):
+    if _order_problem(x):
+        return _order_problem(x)
     runs = x.get("fixture_outputs")
     if not (isinstance(runs, list) and runs):
         return (f"{p}: no fixture_outputs (a code producer is verified by its recorded result on synthetic fixtures: "
@@ -1028,8 +1043,8 @@ def code_result_problem(root, x, full, p, helper_roots=None, flags=None):
             return f"{lab}: output {prob or 'not readable'}"
         g = _csv_text(tr["output"])
         # rc12 (review recheck v11, M6): the gate's run must reproduce the recorded output exactly, cell for cell as text ("1.50" is not "1.5")
-        if g is None or g[0] != out[0] or sorted(tuple(_exact_str(r.get(c)) for c in g[0]) for r in g[1]) != \
-                sorted(tuple(_exact_str(r.get(c)) for c in out[0]) for r in out[1]):
+        if g is None or g[0] != out[0] or _comparison_rows((tuple(_exact_str(r.get(c)) for c in g[0]) for r in g[1]), x) != \
+                _comparison_rows((tuple(_exact_str(r.get(c)) for c in out[0]) for r in out[1]), x):
             return (f"{lab}: the producer's output when the gate ran it differs from the recorded output (compared "
                     f"exactly as text; rerun it with `trace-run` and record the output)")
         exp, prob = _fixture_table(root, run.get("expected"))
@@ -1044,8 +1059,8 @@ def code_result_problem(root, x, full, p, helper_roots=None, flags=None):
         tout, tprob = output_types(x, out[0])
         if tprob:
             return f"{lab}: {tprob}"
-        got = sorted(tuple(_cell_key(r.get(c), c in tout) for c in out[0]) for r in out[1])
-        want = sorted(tuple(_cell_key(r.get(c), c in tout) for c in exp[0]) for r in exp[1])
+        got = _comparison_rows((tuple(_cell_key(r.get(c), c in tout) for c in out[0]) for r in out[1]), x)
+        want = _comparison_rows((tuple(_cell_key(r.get(c), c in tout) for c in exp[0]) for r in exp[1]), x)
         if got != want:
             return (f"{lab}: output ({len(got)} row(s)) differs from the expected result ({len(want)} row(s))"
                     + (f"; text_output_columns {sorted(tout)} are compared exactly as text" if tout else ""))
@@ -1156,7 +1171,7 @@ def flag_id(cid, flag, basis=""):
 
 def flag_basis(root, x, p, hroots):
     """rc23: what a flag id is tied to: the producer_sha256 the producer would record (the closure hash for a code
-    producer, the file hash for a SQL file) and each fixture file the check's fixture runs name (path and hash)."""
+    producer, the file hash for a SQL file) and each fixture file named by fixture_runs or fixture_outputs (path and hash), plus their declarations."""
     import json
     parts = []
     if p and safe_rel(root, p) and os.path.isfile(os.path.join(root, p)):
@@ -1165,13 +1180,21 @@ def flag_basis(root, x, p, hroots):
             parts.append(str(producer_closure(root, p, pr_.get("helpers"), hroots, pr_.get("reads"))[0]))
         else:
             parts.append(str(sha256_file(os.path.join(root, p))))
-    for run in x.get("fixture_runs") if isinstance(x.get("fixture_runs"), list) else []:
-        refs = list(((run or {}).get("tables") or {}).values()) + [(run or {}).get("expected")] if isinstance(run, dict) else []
-        for rf in refs:
-            rp = rf.get("path") if isinstance(rf, dict) else None
-            if isinstance(rp, str) and safe_rel(root, rp) and os.path.isfile(os.path.join(root, rp)):
-                parts.append(f"{rp}={sha256_file(os.path.join(root, rp))}")
-    parts.append(json.dumps(x.get("fixture_runs"), sort_keys=True, default=str))
+    for declaration in ("fixture_runs", "fixture_outputs"):
+        if declaration == "fixture_outputs" and declaration not in x:
+            continue
+        runs = x.get(declaration)
+        for run in runs if isinstance(runs, list) else []:
+            refs = (list((run.get("tables") or {}).values()) +
+                    [run.get("expected"), run.get("output")]) if isinstance(run, dict) else []
+            for rf in refs:
+                rp = rf.get("path") if isinstance(rf, dict) else None
+                if isinstance(rp, str) and safe_rel(root, rp) and os.path.isfile(os.path.join(root, rp)):
+                    parts.append(f"{rp}={sha256_file(os.path.join(root, rp))}")
+        parts.append(json.dumps(runs, sort_keys=True, default=str))
+    # A changed ordering requirement also changes what the reviewer cleared.
+    if x.get("ordered_output") is True:
+        parts.append("ordered_output=true")
     return chr(10).join(parts)
 
 
@@ -1199,6 +1222,8 @@ def contract_checks(g, d):
         x = x if isinstance(x, dict) else {}
         cid = x.get("id")
         miss = [k for k in FIELDS if k not in x or x.get(k) in (None, "", [], {})]
+        if _order_problem(x):
+            incomplete.append(f"{cid}: {_order_problem(x)}")
         if miss or not all(_t(x.get(k)) for k in ("id", "rule", "consumer", "stage", "failing_example")) \
                 or not (isinstance(x.get("columns"), list) and all(_t(v) for v in x["columns"])) or x.get("kind") not in ("check", "stop"):
             incomplete.append(f"{cid}: {miss or 'malformed'}")

@@ -953,12 +953,13 @@ def parse(sql):
 
 # -------------------------------------------------------------------------------------------------------------- analysis
 class _Col:
-    __slots__ = ("name", "orig", "lits", "kind", "dt", "lt")
+    __slots__ = ("name", "orig", "lits", "kind", "dt", "lt", "nt")
 
-    def __init__(self, name, orig=frozenset(), lits=frozenset(), kind=None, dt=None, lt=False):
+    def __init__(self, name, orig=frozenset(), lits=frozenset(), kind=None, dt=None, lt=False, nt=False):
         # rc22 (review recheck v21, N1): lt, whether the value is literal text only, with a non-numeric literal
         # (CASE WHEN code = 'x' THEN 'amount' END in a CTE column): used as a number it is the quoting mistake of A1
         self.lt = lt
+        self.nt = nt  # rc24: numeric-only date text, independent of its text origins
         # rc16 (review recheck v15, SQL N1): the column's type, "text", "num", "null" or "unknown"; None means derive it
         # from the origins (a fixture column has its declared type)
         # rc17 (review recheck v16, SQL F1): dt, whether the value is derived from a declared text column (upper(code)
@@ -979,6 +980,7 @@ class _Scope:
         self.aliases = aliases or {}         # select-list alias (lower) -> (orig, lits)
         self.akinds = {}                     # rc16: select-list alias (lower) -> type
         self.adts = {}                       # rc17: select-list alias (lower) -> derived from a declared text column
+        self.ants = set()                    # rc24: numeric date-text aliases
         self.alts = set()                    # rc22: select-list aliases (lower) whose value is literal text only
 
 
@@ -1119,7 +1121,7 @@ class Analyzer:
         s = sc
         while s is not None:
             if q is None and prefer_alias and name in s.akinds:
-                return [_Col(name, kind=s.akinds[name], dt=s.adts.get(name), lt=name in s.alts)]
+                return [_Col(name, kind=s.akinds[name], dt=s.adts.get(name), lt=name in s.alts, nt=name in s.ants)]
             if q is not None:
                 hits = [src for src in s.sources if src.alias == q]
                 if hits:
@@ -1129,9 +1131,24 @@ class Analyzer:
                 if cols:
                     return cols
                 if name in s.akinds:
-                    return [_Col(name, kind=s.akinds[name], dt=s.adts.get(name), lt=name in s.alts)]
+                    return [_Col(name, kind=s.akinds[name], dt=s.adts.get(name), lt=name in s.alts, nt=name in s.ants)]
             s = s.parent
         return []
+
+    def numeric_date_text(self, e, sc, prefer_alias=False):
+        """rc24: the numeric-strftime property follows values through derived columns."""
+        if e is None:
+            return False
+        e = _unwrap(e)
+        if _numeric_strftime(e):
+            return True
+        if e["k"] == "col":
+            cols = self._cols_named(e, sc, prefer_alias)
+            return bool(cols) and all(c.nt for c in cols)
+        if e["k"] == "subq":
+            cols = self._quiet(lambda: self.select(e["sel"], sc, sc.ctes))
+            return bool(cols) and cols[0].nt
+        return False
 
     def lit_text_value(self, e, sc):
         """rc22 (review recheck v21, N1): whether the VALUE of e comes only from literals (value positions, as in
@@ -1289,7 +1306,8 @@ class Analyzer:
         dt = dt or any(o in self.declared and o not in self.numeric for o in orig)
         return {"orig": orig, "kind": kd, "dt": bool(dt), "node": node,
                 "aff": self.numeric_affinity(node, orig) if node is not None else any(o in self.numeric for o in orig),
-                "ns": self.numeric_side(node, orig) if node is not None else kd == "num"}
+                "ns": self.numeric_side(node, orig) if node is not None else kd == "num",
+                "nt": self.numeric_date_text(node, sc) if node is not None else False}
 
     def same_type(self, what, a, b, order=False):
         """rc17 (review recheck v16, SQL F1): the one rule for every comparison operator, BETWEEN, IN, CASE ... WHEN,
@@ -1299,6 +1317,8 @@ class Analyzer:
         refused when either side is a declared text column or text derived from one; unknown against a plain number or
         a literal is allowed (it involves no declared text)."""
         ka, kb = a["kind"], b["kind"]
+        if (a.get("nt") and kb == "num") or (b.get("nt") and ka == "num"):
+            return
         if "null" in (ka, kb) or (ka == kb and ka in ("text", "num")):
             return
         tx_of = lambda x: {o for o in x["orig"] if o in self.declared and o not in self.numeric}
@@ -1462,7 +1482,7 @@ class Analyzer:
                 for _i in range(6):
                     keep = len(self.problems), len(self.text_uses), set(self.literals), len(self.flags)
                     cols = self._cte_cols(cte, parent, ctes)
-                    sig = [(c.name, c.orig, c.lits, self.col_kind(c), self.col_dt(c)) for c in cols]   # rc17: types too
+                    sig = [(c.name, c.orig, c.lits, self.col_kind(c), self.col_dt(c), c.nt) for c in cols]   # rc17: types too
                     if sig == prev:
                         settled = True
                         break
@@ -1490,7 +1510,7 @@ class Analyzer:
         merged = [_Col(outs[0][i].name, frozenset().union(*(o[i].orig for o in outs)),
                        frozenset().union(*(o[i].lits for o in outs)),
                        self.merge([self.col_kind(o[i]) for o in outs]),
-                       any(self.col_dt(o[i]) for o in outs), all(o[i].lt for o in outs)) for i in range(width)]
+                       any(self.col_dt(o[i]) for o in outs), all(o[i].lt for o in outs), all(o[i].nt for o in outs)) for i in range(width)]
         dedup_ops = sorted({op.upper() for op in node["ops"] if op != "union all"})
         if dedup_ops:
             self.dedup_use(merged, " / ".join(dedup_ops))                 # rc19 (owner ruling)
@@ -1517,7 +1537,7 @@ class Analyzer:
                 self.unresolved(f"CTE {cte['name']} names {len(cte['cols'])} column(s) but returns {len(cols)}: list "
                                 f"one name per column its SELECT returns")
                 return [_Col(n) for n in cte["cols"]]
-            return [_Col(n, c.orig, c.lits, self.col_kind(c), self.col_dt(c), c.lt) for n, c in zip(cte["cols"], cols)]
+            return [_Col(n, c.orig, c.lits, self.col_kind(c), self.col_dt(c), c.lt, c.nt) for n, c in zip(cte["cols"], cols)]
         return cols
 
     def core(self, core, parent, ctes, order):
@@ -1554,8 +1574,11 @@ class Analyzer:
             dt = self.taint(rc["e"], sc)                 # rc17: the derived-text flag flows to CTE / subquery columns
             nm = rc["alias"] or (rc["e"]["name"] if rc["e"]["k"] == "col" else rc["text"])
             lt = kd in ("text", "mixed") and self.lit_text_value(rc["e"], sc)
-            out.append(_Col(nm, o, l, kd, dt, lt))
+            nt = self.numeric_date_text(rc["e"], sc)
+            out.append(_Col(nm, o, l, kd, dt, lt, nt))
             if rc["alias"]:
+                if nt and rc["alias"].lower() not in aliases:
+                    sc.ants.add(rc["alias"].lower())
                 if lt and rc["alias"].lower() not in aliases:
                     sc.alts.add(rc["alias"].lower())
                 aliases.setdefault(rc["alias"].lower(), (o, l))
@@ -1714,7 +1737,7 @@ class Analyzer:
         column flows into the value directly (orig), numeric_use has already refused it with its own repair."""
         if any(o in self.declared and o not in self.numeric for o in orig):
             return
-        if e is not None and _numeric_strftime(e):
+        if self.numeric_date_text(e, sc):
             return                                  # rc23 (B1): strftime('%Y', d) is digits: the year as a number
         if e is not None and self.taint(e, sc) and self.kind(e, sc) not in ("num", "null"):
             msg = (f"a text value computed from a text column is used as a number ({why}): SQLite then reads "
