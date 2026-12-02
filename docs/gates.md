@@ -870,3 +870,15 @@ storage type; accepting its comparison does not change execution semantics. Orde
 sequence shown by the fixtures; ties need an intended tie-breaker, and an undeclared ordering requirement cannot be
 inferred from prose. Fixtures must distinguish the intended behavior. Process tracing is still required for real
 code-producer runs; tests that replace the tracing boundary do not certify it.
+
+## rc24.1
+
+Owner ruling: **2026-12-02, 03:15 CT**. A narrow follow-up to rc24, for known limit KL-S1 only. No new hunt.
+
+A numeric-only `strftime` date part (`%Y`, `%m`, …), including when it has passed through a CTE, subquery or alias,
+compared with a number using `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `IN` or `BETWEEN` is refused. SQLite compares that
+text with a number by storage class (text is greater than every number), so `WHERE strftime('%Y', d) > 2023` would keep
+every row. The repair is `CAST(strftime(...) AS INTEGER)` before the comparison. rc24's A2 behaviour is otherwise
+kept: arithmetic (`y + 1`) and an explicit CAST still pass, and an explicitly CAST date part compared with a number
+passes. The rc24 sentence that numeric comparisons of date-part text pass is superseded. Other known limits are
+unchanged.
