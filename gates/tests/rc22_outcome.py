@@ -22,6 +22,7 @@ from gates import path_literals as PL
 from gates import sql_preflight as SP
 
 _LIST = os.path.join(os.path.dirname(__file__), "data", "rc22_moved_to_flag.json")
+_LIST24 = os.path.join(os.path.dirname(__file__), "data", "rc24_moved.json")
 _LIST23 = os.path.join(os.path.dirname(__file__), "data", "rc23_moved.json")
 
 
@@ -30,11 +31,12 @@ def _load():
         return set()
     with open(_LIST, encoding="utf-8") as fh:
         out = {(e["kind"], e["case"]) for e in json.load(fh)["moved"]}
-    if os.path.isfile(_LIST23):
-        with open(_LIST23, encoding="utf-8") as fh:
-            d = json.load(fh)
-        out -= {(e["kind"], e["case"]) for e in d.get("refused_again", [])}
-        out |= {(e["kind"], e["case"]) for e in d.get("moved_to_flag", [])}
+    for overlay in (_LIST23, _LIST24):
+        if os.path.isfile(overlay):
+            with open(overlay, encoding="utf-8") as fh:
+                d = json.load(fh)
+            out -= {(e["kind"], e["case"]) for e in d.get("refused_again", [])}
+            out |= {(e["kind"], e["case"]) for e in d.get("moved_to_flag", [])}
     return out
 
 

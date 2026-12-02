@@ -75,7 +75,8 @@ SAMPLES = [
     ("replace", "replace(code, 'a', 'b')", "text", True), ("quote", "quote(code)", "text", True),
     ("hex", "hex(code)", "text", True), ("char", "char(65)", "text", False), ("date", "date('2026-01-01')", "text", False),
     ("time", "time('12:00')", "text", False), ("datetime", "datetime('2026-01-01')", "text", False),
-    ("strftime", "strftime('%Y', '2026-01-01')", "text", False),
+    ("strftime", "strftime('%Y', '2026-01-01')", "numeric-date-text", False),  # rc24: numeric date parts
+    ("strftime", "strftime('%Y-%m', '2026-01-01')", "text", False),
     ("timediff", "timediff('2026-01-02', '2026-01-01')", "text", False), ("typeof", "typeof(code)", "text", True),
     ("printf", "printf('%s', code)", "text", True), ("format", "format('%s', code)", "text", True),
     ("group_concat", "group_concat(code)", "text", True), ("string_agg", "string_agg(code, ',')", "text", True),
@@ -168,6 +169,8 @@ def sweep_query(call, opnd, site):
 
 
 def expected_refused(kind, dt, okind):
+    if kind == "numeric-date-text":
+        return okind not in ("num", "text")  # rc24: numeric fields support numeric comparison too
     if kind == "mixed":
         return True                               # rc18: text or a number is refused wherever its type matters
     if kind == okind:
