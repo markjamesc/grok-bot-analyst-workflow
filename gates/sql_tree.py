@@ -1318,6 +1318,15 @@ class Analyzer:
         a literal is allowed (it involves no declared text)."""
         ka, kb = a["kind"], b["kind"]
         if (a.get("nt") and kb == "num") or (b.get("nt") and ka == "num"):
+            # rc24.1 (owner ruling of 2026-12-02, 03:15 CT, KL-S1): SQLite compares this text with a number by storage
+            # class (text is greater than every number), so WHERE strftime('%Y', d) > 2023 keeps every row. Arithmetic
+            # and CAST(strftime(...) AS INTEGER) still pass (they do not go through same_type).
+            node = (a if a.get("nt") else b).get("node")
+            shown = _show(node) if node is not None else what
+            self.unresolved(f"{shown} is a numeric date part from strftime and is still text; text is compared "
+                            f"({what}) with a number: SQLite then compares by storage class (text is greater than every "
+                            f"number, so strftime('%Y', d) > 2023 keeps every row). Write CAST(strftime(...) AS INTEGER) "
+                            f"before comparing with a number")
             return
         if "null" in (ka, kb) or (ka == kb and ka in ("text", "num")):
             return
@@ -2004,8 +2013,8 @@ class Analyzer:
             fl = [self.expr(e["l"], sc), self.expr(e["r"], sc)]
             if e["op"] in ORDER_OPS:
                 ns = [self.numeric_side(e["l"], fl[0][0]), self.numeric_side(e["r"], fl[1][0])]
-                for (o, _l), other in zip(fl, reversed(ns)):
-                    if other:
+                for (x, (o, _l)), other in zip(zip((e["l"], e["r"]), fl), reversed(ns)):
+                    if other and not self.numeric_date_text(x, sc):
                         self.numeric_use(o, f"'{e['op']}' with a number")
             # rc14: equality with a NUMERIC-affinity operand reads the text as a number; rc16 (review recheck v15, SQL
             # N1): any comparison of text with an operand that is not provably text is refused (rc17: same_type)
@@ -2020,8 +2029,9 @@ class Analyzer:
                 self.no_star(x, "BETWEEN")
             fl = [self.expr(x, sc) for x in parts]
             if any(self.numeric_side(x, f[0]) for x, f in zip(parts, fl)):
-                for o, _l in fl:
-                    self.numeric_use(o, "BETWEEN with a number")
+                for x, (o, _l) in zip(parts, fl):
+                    if not self.numeric_date_text(x, sc):
+                        self.numeric_use(o, "BETWEEN with a number")
             sides = [self.side(x, f[0], sc) for x, f in zip(parts, fl)]       # rc16: typed like an ordering
             # rc17 (review recheck v16, SQL F1): the same-type rule, whatever the bounds are (upper(code) BETWEEN 1 AND 9)
             self.same_type("BETWEEN", sides[0], sides[1], order=True)
