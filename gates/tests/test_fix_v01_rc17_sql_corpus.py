@@ -170,7 +170,7 @@ def sweep_query(call, opnd, site):
 
 def expected_refused(kind, dt, okind):
     if kind == "numeric-date-text":
-        return okind not in ("num", "text")  # rc24: numeric fields support numeric comparison too
+        return okind != "text"  # rc24.1 (KL-S1): comparison with a number is refused; text with text still passes
     if kind == "mixed":
         return True                               # rc18: text or a number is refused wherever its type matters
     if kind == okind:

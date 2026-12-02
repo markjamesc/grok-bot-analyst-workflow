@@ -1,4 +1,8 @@
-"""rc24: numeric date-text properties survive derived columns; other text stays refused."""
+"""rc24: numeric date-text properties survive derived columns; other text stays refused.
+
+rc24.1 (owner ruling of 2026-12-02, 03:15 CT, KL-S1): a comparison of numeric date text with a number is refused.
+These controls keep arithmetic and explicit CAST; the comparison twins live in test_fix_v01_rc24_1_sql.py.
+"""
 import unittest
 from gates.tests.test_fix_v01_rc23_sql import run, reference
 
@@ -11,11 +15,11 @@ class NumericDateText(unittest.TestCase):
         self.assertEqual(list(map(tuple, rows)), reference(query))
 
     def test_cte_arithmetic_cast_comparison_controls(self):  # rc23-fail
-        for expr in ('y + 1', 'CAST(y AS INTEGER) + 1', 'y > 2023', 'y = 2024'):
+        for expr in ('y + 1', 'CAST(y AS INTEGER) + 1', 'CAST(y AS INTEGER) > 2023', 'CAST(y AS INTEGER) = 2024'):
             self.passes("WITH s AS (SELECT strftime('%Y', start_date) AS y FROM o) SELECT " + expr + " AS ny FROM s")
 
     def test_subquery_controls(self):  # rc23-fail
-        for expr in ('s.y + 1', 'CAST(s.y AS INTEGER)', 's.y > 2023'):
+        for expr in ('s.y + 1', 'CAST(s.y AS INTEGER)', 'CAST(s.y AS INTEGER) > 2023'):
             self.passes("SELECT " + expr + " AS ny FROM (SELECT strftime('%Y', start_date) AS y FROM o) AS s")
 
     def test_renamed_nested_cte_controls(self):  # rc23-fail
