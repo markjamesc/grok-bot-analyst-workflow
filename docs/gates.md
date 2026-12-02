@@ -830,3 +830,43 @@ Known limits: provenance is bounded to depth 3 within one file; this is not gene
 analysis. Odd forms stay flags and are left to the independent builds, expected-result comparison, rehearsal and
 reviewer. The structural and residual limits recorded above still apply. These checks support an engineering
 trade-off supported by the tested cases, not a universal theorem about all analyst programs.
+
+## rc24
+
+Owner ruling: **2026-12-01, 20:40 CT**. This release addresses A1, A2, A6, A3 and A4.
+The REFUSE / FLAG policy remains: every flag needs the Risk Reviewer's clearance before close.
+
+- **A1 — selected path provenance.** A local helper's path parameter follows only its matching positional or named
+  argument. A literal dictionary or list selection follows only that key or element's entries and writes. An
+  environment setting used for verbosity or another configuration key does not contaminate the path. Environment
+  reads that supply the selected path, including defaults and later writes to that element, still cause refusal.
+- **A2 — numeric date parts.** The numeric-only `strftime` property is retained by CTE columns, subqueries and aliases,
+  including explicit CTE column lists. Arithmetic, numeric comparisons and numeric casts of those values pass without
+  `explicit-text-cast`. A compound column has the property only if every branch has it. Arithmetic on `%Y-%m` or
+  `substr(d,1,4)` remains refused; explicit conversion of other derived text keeps its existing flag.
+- **A6 — path transformations.** A run-path variable rebound through a function or method of itself, including
+  `p.strip(' \t')`, `str(p).strip()`, `trimws(p)`, `normalizePath(p)` and `abspath(p)`, keeps
+  `rebound-path-variable`. Quoted trimming arguments alone do not establish a fallback. Literal replacement paths,
+  conditional literal fallbacks and `p or 'cfg/base.csv'` remain refused. An independent replacement expression
+  such as `abspath(name)` is also a fallback; an expression requiring the old path remains flagged.
+- **A3 — code fixture clearance.** A code producer's flag basis includes the `fixture_outputs` declaration and every
+  referenced input, recorded output and expected file's path and current sha256. Editing these changes the flag id;
+  rerun the gate and re-clear the new id. Unchanged content and declarations keep the id stable.
+- **A4 — ordered reports.** Each check in `artifacts/stage3/check_contract.json` may declare
+  **`"ordered_output": true`**. The field must be a boolean. Omitted or false preserves order-insensitive comparison.
+  When true, SQL results and code-producer fixture outputs must match expected rows in sequence. A code producer's
+  executed output must also reproduce the recorded row sequence. Cell typing and duplicate-row checks are unchanged.
+  An ordering requirement change invalidates existing flag clearance.
+
+The Lead Designer declares `ordered_output` when the report's order is part of correctness, supplies the expected
+sequence, and uses discriminating fixtures. Examples include amounts 2 and 10 for numeric versus text sorting,
+changed select-list positions for `ORDER BY 1`, and mixed-case values for binary versus case-insensitive sorting.
+Alias, position and collation forms retain their flags; the ordered comparison catches incorrect results.
+
+Known limits: provenance remains a bounded static check, not general control-flow or return-value analysis. Computed
+keys and dynamic argument forwarding are not proven. A path-provider helper with an environment fallback (A5)
+remains `unresolved-read-path`, and every other flag-only form keeps its policy. Numeric date text keeps its text
+storage type; accepting its comparison does not change execution semantics. Ordered comparisons establish only the
+sequence shown by the fixtures; ties need an intended tie-breaker, and an undeclared ordering requirement cannot be
+inferred from prose. Fixtures must distinguish the intended behavior. Process tracing is still required for real
+code-producer runs; tests that replace the tracing boundary do not certify it.

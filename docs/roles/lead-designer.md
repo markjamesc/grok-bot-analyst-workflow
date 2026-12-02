@@ -68,3 +68,17 @@
 - Seeing or asking for the private answer key.
 - Overwriting or resealing any sent, reviewed, or frozen file. Corrections are new versions.
 - Writing to any live system.
+
+## rc24 ordered reports and path controls
+
+Owner ruling: 2026-12-01, 20:40 CT. For each check whose report order is required, declare the optional boolean
+`"ordered_output": true` in `artifacts/stage3/check_contract.json` and supply expected fixture rows in that sequence.
+Omitted or false means order-insensitive comparison. Include fixtures that distinguish numeric from text order,
+select-list position mistakes and case-sensitive from case-insensitive order, as applicable. Specify tie-breakers.
+This applies to SQL results and code-producer `fixture_outputs`; the existing ordering flags still need clearance.
+
+Local helper arguments and literal configuration keys are checked only when they supply the read path. Numeric-only
+`strftime` columns retain their numeric-use permission through CTEs and subqueries. Self-transformations of a run path,
+including quoted trimming arguments, retain `rebound-path-variable`; fallback files and unsupported environment
+sources remain refused. Code fixture input, recorded output, expected file or declaration edits require fresh flag
+clearance after rerunning the gate.
