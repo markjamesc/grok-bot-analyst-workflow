@@ -1,5 +1,5 @@
 86c366e23150f64ace914bd014914428bf9fb6ff95995da86c4e40f589a77814  ./.gitignore
-17c136051445a36929160e3e6296683a3a71c5580c78a77fef1bca493deb469d  ./CHANGELOG.md
+a39492462ad0eff22662b5073efe848533af010a0eb79df93f3dacc1359dbe78  ./CHANGELOG.md
 4d1f95ec7ff6d863bc20c7023a608ec6b915f52a3e1994d8abe89911e87c4a9e  ./README.md
 03dfc05fc38fd8bd3240a7d184bb58eb964590dd626371f417d1799fc0e0cd8e  ./docs/comparison.md
 f71ad65baaa31ed503dd75a837fec15230071507324cde21062169b924618a04  ./docs/explainer.md
@@ -8,12 +8,12 @@ f71ad65baaa31ed503dd75a837fec15230071507324cde21062169b924618a04  ./docs/explain
 db2987e9627f6c0f702a7937c4849f9d071fe0159a249e1c1cd9c78d797e320e  ./docs/judgment_checks.md
 08bffe22e8b881547d10a78ec0c45e3612cc6e9bb301845ed3e4bba3b1909a06  ./docs/lessons.md
 3cafa4db77deb72eac02d86bfbdf75996703d2854e463a111387dc2f9cb6c2be  ./docs/public-scope.md
-555f6b812d2a5ee91d7dbe2be1dffb9a33a2be74246d23f0ca99a6e839a23bc5  ./docs/roles/README.md
+82332758169bbb0d221e3a4efe0039974e3ac6197fad226316a340cd4a28185c  ./docs/roles/README.md
 969afd3286a2e6c68b8aacdaee9d7d8a64fc5f968cc40f58e7bc2d61e9cd66bc  ./docs/roles/analyst-r-a.md
 606ac028b2fda97e79780e88a1c1e2a64ee57d48e5b966d9081a12699dab459e  ./docs/roles/analyst-r-b.md
 1d9a57404e23244376aa101b55cfd0155c2eae8c1c1e09c03dfb52db9e3d3bd2  ./docs/roles/coordinator.md
 1859810eb01da36308460ad6873f2160fe2ccc70b64dfa561b9128d2e218ac48  ./docs/roles/database-connector.md
-6effbe9c47578a6a6e063764cf6bcb8593cbdb1db72164a97bd0e3031c47d45e  ./docs/roles/explorer.md
+756ea2038f55e716c1452de873da83f7e1e952c53109aa7465a5372fad82f257  ./docs/roles/explorer.md
 c0a76bec55b3f96621241e4e1641243fc77d3b621b9677c80b3781620ddf7efe  ./docs/roles/gate-runner.md
 3d5154cfdec905f54a766831b6576950ddc28811d4d7e35f0faab139d96d7348  ./docs/roles/lead-designer.md
 2b57a2e72e504e93f944c4dc80d9e1edc67e7125a827a4d0eacf142ff653109b  ./docs/roles/parent.md

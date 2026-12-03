@@ -13,7 +13,7 @@
 | [analyst-r-a.md](analyst-r-a.md) | Analyst R-A |
 | [analyst-r-b.md](analyst-r-b.md) | Analyst R-B |
 | [sql-analyst.md](sql-analyst.md) | SQL Analyst (SELECT-only feasibility, Stage 3 source gates, and Stage 4 computation on the frozen snapshot) |
-| [explorer.md](explorer.md) | Explorer · Data audit and exploration (before the workflow: data-quality audit, pause for release, exploration, ranked ideas to test; never claims findings; ideas enter only through Stage 1) |
+| [explorer.md](explorer.md) | Explorer · Data audit and exploration (before the workflow: data-quality audit, pause only when a blocker affects the request, exploration, ranked ideas to test; never claims findings; ideas enter only through Stage 1) |
 
 ## Auxiliary roles
 

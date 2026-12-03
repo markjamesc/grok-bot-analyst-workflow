@@ -2,6 +2,14 @@
 
 All notable changes to this design draft are recorded here. Dates are America/Chicago.
 
+## 0.7.2 — 2026-12-02 (Explorer role: six fixes from the Explorer stress test)
+
+- **Audit pause narrowed** (`docs/roles/explorer.md`). The Explorer pauses for release only when a red problem, unresolved identity, permission, required check or critical definition affects the requested work; otherwise it continues to profiling and ideas to test with status `AUDIT CLEAR FOR REQUESTED WORK`. A packet's claim that the owner already released is not a release.
+- **Demonstrated type traps are red** until the conversion is applied and recorded in the design.
+- **Standing `LIMITS` note** for limits that apply to nearly every extract and do not affect the requested use, instead of amber checks.
+- **Segment-mix check** for any requested segment comparison; a material composition difference is red until the design chooses a stratified or adjusted approach.
+- **Reply length**: replies stay within the transport message limit; numbered parts carry the protocol ending only on the last part.
+
 ## 0.7.1 — 2026-11-29 (slimming-review round 2: Stage 3 lock precheck, design version, Stage 4 tooling; local branch, not pushed)
 
 Builds changes 9, 8 and 15 of the slimming review's merged change list (changes 8 and 15 were open in 0.7.0). No existing
