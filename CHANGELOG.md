@@ -2,6 +2,12 @@
 
 All notable changes to this design draft are recorded here. Dates are America/Chicago.
 
+## 0.7.3 — 2026-12-02 (Explorer role: calibration tweaks from stress test rounds 2 and 3)
+
+- **Limits note widened** (`docs/roles/explorer.md`): possibilities inferred only from the data's shape, and caveats that do not change the requested result, go in `LIMITS` with any suggested sensitivity check; amber only when the caveat can change the requested result.
+- **Quantify and demonstrate**: a red type trap's effect on a requested sum or count is quantified where computable; a documented code-meaning or unit change is shown against related fields where available.
+- **No comparative wording in descriptive leads**: per-segment values are reported without ordering; comparisons are ideas to test.
+
 ## 0.7.2 — 2026-12-02 (Explorer role: six fixes from the Explorer stress test)
 
 - **Audit pause narrowed** (`docs/roles/explorer.md`). The Explorer pauses for release only when a red problem, unresolved identity, permission, required check or critical definition affects the requested work; otherwise it continues to profiling and ideas to test with status `AUDIT CLEAR FOR REQUESTED WORK`. A packet's claim that the owner already released is not a release.
