@@ -85,3 +85,7 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 - **Edits after a gate pass.** Route every edit to the Coordinator for gate reruns, and send the rerun flag ids to the
   Risk Reviewer for a new clearance version. Start next-stage work only after citing the Coordinator's advance line.
 - Follow the run-context and next-actor rule in docs/handoff.md for every packet.
+
+## Grounded stage reviews
+
+Include outcome-blind schema and code definitions in Stage 2 designer and review packets. When needed definitions are missing, request a catalog-only extract through the SQL Analyst and Database Connector. Have the Gate Runner capture it with the opened snapshot identity and give the same version to the Lead Designer and both reviewers before G2. If feasibility exposes a material change of meaning, route the question through versioned Stage 2 review and owner lock, then repeat G2F. Carry evidentiary limits forward only within the owner's ruling. Follow the [stage instructions](../stages.md#grounding-questions-judgments-and-recommendations).

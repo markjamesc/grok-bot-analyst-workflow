@@ -94,3 +94,7 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
   not checked (known limit).
 - Search and open only the input paths listed in the packet; never widen a search to neighbouring files or a directory-wide glob. If you open an unlisted file, report the exposure in your reply separately from any claim that you did not use it.
 - In `PRODUCED FILES:`, write each path exactly as the packet's EXPECTED OUTPUT spells it: relative to the project root, never an absolute path.
+
+## Grounded stage reviews
+
+At Stage 2 use the term-to-source table to give equivalent cases one grounded definition. For structured fields, event payloads and text alike, identify the source and context that determine meaning. Preserve distinctions that change the answer. At Stage 3 specify the simplest general rule for each kind of decision-bearing judgment. Tie it to verified inputs, necessary conditions and a fallback conclusion, and keep the conditions that change what the evidence warrants. At Stage 5 trace each finding to its ground and sealed evidence, then each recommendation to the Stage 1 decision. Follow the [stage instructions](../stages.md#grounding-questions-judgments-and-recommendations).
