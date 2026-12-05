@@ -49,4 +49,4 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 
 ## Grounded stage reviews
 
-At Stage 2 use an invented boundary case to test the field-level meaning of a consequential term. At Stage 3 independently derive claim grounds and conditions before seeing the lead design. At Stage 5 assess the empirical inference and the practical recommendation separately. Follow the [stage instructions](../stages.md#grounding-questions-judgments-and-recommendations).
+At Stage 2 use an invented boundary case to test the field-level meaning of a consequential term. At Stage 3 independently derive the general rules, claim grounds and necessary conditions before seeing the lead design. At comparison, use boundary cases to check that each rule preserves the distinctions that change the judgment. At Stage 5 assess the empirical inference and the practical recommendation separately. Follow the [stage instructions](../stages.md#grounding-questions-judgments-and-recommendations).
