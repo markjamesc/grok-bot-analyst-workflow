@@ -97,4 +97,4 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 
 ## Grounded stage reviews
 
-At Stage 2 include the term-to-source table in the framing. At Stage 3 bind each possible decision-bearing judgment to evidence, necessary conditions, checks and a fallback conclusion. At Stage 5 trace each finding to its ground and sealed evidence, then each recommendation to the Stage 1 decision. Follow the [stage instructions](../stages.md#grounding-questions-judgments-and-recommendations).
+At Stage 2 include the term-to-source table in the framing. At Stage 3 specify the simplest general rule for each kind of decision-bearing judgment. Tie it to verified inputs, necessary conditions and a fallback conclusion, and keep the conditions that change what the evidence warrants. At Stage 5 trace each finding to its ground and sealed evidence, then each recommendation to the Stage 1 decision. Follow the [stage instructions](../stages.md#grounding-questions-judgments-and-recommendations).
