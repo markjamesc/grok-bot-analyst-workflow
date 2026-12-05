@@ -71,3 +71,7 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 - **After reruns.** Use the Gate Runner's rerun records and issue a new clearance version for the current flag ids.
   Re-review changed design meaning even when a flag id is unchanged. An earlier clearance does not approve edited
   work.
+
+## Grounded stage reviews
+
+At Stage 2 verify field semantics, threshold sources and whether G2F limitations change meaning. At Stage 3 challenge the inference with a scenario where the arithmetic passes but the claim fails. At Stage 5 verify scope, uncertainty, threshold interpretation and carried findings against sealed evidence. Follow the [stage instructions](../stages.md#grounding-questions-judgments-and-recommendations).
