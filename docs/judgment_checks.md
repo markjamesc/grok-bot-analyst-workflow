@@ -87,3 +87,11 @@ Both reviewers come from the same model family, so they can share blind spots. T
 - Second designer: reviewer steps R1-R7 plus the severity and accept rules on every review; author steps on any blind rebuild.
 - Risk reviewer: reviewer steps R1-R7 plus the severity and accept rules on every review.
 Every reviewer also does the checkable task, first-answer and three-claim steps above. Stages and send counts are unchanged; the gates that back these steps are listed in docs/stages.md ("Workflow changes").
+
+## Stage-specific review prompts
+
+- Before G2: Pick a consequential term. Cite its recorded meaning and construct a hypothetical case where a plausible alternative changes the answer. Check whether the sources or owner have settled the choice.
+- Before G3: For each decision-bearing claim, identify its ground, required conditions, checks or assumptions, and the outcome if a condition fails. Try to make the calculation pass while the judgment is false. Record the consequence for the design.
+- Before G5: Trace each consequential sentence to a locked ground and sealed evidence. Then assume the finding is true and test whether the recommended action serves the Stage 1 objective under the actual rule and constraints.
+
+Record the answers in existing artifacts and reviews. See [stage instructions](stages.md#grounding-questions-judgments-and-recommendations).

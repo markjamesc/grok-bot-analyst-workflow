@@ -84,3 +84,29 @@ The Lead Designer folds in resolved wording; the parent routes any consequential
 - **Keep the first independent answer.** A reviewer or builder submits its first answer, and the Gate Runner captures and seals it, before the author sees a peer's conclusion. A revision is a new version; both are kept, so a later check can tell a correction from a case where review displaced a correct answer.
 - **Three claims, judged separately.** Does the result reproduce on the frozen data? Does it hold up under other defensible analytical choices? Does the recommendation fit the action the business faces? Each needs its own evidence in the claims ledger; the Risk Reviewer leads on the first, the Second Designer on the second and third.
 - **Light review-cost log.** The parent appends one line per review round to `artifacts/review_costs.jsonl`: stage, role, round, must-fix and advisory counts, findings later judged false alarms, revisions that made a correct item wrong, and elapsed minutes. It is a record for later comparison, not a gate.
+
+## Grounding questions, judgments and recommendations
+
+### Stage 2 — What gives the question meaning?
+
+Include a compact term table in the framing sent to both reviewers and presented for the owner lock. For each expression whose interpretation could change eligibility, the event, timing, comparison or decision, record its case-specific meaning, named source and consequential boundary. Trace empirical terms to documented fields, code sets, relationships or events. Identify whose attribute a field records and when. Cite the source of each threshold and distinguish an owner preference from an empirical claim. Ordinary connecting words need no entries unless their interpretation affects the answer.
+
+Use public schema definitions, dictionaries and codebooks. Keep case rows, campaign outcomes and private keys out of framing. Use invented boundary examples in review. For example, a documented delivery address and an executive's intended residence can yield different regions for the same hypothetical order. An order placed in June and later returned separates “ordered again” from “ordered again and received delivery.” If the distinction matters and the sources leave it open, put that choice to the owner before lock.
+
+At G2F identify the affected term and the consequence of partial support. If feasibility reveals a different meaning (for example, only a current address is available for residence at offer date), return the issue to Stage 2. Version the revised framing, repeat reviews and owner lock, and repeat feasibility on the new version. If meaning holds but precision or coverage is limited, apply the owner's conditional ruling and carry the limit into Stage 3 when authorized. Escalate limits outside the ruling.
+
+### Stage 3 — What would warrant each possible answer?
+
+In the design, list the claims that could affect the decision. For each, specify the precise judgment and population, the evidence and reasoning that would support it, necessary conditions, how and when each condition is checked, any untestable assumption, the result rule, and the narrower conclusion or repair if a condition fails. Reference the existing source checks, fixtures, thresholds and outputs. Specify known-answer and decision-boundary cases before execution.
+
+Example: one delivered order can establish a customer's return. Concluding that a customer stayed away requires complete follow-up. A share for the whole group also requires a complete denominator and stable IDs. Define the outcome for zero eligible customers. For comparisons, specify reference dates, matched population, exclusions and uncertainty. To claim an offer caused a difference, identify what warrants attribution given how offers were assigned. Matching establishes comparability on specified observed features. Declare the limits of inference where selection remains unexplained.
+
+The Second Designer derives the claims and grounds in the blind design before comparison. The Risk Reviewer challenges the most consequential inference with a case where the computation succeeds but the conclusion fails. Carry unresolved assumptions forward to interpretation.
+
+### Stage 5 — What does the finding warrant, and what should the executive do?
+
+In the existing claims ledger and write-up, link each decision-bearing sentence to its Stage 3 ground and sealed Stage 4 evidence. Preserve the Stage 2 population, event, timing and comparison. State uncertainty, failed conditions and the strongest supported judgment. An inconclusive result still has an estimate and an identifiable reason for uncertainty.
+
+For recommendations, link that judgment to the owner-locked Stage 1 motive, options, thresholds and holds. Give the rule outcome and explain the best justified action given costs, uncertainty and reversibility. Illustratively, an eight-point difference with a lower confidence bound of one point meets a rule requiring an estimate of at least five and a lower bound above zero. It leaves open whether the underlying difference exceeds five. Observational selection may also leave the causal effect unresolved. Use the action the owner authorized for that evidence.
+
+The Second Designer checks the inference from evidence to judgment and from judgment to action separately. The Risk Reviewer audits numbers, denominators, thresholds, uncertainty and carried findings. Owner approval concerns the exact finish package; authorization to implement a recommendation is an executive decision. Follow the existing finish order.
