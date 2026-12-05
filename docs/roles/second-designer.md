@@ -46,3 +46,7 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 
 - Search and open only the input paths listed in the packet; never widen a search to neighbouring files or a directory-wide glob. If you open an unlisted file, report the exposure in your reply separately from any claim that you did not use it.
 - In `PRODUCED FILES:`, write each path exactly as the packet's EXPECTED OUTPUT spells it: relative to the project root, never an absolute path.
+
+## Grounded stage reviews
+
+At Stage 2 use an invented boundary case to test the field-level meaning of a consequential term. At Stage 3 independently derive claim grounds and conditions before seeing the lead design. At Stage 5 assess the empirical inference and the practical recommendation separately. Follow the [stage instructions](../stages.md#grounding-questions-judgments-and-recommendations).
