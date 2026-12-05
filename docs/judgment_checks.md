@@ -90,7 +90,7 @@ Every reviewer also does the checkable task, first-answer and three-claim steps 
 
 ## Stage-specific review prompts
 
-- Before G2: Pick a consequential term. Cite its recorded meaning and construct a hypothetical case where a plausible alternative changes the answer. Check whether the sources or owner have settled the choice.
+- Before G2: Pick a consequential term. Trace the definition to its field, event context or reference passage. For an interpretation-sensitive term, test two equivalent examples and one close case outside the definition. Use invented or approved outcome-blind examples. Explain which recorded distinction changes the answer. Check whether the sources or owner have settled the choice.
 - Before G3: For each kind of decision-bearing judgment, check that one general rule covers the known-answer and boundary cases. Verify that simplifying the rule preserves every condition that changes the warranted conclusion or action. Check its ground, required conditions, checks or assumptions, and fallback when a condition fails. Try to make the calculation pass while the judgment is false. Record the consequence for the design.
 - Before G5: Trace each consequential sentence to a locked ground and sealed evidence. Then assume the finding is true and test whether the recommended action serves the Stage 1 objective under the actual rule and constraints.
 
