@@ -42,6 +42,8 @@ Role instructions: [docs/roles/](docs/roles/). Operational roles (repair round 1
 4. **Execution** — write and check the code (R-A, R-B, and SELECT-only SQL on the frozen hashed snapshot). The Gate Runner reconciles SQL against R (G4b); the Risk Reviewer then checks the reconciled evidence.
 5. **Finish** — interpret the sealed results and recommend an action. Scoring happens only after the freeze, by someone who was not a live role.
 
+For the Stage 2 meaning check, Stage 3 claim grounds and Stage 5 decision trace, see [grounded stage reviews](docs/stages.md#grounding-questions-judgments-and-recommendations).
+
 Details: [docs/stages.md](docs/stages.md) and [docs/explainer.md](docs/explainer.md).
 
 ## Approved post-benchmark changes built into this design
@@ -50,7 +52,7 @@ These are design requirements for this draft. Items 1, 8 and 9 have Python gate 
 
 1. **Python gates with parity tests** against the current R gates. Implemented: see [Status](#status).
 2. **Analysis stays in R.** SQL is SELECT-only (feasibility, Stage 3 source gates, and an independent Stage 4 computation on the frozen hashed snapshot). The Gate Runner runs the SQL source gates at Stage 3 (the Database Connector executes them) and reconciles SQL against R at Stage 4 (G4b). The Risk Reviewer reviews the source gates and, after reconciliation, the evidence.
-3. **Data-feasibility gate** between Stage 2 and Stage 3: `yes` / `partly` / `no`, with a reason. Stages 1 and 2 stay blind to the data. Data must never shape or add questions. A `partly` or `no` goes to the owner.
+3. **Data-feasibility gate** between Stage 2 and Stage 3: `yes` / `partly` / `no`, with a reason. Stage 2 grounds terms in documented schema and code definitions while case observations stay sealed. A material change in meaning returns to Stage 2 for review and owner lock. Other limits follow the owner's conditional ruling.
 4. **Fewer, clearer rules**, backed by the evidence rules below.
 5. **Greater autonomy.** Escalate only materially consequential analytical or business changes, and genuinely required approvals.
 6. **Persistent lessons** from benchmark runs: process lessons only, never keys or case answers. See [docs/lessons.md](docs/lessons.md).
