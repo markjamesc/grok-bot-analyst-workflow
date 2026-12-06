@@ -764,6 +764,7 @@ def g3_core_checks(g):
     next_stage_entry_checks(g, root, d)
     decision_flip_checks(g, d)
     judgment_rule_checks(g, d)
+    decision_rule_checks(g, d)
     carried_term_rule_checks(g, d)
     review_cost_checks(g, "3")
     rounding_tolerance_checks(g, d)
@@ -1637,6 +1638,25 @@ def finish_order_checks(g, root, c, ap, comps):
           f"run_state completed_steps.finish.completed_at_utc {done} must not be later than this G5 run ({now:%Y-%m-%dT%H:%M:%SZ})")
 
 
+
+def decision_rule_checks(g, d):
+    """Stage 3 locks how each judgment branch maps to a Stage 1 action, before results are seen."""
+    rule = _obj(d.get("decision_rule"))
+    g.use(R_STEP["G1"][1])
+    options = [r.get("action") for r in _rows((_plain(R_STEP["G1"][1], g) or {}).get("actions_per_result"))]
+    branches = _obj(rule.get("branches"))
+    share = any(_promises_share(r) for r in _rows(d.get("judgment_rules")))
+    needed = ("exact", "bounded", "no_rate") if share else ()
+    ok = (_written(rule.get("id")) and rule.get("fallback") in options and bool(branches)
+          and "gap" not in branches
+          and all(_written(k) and v in options for k, v in branches.items())
+          and all(name in branches for name in needed))
+    g.add("Decision rule maps each judgment branch to a locked action", ok,
+          "design.decision_rule needs an id, a fallback in the Stage 1 actions, and branches mapping to those actions"
+          + ("; a population share needs exact, bounded and no_rate branches" if share else "")
+          + "; reserve the name gap")
+
+
 def recommendation_trace_checks(g, claim, ledger, meth, sealed):
     label = f"Claim {claim.get('id')}"
     lex = _obj(meth.get("operational")).get("action_lexicon") or []
@@ -1667,6 +1687,26 @@ def recommendation_trace_checks(g, claim, ledger, meth, sealed):
     g.add(f"{label} trace uses locked options", objective_ok and limits_ok and action in options
           and all(trace.get(k) in options and trace[k] != action for k in ("alternative", "if_condition_fails"))
           and _written(trace.get("alternative_why")), f"{label}.trace: repair objective.quote, action, alternative, alternative_why, if_condition_fails or limits")
+    design = _plain(GROK_DESIGN, g) or {}
+    locked = _obj(design.get("decision_rule"))
+    applied = trace.get("applied_branch")
+    gap = _written(trace.get("gap"))
+    findings = trace.get("findings") if isinstance(trace.get("findings"), list) else []
+    cond_status = _obj(trace.get("condition")).get("status")
+    if gap or applied == "gap":
+        applies = (trace.get("decision_rule_ref") == locked.get("id") and applied == "gap" and gap
+                   and action == locked.get("fallback")
+                   and _written(trace.get("gap_finding")) and trace.get("gap_finding") in findings)
+        repair = f"{label}.trace: record the gap, cite a finding in the trace, and take the decision_rule fallback; do not improvise"
+    elif cond_status == "uncertain" and "uncertain" not in _obj(locked.get("branches")):
+        applies = (trace.get("decision_rule_ref") == locked.get("id") and action == locked.get("fallback"))
+        repair = f"{label}.trace: an uncertain condition takes the decision_rule fallback unless the rule names an uncertain branch"
+    else:
+        selected = _obj(locked.get("branches")).get(applied)
+        applies = (trace.get("decision_rule_ref") == locked.get("id") and applied in _obj(locked.get("branches"))
+                   and applied != "gap" and action == selected)
+        repair = f"{label}.trace: decision_rule_ref and applied_branch must select the locked action"
+    g.add(f"{label} applies the locked decision rule", applies, repair)
     rules = _index((_plain(GROK_DESIGN, g) or {}).get("judgment_rules"))
     ok, _, ref, rec = gate_record_read(g.root, "G4b")
     if ok:

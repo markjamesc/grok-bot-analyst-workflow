@@ -368,6 +368,7 @@ def add_stage3(root, sql_overrides=None, design_extra=None):
                                  "conditions": [{"id": "unique_orders", "condition": "Each order is counted once.",
                                                  "check": {"kind": "source_gate", "id": "keys"},
                                                  "if_fails": {"conclusion": "Withhold the customer total."}}]}]
+    design.setdefault("decision_rule", {"id": "D1", "branches": {"above threshold": "expand", "below threshold": "hold"}, "fallback": "hold"})
     add_cost(root, "3")
     design.update(design_extra or {})
     wj(root, "artifacts/stage3_grok_design.json", design)
@@ -648,6 +649,7 @@ def claims_ledger(root, claims=None):
         {"id": "C2", "type": "recommendation",
          "trace": {"findings": ["C1"], "objective": {"quote": "total order amount above 10"},
                    "action": "expand", "alternative": "hold", "alternative_why": "Holding would exclude a qualifying customer.",
+                   "decision_rule_ref": "D1", "applied_branch": "above threshold",
                    "condition": {"statement": "The customer total is 15.5.", "status": "met", "evidence": [ref(root, s4)]},
                    "if_condition_fails": "hold", "limits": ["Snapshot window only"]}, "deliverable": "stage5-decision.md",
          "quote": "Decision: expand for c1, whose total is above the threshold of 10.",

@@ -80,6 +80,6 @@ For each partly or no term, compare the supported meaning with the locked meanin
 
 For each kind of judgment, check that one general rule maps the verified inputs to the strongest answer they support, and that the design says how to verify those inputs and what to report when they are incomplete. Work the bounded, no-rate and extreme evidence-state rows by hand, including an intact roster with no follow-up and a missing roster. Name a rule and condition by id where the calculation succeeds but the conclusion is false. Explain which check catches it. For each `not_applicable` branch or coverage excuse, open the cited check and determine whether it covers every eligible unit’s outcome.
 
-Recompute each number in the trace condition, including trial cost against the cap and achievable precision against the threshold.
+Recompute each number in the trace condition, including trial cost against the cap and achievable precision against the threshold. Check that `applied_branch` is the branch the sealed condition actually falls in, and that the recommended action is the one the locked decision rule selects for that branch (or the fallback, if a recorded gap is shown in the deliverable).
 
 Check the assembled question for a missing slot (window, unit, or what a blank record means) and for a causal claim inferred from a plain comparison. Confirm whether each source defines the term or only stands in for it.

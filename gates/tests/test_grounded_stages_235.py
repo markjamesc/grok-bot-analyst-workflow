@@ -153,6 +153,9 @@ def rate_case(tmp, flawed):
         "conditions": [{"id": "eligible", "condition": "The denominator is known and nonempty.",
                         "check": {"kind": "fixture", "id": "no_rate"}, "if_fails": {"conclusion": "Report an insufficient denominator."}}],
         "fixtures": list(branches), "bound_columns": ["low", "high"], "branches": branches})
+    design["decision_rule"] = {"id": "D1",
+                               "branches": {"exact": "hold", "bounded": "hold", "no_rate": "hold"},
+                               "fallback": "hold"}
     F.add_stage3(root, design_extra=design)
     F.wj(root, SG.OUTPUTS, outputs)
     for gate in ("G1", "G2", "G2F", "G3S", "G3K"):
@@ -209,12 +212,18 @@ def finish_case(tmp, case, flawed):
     for i in range(1, len(summary)):
         summary[i] += f",0.6,0.4,manager_selected,{cost},4"
     with patch.multiple(F, EXTRAS=extras, DELIVERABLES=docs, CSV_SUMMARY="\n".join(summary) + "\n"):
-        root = B.build_through_g4d(tmp, design_extra={"judgment_rules": rules})
+        branch = "unaffordable_trial" if keep else "affordable_trial"
+        decision_rule = {"id": "D1",
+                         "branches": {"affordable_trial": "run trial", "unaffordable_trial": "keep current policy",
+                                      "causal_fallback": "run trial"},
+                         "fallback": "keep current policy"}
+        root = B.build_through_g4d(tmp, design_extra={"judgment_rules": rules, "decision_rule": decision_rule})
         claims = F.rj(root, SG.CLAIMS)["claims"]
         claims[0].update(quote=finding, type="causal" if case == "4" and flawed else "associational")
         trace = claims[1]["trace"]
         claims[1].update(quote=wording)
         trace.update(action=action, alternative=alternative, if_condition_fails=alternative,
+                     decision_rule_ref="D1", applied_branch=branch,
                      objective={"quote": "Can a trial resolve the effect within budget?"},
                      alternative_why="A trial can resolve selection uncertainty when it fits the approved budget.",
                      limits=[decision["limits"][-1]], condition={"statement": condition, "evidence": [F.ref(root, EVIDENCE)],
@@ -517,7 +526,34 @@ class GroundingFaults(unittest.TestCase):
             d["claims"][0]["evidence"] = [F.ref(root, SG.R_STEP["G1"][1])]
         self.fault("G5P", SG.CLAIMS, stage1_only, FINDING_CHECK)
 
+    def test_decision_rule_application(self):
+        self.fault("G3", SG.GROK_DESIGN, lambda d: d.pop("decision_rule"),
+                   "Decision rule maps each judgment branch to a locked action")
+        self.fault("G5P", SG.CLAIMS,
+                   lambda d: d["claims"][1]["trace"].update(applied_branch="below threshold"),
+                   "Claim C2 applies the locked decision rule")
+        self.fault("G5P", SG.CLAIMS,
+                   lambda d: d["claims"][1]["trace"].update(decision_rule_ref="DX"),
+                   "Claim C2 applies the locked decision rule")
+        root = self.projects.copy()
+        claims = F.rj(root, SG.CLAIMS)
+        claims["claims"][1]["trace"].update(applied_branch="gap", action="hold", alternative="expand",
+                                            if_condition_fails="expand",
+                                            gap="The finding is outside the locked branches.",
+                                            gap_finding="C1")
+        F.wj(root, SG.CLAIMS, claims)
+        rec = run_gate("G5P", root, record=False)
+        self.assertNotIn("Claim C2 applies the locked decision rule", B.failed(rec))
+        claims["claims"][1]["trace"].update(applied_branch="gap", action="expand", alternative="hold",
+                                            if_condition_fails="hold",
+                                            gap="The finding is outside the locked branches.",
+                                            gap_finding="C1")
+        F.wj(root, SG.CLAIMS, claims)
+        rec = run_gate("G5P", root, record=False)
+        self.assertIn("Claim C2 applies the locked decision rule", B.failed(rec))
+
     def test_cost_line_per_reviewing_role(self):
+
         root = self.projects.copy()
         cost = Path(root, "artifacts/review_costs.jsonl")
         lines = cost.read_text().splitlines()

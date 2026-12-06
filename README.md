@@ -42,7 +42,15 @@ Role instructions: [docs/roles/](docs/roles/). Operational roles (repair round 1
 4. **Execution** — write and check the code (R-A, R-B, and SELECT-only SQL on the frozen hashed snapshot). The Gate Runner reconciles SQL against R (G4b); the Risk Reviewer then checks the reconciled evidence.
 5. **Finish** — interpret the sealed results and recommend an action. Scoring happens only after the freeze, by someone who was not a live role.
 
-For the Stage 2 meaning check, Stage 3 claim grounds and Stage 5 decision trace, see [grounded stage reviews](docs/stages.md#grounding-questions-judgments-and-recommendations). Stage 2: ground each concept in the records that instantiate it. Stage 3: compress the possible evidence states into one rule that maps verified inputs to the strongest answer they support ([one rule per kind of judgment](docs/stages.md#stage-3--one-rule-per-kind-of-judgment)).
+For the Stage 2 meaning check, Stage 3 claim grounds and Stage 5 decision trace, see [grounded stage reviews](docs/stages.md#grounding-questions-judgments-and-recommendations).
+
+| Stage | Job | Governing question |
+|---|---|---|
+| 2 | Meaning | What in the records gives the question's terms their meaning? |
+| 3 | Ground | What conditions would make an answer warranted? |
+| 5 | Judgment | What does the evidence warrant us in saying, and which available action does that warranted finding select under the decision criteria fixed before the results were seen? |
+
+Stage 2: ground each concept in the records that instantiate it. Stage 3: compress the possible evidence states into one rule that maps verified inputs to the strongest answer they support ([one rule per kind of judgment](docs/stages.md#stage-3--one-rule-per-kind-of-judgment)).
 
 Details: [docs/stages.md](docs/stages.md) and [docs/explainer.md](docs/explainer.md).
 
