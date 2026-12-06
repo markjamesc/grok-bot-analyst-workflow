@@ -242,3 +242,34 @@ def review_checks(gate, review_rel, role, subjects, label):
     gate.add(f"{label} findings well-formed", ok_shape, "findings: list of {class: must_fix|advisory, status: open|closed}")
     open_mf = [f.get("id") for f in (findings if ok_shape else []) if f.get("class") == "must_fix" and f.get("status") == "open"]
     gate.add(f"{label} no open must-fix", ok_shape and not open_mf, f"open must-fix: {open_mf}" if open_mf else "none open")
+
+
+def review_cost_checks(g, stage, roles=("second_designer", "risk_reviewer")):
+    import math
+
+    # Later stages append rounds by design. Recording this file would stale prior verdicts.
+    path = "artifacts/review_costs.jsonl"
+    rounds = {role: 0 for role in roles}
+    minutes = 0
+    valid = True
+    try:
+        with open(safe_rel(g.root, path), encoding="utf-8") as stream:
+            for line in stream:
+                row = json.loads(line)
+                if not isinstance(row, dict):
+                    valid = False
+                    continue
+                role = row.get("role")
+                if row.get("stage") != stage or role not in roles:
+                    continue
+                n, elapsed = row.get("round"), row.get("elapsed_minutes")
+                if type(n) is not int or n < 1 or type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0:
+                    valid = False
+                    continue
+                rounds[role] += 1
+                minutes += elapsed
+    except (OSError, ValueError, TypeError, OverflowError):
+        valid = False
+    g.extra.update(review_rounds=sum(rounds.values()), review_minutes=minutes)
+    g.add(f"Review cost logged for Stage {stage}", valid and all(rounds.values()),
+          f"{path}: record stage {stage}, role, integer round and elapsed_minutes for {', '.join(roles)}")
