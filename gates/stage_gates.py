@@ -936,7 +936,56 @@ def _branch_answer(g, branch, fixture, columns):
     return matched
 
 
+
+# Documented default kind labels only. The gate does not restrict `kind` to this list.
+DEFAULT_JUDGMENT_KINDS = ("share", "rate", "difference", "comparison", "effect", "causal")
+SHARE_KIND_LABELS = frozenset({"rate", "share", "proportion"})
+
+
+def _claim_rank(name):
+    try:
+        return CLAIM_TYPES.index(name)
+    except ValueError:
+        return -1
+
+
+
+def _input_grounds_ok(rule, resolves):
+    names = list(rule.get("inputs") or []) if _strings(rule.get("inputs")) else []
+    grounds = _rows(rule.get("input_grounds"))
+    by = {}
+    ok = True
+    for gnd in grounds:
+        name = gnd.get("input")
+        if not _written(name) or name in by:
+            ok = False
+            continue
+        by[name] = gnd
+        if not (_written(gnd.get("establishes")) and _written(gnd.get("term")) and resolves(_obj(gnd.get("completeness")))):
+            ok = False
+        absence = bool(gnd.get("absence"))
+        if "coverage" in gnd:
+            if not resolves(_obj(gnd.get("coverage"))):
+                ok = False
+        elif _written(gnd.get("coverage_immaterial")):
+            if absence:
+                ok = False
+        else:
+            ok = False
+    return ok and set(names) == set(by)
+
+
+def _promises_share(rule):
+    kind = str(rule.get("kind") or "").strip().lower()
+    return kind in SHARE_KIND_LABELS or bool(rule.get("bound_columns") or rule.get("branches"))
+
+
+def _claims_causal(rule):
+    return "causal" in (rule.get("claim_types") or [])
+
+
 def judgment_rule_checks(g, d):
+
     rules = _rows(d.get("judgment_rules"))
     fixtures = _index(d.get("fixtures"))
     manifest = G3S_MANIFEST
@@ -956,26 +1005,46 @@ def judgment_rule_checks(g, d):
                 and check["id"] in ids.get(check["kind"], {}))
 
     declared = bool(rules) and len(_index(rules)) == len(rules)
-    bad_conditions, bad_branches = [], []
+    bad_conditions, bad_branches, bad_grounds, bad_assumptions, bad_merges = [], [], [], [], []
     causal = False
     for rule in rules:
         rid, kind = rule.get("id"), rule.get("kind")
         conditions = _rows(rule.get("conditions"))
         types, fx = rule.get("claim_types"), rule.get("fixtures")
-        declared &= bool(kind in ("rate", "comparison", "causal", "classification", "other")
+        declared &= bool(_written(kind)
                          and _written(rule.get("rule")) and _strings(rule.get("inputs"))
                          and _strings(types) and all(t in ceiling for t in types)
                          and conditions and _strings(fx) and all(f in fixtures for f in fx))
+        rule_rank = max((_claim_rank(x) for x in types or []), default=-1)
+        if not _input_grounds_ok(rule, resolves):
+            bad_grounds.append(rid)
+        assumptions = _rows(rule.get("assumptions"))
+        if _claims_causal(rule) and not all(_written(_obj(a).get("text")) and _written(_obj(a).get("if_wrong"))
+                                            for a in assumptions if assumptions):
+            bad_assumptions.append(rid)
+        if not assumptions and _claims_causal(rule):
+            bad_assumptions.append(rid)
         for cond in conditions:
             fallback = _obj(cond.get("if_fails"))
             check = _obj(cond.get("check"))
+            fb_type = fallback.get("claim_type")
             if not (_written(cond.get("id")) and _written(cond.get("condition")) and resolves(check)
                     and _written(fallback.get("conclusion"))
-                    and ("claim_type" not in fallback or fallback["claim_type"] in CLAIM_TYPES)):
+                    and ("claim_type" not in fallback or (fb_type in CLAIM_TYPES and _claim_rank(fb_type) <= rule_rank))):
                 bad_conditions.append((rid, cond.get("id")))
-            elif kind == "causal" and check["kind"] == "premise" and fallback.get("claim_type") in ("associational", "descriptive"):
+            elif _claims_causal(rule) and check["kind"] == "premise" and fallback.get("claim_type") in ("associational", "descriptive"):
                 causal = True
-        if kind != "rate":
+        merges = rule.get("merges")
+        if merges is not None:
+            merge_ok = isinstance(merges, list) and merges
+            for entry in merges if isinstance(merges, list) else []:
+                entry = entry if isinstance(entry, dict) else {}
+                inherited = entry.get("fixtures")
+                merge_ok = merge_ok and _written(entry.get("kind")) and _strings(inherited) and all(
+                    f in fixtures and f in (fx or []) for f in inherited)
+            if not merge_ok:
+                bad_merges.append(rid)
+        if not _promises_share(rule):
             continue
         for name in ("exact", "bounded", "no_rate"):
             branch = _obj(_obj(rule.get("branches")).get(name))
@@ -987,9 +1056,15 @@ def judgment_rule_checks(g, d):
                          and (name == "exact" or branch.get("result") in results))
             if not valid:
                 bad_branches.append((rid, name))
-    g.add("Judgment rules declared", declared, "design.judgment_rules needs unique ids, kind, rule, inputs, claim_types, conditions and fixtures")
+    g.add("Judgment rules declared", declared, "design.judgment_rules needs unique ids, a kind label, rule, inputs, claim_types, conditions and fixtures")
     g.add("Judgment rule conditions resolve and state what survives", not bad_conditions,
           f"repair judgment_rules.conditions check and if_fails for {bad_conditions}")
+    g.add("Judgment rule inputs are grounded", not bad_grounds,
+          f"repair judgment_rules.input_grounds (completeness, coverage, Stage 2 term) for {bad_grounds}")
+    g.add("Causal rules name assumptions and what if they are wrong", not bad_assumptions,
+          f"repair judgment_rules.assumptions for {bad_assumptions}")
+    g.add("Merged rules keep every inherited fixture", not bad_merges,
+          f"repair judgment_rules.merges so every fixture of each merged kind still passes for {bad_merges}")
     g.add("Rate rules cover exact, bounded and no-rate results", not bad_branches,
           f"repair judgment_rules.branches, bound_columns, worked answers or Stage 1 result for {bad_branches}")
     g.add("Causal ceiling has a causal rule", "causal" not in ceiling or causal,

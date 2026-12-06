@@ -2,6 +2,10 @@
 
 All notable changes to this design draft are recorded here. Dates are America/Chicago.
 
+## 0.8.1 — 2026-12-06
+
+- Stage 3 is headed “One rule per kind of judgment.” Each rule grounds its inputs, including completeness and coverage, and maps verified inputs to the strongest supported answer, including what to report when inputs are incomplete. Kind labels are open; extra checks follow the claims a rule promises, not a closed list. A merge keeps every inherited fixture. Purpose lines sit at the top of the Stage 2 and Stage 3 sections (and in the README stage summary).
+
 ## 0.8.0 — 2026-12-06
 
 - Stage 2 now restates the question in records and a slot map, seals a short independent challenge note before comparison, and records a disposition (`source`, `usage`, `objective`, `carried`, `asked`, or `unsupported`). A proxy cannot be settled by a source. At most two pairs may be carried; Stage 3 must design each carried pair. The Stakeholder may answer a remaining business-intent question; the owner is last; the lock message alone is not a settlement.

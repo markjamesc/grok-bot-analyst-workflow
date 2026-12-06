@@ -78,7 +78,7 @@ Open each source at its locator. Confirm whose attribute or statement it records
 
 For each partly or no term, compare the supported meaning with the locked meaning. A current address substituted for the address at offer date requires `meaning_holds: false`. Return it for Stage 2 review and owner lock.
 
-Work the bounded and no-rate rows by hand. Name a rule and condition by id where the calculation succeeds but the conclusion is false. Explain which check catches it. For each `not_applicable` branch, open the cited check and determine whether it covers every eligible unit’s outcome.
+For each kind of judgment, check that one general rule maps the verified inputs to the strongest answer they support, and that the design says how to verify those inputs and what to report when they are incomplete. Work the bounded, no-rate and extreme evidence-state rows by hand, including an intact roster with no follow-up and a missing roster. Name a rule and condition by id where the calculation succeeds but the conclusion is false. Explain which check catches it. For each `not_applicable` branch or coverage excuse, open the cited check and determine whether it covers every eligible unit’s outcome.
 
 Recompute each number in the trace condition, including trial cost against the cap and achievable precision against the threshold.
 

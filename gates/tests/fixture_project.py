@@ -92,6 +92,24 @@ TERMS = [{"term": name, "meaning": meaning,
              ("order amount", "orders.amount", "the charged amount when the order was placed",
               "order capture", "when the order was placed")]]
 
+
+def input_grounds(inputs, term, establishes, check, absence=False, coverage_immaterial=None):
+    """Ground each named input for a judgment rule (completeness + coverage)."""
+    check = check if isinstance(check, dict) else {"kind": "source_gate", "id": "keys"}
+    rows = []
+    for name in inputs:
+        row = {"input": name, "establishes": establishes, "term": term, "completeness": dict(check)}
+        if absence:
+            row["absence"] = True
+            row["coverage"] = dict(check)
+        elif coverage_immaterial:
+            row["coverage_immaterial"] = coverage_immaterial
+        else:
+            row["coverage"] = dict(check)
+        rows.append(row)
+    return rows
+
+
 EXTRAS = {
     "stage1_decision.json": {"actions_per_result": [{"result": "above threshold", "action": "expand"},
                                                     {"result": "below threshold", "action": "hold"}],
@@ -343,6 +361,10 @@ def add_stage3(root, sql_overrides=None, design_extra=None):
     design["judgment_rules"] = [{"id": "J1", "kind": "comparison", "claim_types": ["descriptive"],
                                  "rule": "Compare each customer total with the threshold.",
                                  "inputs": ["orders.amount", "orders.customer_id"], "fixtures": ["F1"],
+                                 "input_grounds": input_grounds(
+                                     ["orders.amount", "orders.customer_id"], "order amount",
+                                     "The charged amount attributed to a customer, counted once per order.",
+                                     {"kind": "source_gate", "id": "keys"}),
                                  "conditions": [{"id": "unique_orders", "condition": "Each order is counted once.",
                                                  "check": {"kind": "source_gate", "id": "keys"},
                                                  "if_fails": {"conclusion": "Withhold the customer total."}}]}]

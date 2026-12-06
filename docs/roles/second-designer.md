@@ -52,6 +52,6 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 
 Before seeing the Lead Designer's framing, write the independent note: one consequential alternative reading with a separating case, or a reason the wording is determinate. After it is sealed, write a `term_checks` entry for every term, with both classifications of the separating example. Use `settled`, `objective`, `carried`, `ask_stakeholder`, `ask_owner` or `unsupported` as the disposition requires. Explain `no_competing_reading`. Matching classifications do not prove equivalence. Mark a missing slot, a missing term or a proxy treated as a definition must_fix. Compare the sealed note with the whole drafted question.
 
-Derive judgment_rules independently in the blind design. At comparison report differences by rule and condition id.
+Derive judgment_rules independently in the blind design, in the same shape: ground each input, including completeness and coverage, then one general rule per kind that maps the verified inputs to the strongest answer they support, and what to report when they are incomplete. At comparison report differences by rule, input and condition id.
 
 Does the sealed evidence support the finding exactly as worded, including scope and uncertainty? Grant the finding and ask whether the alternative is the strongest feasible locked option and whether the condition decides between them. If uncertain, does the deliverable say what would change the recommendation?

@@ -37,12 +37,12 @@ Role instructions: [docs/roles/](docs/roles/). Operational roles (repair round 1
 ## Stages
 
 1. **Start** — a live conversation in a group chat: the Stakeholder opens, the parent asks clarifying questions, the owner weighs in; every message relied on is captured exactly. The Lead Designer writes the Stage 1 decision document (agreed decision and question) from the brief and the captures; the owner locks it in his own words; the parent pins the workflow and the Gate Runner runs G1.
-2. **Framing** — turn the decision into one precise question, talked through with the Stakeholder in the same group chat and locked by the owner in his own words.
-3. **Design** — lock how the question will be measured and tested. A **data-feasibility gate** sits between Stage 2 and Stage 3. In Stage 3 the SQL Analyst writes the SQL source gates; the Gate Runner runs them through the Database Connector.
+2. **Framing** — turn the decision into one precise question, talked through with the Stakeholder in the same group chat and locked by the owner in his own words. Ground each concept in the records that instantiate it (field definitions, not record values).
+3. **Design** — lock how the question will be measured and tested. Compress the possible evidence states into one rule that maps verified inputs to the strongest answer they support. A **data-feasibility gate** sits between Stage 2 and Stage 3. In Stage 3 the SQL Analyst writes the SQL source gates; the Gate Runner runs them through the Database Connector.
 4. **Execution** — write and check the code (R-A, R-B, and SELECT-only SQL on the frozen hashed snapshot). The Gate Runner reconciles SQL against R (G4b); the Risk Reviewer then checks the reconciled evidence.
 5. **Finish** — interpret the sealed results and recommend an action. Scoring happens only after the freeze, by someone who was not a live role.
 
-For the Stage 2 meaning check, Stage 3 claim grounds and Stage 5 decision trace, see [grounded stage reviews](docs/stages.md#grounding-questions-judgments-and-recommendations).
+For the Stage 2 meaning check, Stage 3 claim grounds and Stage 5 decision trace, see [grounded stage reviews](docs/stages.md#grounding-questions-judgments-and-recommendations). Stage 2: ground each concept in the records that instantiate it. Stage 3: compress the possible evidence states into one rule that maps verified inputs to the strongest answer they support ([one rule per kind of judgment](docs/stages.md#stage-3--one-rule-per-kind-of-judgment)).
 
 Details: [docs/stages.md](docs/stages.md) and [docs/explainer.md](docs/explainer.md).
 

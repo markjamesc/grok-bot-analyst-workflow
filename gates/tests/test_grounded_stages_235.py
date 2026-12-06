@@ -140,9 +140,16 @@ def rate_case(tmp, flawed):
         for impl in SG.IMPLS:
             outputs["fixtures"][impl][name] = F.wt(root, f"outputs/{impl}/fixtures/{name}.csv", body)
     design["decision_thresholds"].append({"id": "TH2", "value": 0.5, "statement": "A range spanning half is inconclusive."})
+    grounds = F.input_grounds(["returned"], "order amount",
+                              "A qualifying return recorded under the locked meaning.",
+                              {"kind": "fixture", "id": "exact"})
+    grounds.extend(F.input_grounds(["away", "unknown"], "order amount",
+                                   "Confirmed absence or an unresolved outcome after coverage of every source that could hold a qualifying return.",
+                                   {"kind": "fixture", "id": "bounded"}, absence=True))
     design["judgment_rules"].append({
         "id": "return_rate", "kind": "rate", "claim_types": ["descriptive"], "inputs": ["returned", "away", "unknown"],
         "rule": "Divide confirmed returns and possible returns by all eligible customers. Withhold an empty rate.",
+        "input_grounds": grounds,
         "conditions": [{"id": "eligible", "condition": "The denominator is known and nonempty.",
                         "check": {"kind": "fixture", "id": "no_rate"}, "if_fails": {"conclusion": "Report an insufficient denominator."}}],
         "fixtures": list(branches), "bound_columns": ["low", "high"], "branches": branches})
@@ -166,6 +173,10 @@ def finish_case(tmp, case, flawed):
     cost = 120 if case == "5B" else 80
     comparison = {"id": "J1", "kind": "comparison", "rule": "Compare observed return rates across offer groups.",
                   "claim_types": ["descriptive", "associational"], "inputs": ["offered_rate", "comparison_rate"],
+                  "input_grounds": F.input_grounds(
+                      ["offered_rate", "comparison_rate"], "order amount",
+                      "The observed return rate in each offer group under the locked meaning.",
+                      {"kind": "fixture", "id": "F1"}),
                   "conditions": [{"id": "outcomes", "condition": "Both groups have follow-up.",
                                   "check": {"kind": "fixture", "id": "F1"},
                                   "if_fails": {"conclusion": "Restrict to observed outcomes."}}], "fixtures": ["F1"]}
@@ -175,6 +186,8 @@ def finish_case(tmp, case, flawed):
                       comparator="No offer", identification_argument="Only independent assignment identifies the effect.")
         rules.append(dict(comparison, id="J2", kind="causal", claim_types=["causal"],
                           rule="Estimate the effect only under independent assignment.",
+                          assumptions=[{"text": "Assignment is independent of expected orders.",
+                                        "if_wrong": "Report the observed association; the offer effect is unresolved."}],
                           conditions=[{"id": "assignment", "condition": "Manager selection does not depend on expected orders.",
                                        "check": {"kind": "premise", "id": "P1"},
                                        "if_fails": {"conclusion": "Report the observed difference.", "claim_type": "associational"}}]))
@@ -453,6 +466,46 @@ class GroundingFaults(unittest.TestCase):
         self.fault("G3", SG.R_STEP["G3"][1],
                    lambda d: d["methodology"]["analytical_target"]["allowed_claim_types"].append("causal"),
                    "Causal ceiling has a causal rule")
+        self.fault("G3", SG.GROK_DESIGN, lambda d: d["judgment_rules"][0].pop("input_grounds"),
+                   "Judgment rule inputs are grounded")
+        def excuse_absence(d):
+            gnd = d["judgment_rules"][0]["input_grounds"][0]
+            gnd.pop("coverage", None)
+            gnd.update(absence=True, coverage_immaterial="not needed")
+        self.fault("G3", SG.GROK_DESIGN, excuse_absence, "Judgment rule inputs are grounded")
+        self.fault("G3", SG.GROK_DESIGN,
+                   lambda d: d["judgment_rules"][0]["conditions"][0]["if_fails"].update(claim_type="causal"),
+                   "Judgment rule conditions resolve and state what survives")
+
+    def test_kind_label_is_open_and_claims_key_extra_checks(self):
+        root = self.projects.copy()
+        design = F.rj(root, SG.GROK_DESIGN)
+        design["judgment_rules"][0]["kind"] = "difference"
+        F.wj(root, SG.GROK_DESIGN, design)
+        rec = run_gate("G3", root, record=False)
+        self.assertNotIn("Judgment rules declared", B.failed(rec))
+        design["judgment_rules"][0]["claim_types"] = ["causal"]
+        F.wj(root, SG.GROK_DESIGN, design)
+        rec = run_gate("G3", root, record=False)
+        self.assertIn("Causal rules name assumptions and what if they are wrong", B.failed(rec))
+
+    def test_merged_rule_keeps_or_drops_inherited_fixtures(self):
+        root = self.projects.copy()
+        design = F.rj(root, SG.GROK_DESIGN)
+        design["judgment_rules"][0]["merges"] = [{"kind": "comparison", "fixtures": ["F1"]}]
+        F.wj(root, SG.GROK_DESIGN, design)
+        rec = run_gate("G3", root, record=False)
+        self.assertNotIn("Merged rules keep every inherited fixture", B.failed(rec))
+        design["judgment_rules"][0]["merges"] = [{"kind": "comparison", "fixtures": ["F1", "missing_inherited"]}]
+        F.wj(root, SG.GROK_DESIGN, design)
+        rec = run_gate("G3", root, record=False)
+        self.assertIn("Merged rules keep every inherited fixture", B.failed(rec))
+        design = F.rj(root, SG.GROK_DESIGN)
+        design["judgment_rules"][0]["merges"] = [{"kind": "comparison", "fixtures": ["F1"]}]
+        design["judgment_rules"][0]["conditions"] = []
+        F.wj(root, SG.GROK_DESIGN, design)
+        rec = run_gate("G3", root, record=False)
+        self.assertIn("Judgment rules declared", B.failed(rec))
 
     def test_action_lexicon_and_sealed_condition(self):
         self.fault("G5P", SG.CLAIMS, lambda d: d["claims"][1].update(type="descriptive"),
