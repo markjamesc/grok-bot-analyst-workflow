@@ -28,7 +28,7 @@ from gates import stakeholder as SH
 from gates import approval as AP
 from gates import workflow_gate as WG
 from gates.common import (FAIL, GATE_DIR, PASS, PLACEHOLDER_RE, Gate, ToolError, approval_ok, gate_record_current, gate_record_read, ref_current, ref_of,
-                          review_checks, safe_rel, sha256_file, text, write_once, TIMESTAMP_RE)
+                          review_checks, review_cost_checks, safe_rel, sha256_file, text, write_once, TIMESTAMP_RE)
 from gates.rsem import RError
 
 R_STEP = {"G1": ("start", "artifacts/stage1_decision.json"), "G2": ("framing", "artifacts/stage2_framing.json"),
@@ -145,6 +145,7 @@ def g2(root):
     g.add("Review subjects declared", bool(subj), "review_subjects: framing files the reviewers must receive")
     review_checks(g, "artifacts/stage2/reviews/second_designer_critique.json", "second_designer", subj, "Second Designer critique")
     review_checks(g, "artifacts/stage2/reviews/risk_reviewer_framing_check.json", "risk_reviewer", subj, "Risk Reviewer framing check")
+    review_cost_checks(g, "2")
     stage2_conversation_checks(g, f)
     return g.result()
 
@@ -176,12 +177,266 @@ def stage2_conversation_checks(g, f):
           "every threshold number is in the brief or in an owner-authorised rule_change/twist statement"
           + (f"; untraced: {extra}" if extra else ""))
     SH.lock_checks(g, "2", c2, ts)
+    stage2_term_checks(g, f, convs)
+
+
+def _obj(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _rows(value):
+    return [_obj(row) for row in value] if isinstance(value, list) else []
+
+
+def _written(value):
+    return text(value) and not PLACEHOLDER_RE.search(value)
+
+
+def _strings(values, empty=False):
+    return isinstance(values, list) and (empty or bool(values)) and all(_written(v) for v in values)
+
+
+def _index(rows, key="id"):
+    return {r[key]: r for r in _rows(rows) if _written(r.get(key))}
+
+
+
+SLOT_IDS = ("unit", "population", "exposure", "outcome", "window", "measure", "judgment")
+NOTE_REL = "artifacts/stage2/second_designer_note.json"
+SETTLE_KINDS = ("source", "usage", "objective", "carried", "asked", "unsupported")
+
+
+def stage2_question_map_checks(g, f):
+    """The locked question is restated in records and given explicit analytic slots."""
+    g.add("Stage 2 question sentence declared", _written(f.get("question_sentence")),
+          "framing.question_sentence restates the question in terms of the records")
+    slots = f.get("slots") if isinstance(f.get("slots"), dict) else {}
+    terms = _index(_rows(f.get("terms")), "term")
+    missing, bad = [], []
+    for sid in SLOT_IDS:
+        row = _obj(slots.get(sid)) if sid in slots else None
+        if row is None:
+            missing.append(sid)
+            continue
+        if _written(row.get("n/a")) and not text(row.get("term")):
+            continue
+        if _written(row.get("term")) and row.get("term") in terms:
+            continue
+        bad.append(sid)
+    g.add("Stage 2 question slots declared", not missing and not bad,
+          "framing.slots needs unit, population, exposure, outcome, window, measure and judgment, each a term id or n/a with a reason"
+          + (f"; missing: {missing}" if missing else "") + (f"; unresolved: {bad}" if bad else ""))
+
+
+def stage2_note_checks(g, f, critique):
+    """A short independent challenge is sealed before the Second Designer sees the drafted terms."""
+    note = _plain(NOTE_REL, g) or {}
+    present = _written(note.get("determinate_reason")) or (
+        _written(note.get("reading")) and _written(note.get("separating_example")))
+    g.add("Stage 2 independent note declared", present,
+          f"{NOTE_REL}: record a consequential alternative reading and separating example, or determinate_reason")
+    current = ref_of(g.root, NOTE_REL)
+    subjects = critique.get("subjects")
+    got = {s.get("path"): (s.get("sha256") or "").lower()
+           for s in subjects if isinstance(s, dict)} if isinstance(subjects, list) else {}
+    sealed = bool(current["sha256"]) and got.get(NOTE_REL) == current["sha256"]
+    g.add("Stage 2 independent note sealed before comparison", sealed,
+          "the Second Designer critique must list the independent note at its current hash before comparison")
+    if current["sha256"]:
+        g.use(NOTE_REL)
+    reading = note.get("reading")
+    if not _written(reading):
+        g.add("Stage 2 independent note mismatches are contested", True, "no alternative reading in the note")
+        return
+    found = any(SH.norm(reading).casefold() in [SH.norm(v).casefold() for v in row.get("other_readings") or []
+                                                if _written(v)]
+                for row in _rows(f.get("terms")))
+    g.add("Stage 2 independent note mismatches are contested", found,
+          f"the note's reading {reading!r} must appear in terms[].other_readings and be settled")
+
+
+def _stage1_text(g):
+    return _read_text(g.root, R_STEP["G1"][1]) or ""
+
+
+def _asked_settled(choice, cited, lock, convs):
+    sid = choice.get("statement")
+    who = choice.get("by")
+    if not (text(sid) and sid in cited and who in ("stakeholder", "owner")):
+        return False
+    for conv in convs:
+        statement = conv.statements.get(sid, {})
+        capture = conv.captures.get(statement.get("capture"), {})
+        if statement.get("capture") == lock.get("capture"):
+            continue
+        if not SH._in(statement.get("quote"), conv.bodies.get(statement.get("capture"))):
+            continue
+        if who == "stakeholder":
+            if capture.get("speaker") == "stakeholder" and statement.get("kind") == "clarification":
+                return True
+        elif SH._authorized(conv, statement):
+            return True
+    return False
+
+
+def _disposition_ok(row, src, approved, cited, lock, convs, g):
+    choice = _obj(row.get("settled_by"))
+    kind = choice.get("kind")
+    if kind == "source":
+        return src.get("relation") == "defines" and approved(choice if _obj(choice.get("doc")) else src)
+    if kind == "usage":
+        return approved(choice)
+    if kind == "objective":
+        quote = choice.get("quote")
+        return _written(quote) and SH.norm(quote).casefold() in SH.norm(_stage1_text(g)).casefold()
+    if kind == "carried":
+        readings = choice.get("readings")
+        return _strings(readings) and len({SH.norm(v).casefold() for v in readings}) >= 2
+    if kind == "asked":
+        return _asked_settled(choice, cited, lock, convs)
+    if kind == "unsupported":
+        return _written(choice.get("reason"))
+    return False
+
+
+def carried_term_rule_checks(g, d, fr=None):
+    """A Stage 2 carried pair is designed in Stage 3; agreement later does not settle the meaning."""
+    fr = fr if fr is not None else (_plain(R_STEP["G2"][1], g) or {})
+    missing = []
+    carried = 0
+    for row in _rows(fr.get("terms")):
+        choice = _obj(row.get("settled_by"))
+        if choice.get("kind") != "carried":
+            continue
+        carried += 1
+        want = {SH.norm(v).casefold() for v in (choice.get("readings") or []) if _written(v)}
+        found = False
+        for rule in _rows(d.get("judgment_rules")):
+            sens = _obj(rule.get("sensitivity"))
+            if sens.get("term") != row.get("term"):
+                continue
+            have = {SH.norm(v).casefold() for v in (sens.get("readings") or []) if _written(v)}
+            if want and want <= have:
+                found = True
+                break
+        if not found:
+            missing.append(row.get("term"))
+    g.add("Carried Stage 2 terms have a Stage 3 sensitivity rule", not missing,
+          f"terms {missing}: add judgment_rules[].sensitivity covering both readings" if missing
+          else "each carried pair has a Stage 3 rule")
+    if carried:
+        g.add("At most two Stage 2 pairs are carried", carried <= 2,
+              "carry at most two pairs; batch remaining choices as asked")
+
+
+def stage2_term_checks(g, f, convs):
+    terms = _rows(f.get("terms"))
+    by_name = _index(terms, "term")
+    subjects = {p: _read_text(g.root, p) or "" for p in f.get("review_subjects", [])
+                if text(p)} if isinstance(f.get("review_subjects"), list) else {}
+    for path in subjects:
+        g.use(path)
+    lock = _plain(SH.lock_rel("2"), g) or {}
+    cited = [r.get("statement") for r in _rows(f.get("sources")) if _written(r.get("use"))]
+    critique = _plain("artifacts/stage2/reviews/second_designer_critique.json", g) or {}
+    stage2_question_map_checks(g, f)
+    stage2_note_checks(g, f, critique)
+
+    def approved(src):
+        doc = _obj(src.get("doc"))
+        path, locator = doc.get("path"), src.get("locator")
+        if not (text(path) and path in subjects and ref_current(g.root, doc) and _written(locator)):
+            return False
+        physical = os.path.relpath(os.path.realpath(safe_rel(g.root, path)), os.path.realpath(g.root))
+        if any(SH.FORBIDDEN_INPUT_RE.search(p) or p.lower().startswith("data/") for p in (path, physical)):
+            return False
+        g.use(path)
+        return SH.norm(locator).casefold() in SH.norm(subjects[path]).casefold()
+
+    declared = bool(terms) and len(by_name) == len(terms)
+    sources, reviewed, examples, settled, provenance, proxies = [], [], [], [], [], []
+    carried = 0
+    for row in terms:
+        name, meaning = row.get("term"), row.get("meaning")
+        src, readings = _obj(row.get("source")), row.get("other_readings")
+        declared &= bool(_written(meaning) and src.get("kind") in ("field", "code", "event", "passage")
+                         and _written(src.get("records")) and _written(src.get("locator"))
+                         and ref_current(g.root, src.get("doc")) and _strings(readings, empty=True)
+                         and src.get("relation") in ("defines", "proxies"))
+        if src.get("kind") in ("field", "code", "event") and not (
+                _written(src.get("produced_by")) and _written(src.get("set_when"))):
+            provenance.append(name)
+        if not approved(src):
+            sources.append(name)
+        if not (text(name) and text(meaning) and any(name in body and meaning in body for body in subjects.values())):
+            reviewed.append(name)
+        if not readings:
+            if src.get("relation") == "proxies":
+                proxies.append(name)
+            continue
+        ex = _obj(row.get("examples"))
+        inside = ex.get("inside")
+        if not (_strings(inside) and len({SH.norm(v).casefold() for v in inside}) >= 2
+                and _strings(ex.get("outside")) and _written(ex.get("differs_by"))):
+            examples.append(name)
+        if src.get("relation") == "proxies" and _obj(row.get("settled_by")).get("kind") == "source":
+            proxies.append(name)
+        if _obj(row.get("settled_by")).get("kind") == "carried":
+            carried += 1
+        if not _disposition_ok(row, src, approved, cited, lock, convs, g):
+            settled.append(name)
+    g.add("Stage 2 terms declared", declared, "framing.terms needs unique names, meaning, source, relation and other_readings")
+    g.add("Stage 2 term sources found in approved documents", not sources,
+          f"terms {sources}: cite a field, code, event path or passage found in an approved outcome-blind document sent to both reviewers")
+    g.add("Stage 2 term sources state producer and time", not provenance,
+          f"terms {provenance}: source.produced_by and source.set_when say who recorded the value and when it applies")
+    g.add("Stage 2 terms appear in the reviewed framing", not reviewed, f"review_subjects must contain term and meaning for {reviewed}")
+    g.add("Stage 2 contested terms carry examples", not examples,
+          f"terms {examples}: supply two distinct inside examples, one outside, and differs_by")
+    g.add("Stage 2 proxies are not settled by source", not proxies,
+          f"terms {proxies}: a proxy cannot use settled_by source; record it for lock and G2F or change the scope")
+    g.add("Stage 2 contested terms settled by the Stage 2 disposition", not settled,
+          f"terms {settled}: repair settled_by (source, usage, objective, carried, asked or unsupported) and its evidence")
+    g.add("At most two Stage 2 pairs are carried", carried <= 2,
+          "carry at most two pairs; batch remaining choices as asked")
+    checks = _rows(critique.get("term_checks"))
+    valid = bool(checks) and len(checks) == len(by_name) and _index(checks, "term").keys() == by_name.keys()
+    for row in checks:
+        term = by_name.get(row.get("term"), {}) if text(row.get("term")) else {}
+        verdict = row.get("verdict")
+        if verdict == "no_competing_reading":
+            continue
+        readings = term.get("other_readings")
+        lead_c, other_c = row.get("lead_class"), row.get("other_class")
+        differ = _written(lead_c) and _written(other_c) and SH.norm(lead_c).casefold() != SH.norm(other_c).casefold()
+        valid &= bool(verdict in ("settled", "ask_stakeholder", "ask_owner", "carried", "objective", "unsupported")
+                      and _written(row.get("separating_example"))
+                      and _written(row.get("other_reading")) and _strings(readings)
+                      and SH.norm(row["other_reading"]).casefold() in [SH.norm(v).casefold() for v in readings]
+                      and _written(lead_c) and _written(other_c))
+        if differ:
+            valid &= bool(_obj(term.get("settled_by")).get("kind") in SETTLE_KINDS)
+    g.add("Second Designer term checks cover every term", valid,
+          "critique.term_checks needs every framing term, its competing reading, separating example, both classifications and verdict")
+
+
+def feasibility_term_binding_checks(g, fr, qs):
+    terms = _rows(_obj(qs[0]).get("terms")) if qs else []
+    names = _index(terms, "term")
+    g.add("Feasibility terms equal the framing terms", bool(names) and len(names) == len(terms)
+          and names.keys() == _index(fr.get("terms"), "term").keys(), "questions[0].terms must match framing.terms")
+    missing = [r.get("term") for r in terms if r.get("confirmed") in ("partly", "no")
+               and not isinstance(r.get("meaning_holds"), bool)]
+    changed = [r.get("term") for r in terms if r.get("meaning_holds") is False]
+    g.add("Partly or no terms state whether the meaning holds", not missing, f"set boolean meaning_holds for {missing}")
+    g.add("Meaning unchanged by feasibility", not changed,
+          f"meaning_holds false for {changed}: return to Stage 2: revise the framing, repeat both reviews and the owner lock, then rerun G2F")
 
 
 # ------------------------------------------------------------------------------------------------ G2F feasibility
 F_TOP = {"stage", "questions", "owner_decision", "sources"}
 F_Q = {"question_id", "feasibility", "reason", "structure", "quality", "terms"}
-F_TERM = {"term", "confirmed", "reason", "limit", "measured"}   # rc2 B1: limit / measured are checked against the ruling
+F_TERM = {"term", "confirmed", "reason", "limit", "measured", "meaning_holds"}   # rc2 B1: limit / measured are checked against the ruling
 FEAS_RANK = {"yes": 2, "partly": 1, "no": 0}
 F_STRUCT = {"table", "column", "type", "nullable", "primary_key", "foreign_key", "grain", "description", "available"}
 F_QUAL = {"table", "column", "issue", "null_rate", "duplicate_rate", "coverage", "freshness", "note", "severity"}
@@ -252,6 +507,8 @@ def g2f(root):
         g.add(f"{lab} no term weaker than the question unless the owner ruled", not below or ruled,
               "question feasibility equals its weakest term, or an owner_decision records the ruling"
               + (f"; weaker terms: {below}" if below else ""))
+    feasibility_term_binding_checks(g, fr or {}, qs)
+    review_cost_checks(g, "2F", ("risk_reviewer",))
     needs_owner = any(isinstance(q, dict) and q.get("feasibility") in ("partly", "no") for q in qs) or bool(weak_terms)
     # FIX_PLAN_v01 item 5/7: a conditional 2F ruling captured at the Stage 2 lock lets limits within the owner's stated
     # conditions proceed without pause; anything outside them escalates to the owner. rc2 (review B1): the limit itself is
@@ -506,6 +763,10 @@ def g3_core_checks(g):
     lock_completeness_checks(g, d, outs)
     next_stage_entry_checks(g, root, d)
     decision_flip_checks(g, d)
+    judgment_rule_checks(g, d)
+    decision_rule_checks(g, d)
+    carried_term_rule_checks(g, d)
+    review_cost_checks(g, "3")
     rounding_tolerance_checks(g, d)
     design_version_checks(g, _plain(R_STEP["G3"][1], g))
     assembled_version_checks(g, root, _plain(R_STEP["G3"][1], g), d)
@@ -642,6 +903,183 @@ def _tolerance_shape_ok(tol):
 
 
 DECISION_FLIP_KINDS = ("threshold_boundary", "pooling", "missing_values", "duplicate_join")
+
+
+def _branch_answer(g, branch, fixture, columns):
+    if not (_strings(columns) and len(columns) == 2 and columns[0] != columns[1]):
+        return False
+    answer = _obj(fixture.get("worked_answer"))
+    if not ref_current(g.root, answer):
+        return False
+    path = answer["path"]
+    g.use(path)
+    body = _read_text(g.root, path)
+    if body is None:
+        return False
+    reader = csv.DictReader(io.StringIO(body), delimiter="\t" if path.lower().endswith(".tsv") else ",")
+    if not all(col in (reader.fieldnames or []) for col in columns):
+        return False
+    matched = False
+    for row in reader:
+        lo, hi = (row.get(col) for col in columns)
+        if branch == "no_rate":
+            matched |= lo == hi == ""
+            continue
+        try:
+            a, b = Decimal(lo), Decimal(hi)
+            valid = a.is_finite() and b.is_finite() and a <= b
+        except (InvalidOperation, TypeError):
+            valid = False
+        if branch == "bounded" and not valid:
+            return False
+        if valid:
+            matched |= a < b if branch == "bounded" else a == b
+    return matched
+
+
+
+# Documented default kind labels only. The gate does not restrict `kind` to this list.
+DEFAULT_JUDGMENT_KINDS = ("share", "difference", "effect")  # documented defaults; aliases such as rate or comparison may be used as labels
+SHARE_KIND_LABELS = frozenset({"rate", "share", "proportion"})
+
+
+def _claim_rank(name):
+    try:
+        return CLAIM_TYPES.index(name)
+    except ValueError:
+        return -1
+
+
+
+def _input_grounds_ok(rule, resolves, terms=None):
+    names = list(rule.get("inputs") or []) if _strings(rule.get("inputs")) else []
+    grounds = _rows(rule.get("input_grounds"))
+    by = {}
+    ok = True
+    for gnd in grounds:
+        name = gnd.get("input")
+        if not _written(name) or name in by:
+            ok = False
+            continue
+        by[name] = gnd
+        if not (_written(gnd.get("establishes")) and _written(gnd.get("term")) and resolves(_obj(gnd.get("completeness")))):
+            ok = False
+        if terms is not None and gnd.get("term") not in terms:
+            ok = False
+        absence = bool(gnd.get("absence"))
+        if "coverage" in gnd:
+            if not resolves(_obj(gnd.get("coverage"))):
+                ok = False
+        elif _written(gnd.get("coverage_immaterial")):
+            if absence:
+                ok = False
+        else:
+            ok = False
+    return ok and set(names) == set(by)
+
+
+def _promises_share(rule):
+    kind = str(rule.get("kind") or "").strip().lower()
+    return kind in SHARE_KIND_LABELS or bool(rule.get("bound_columns") or rule.get("branches"))
+
+
+def _claims_causal(rule):
+    return "causal" in (rule.get("claim_types") or [])
+
+
+def judgment_rule_checks(g, d):
+
+    rules = _rows(d.get("judgment_rules"))
+    fixtures = _index(d.get("fixtures"))
+    manifest = G3S_MANIFEST
+    decision = R_STEP["G1"][1]
+    g.use(manifest)
+    g.use(decision)
+    g.use(R_STEP["G2"][1])
+    terms = {row.get("term") for row in _rows((_plain(R_STEP["G2"][1], g) or {}).get("terms")) if _written(row.get("term"))} or None
+    meth = _obj((_plain(R_STEP["G3"][1], g) or {}).get("methodology"))
+    ceiling = _obj(meth.get("analytical_target")).get("allowed_claim_types") or []
+    results = [a.get("result") for a in _rows((_plain(decision, g) or {}).get("actions_per_result"))]
+    early = _obj(d.get("early_checks"))
+    ids = {"source_gate": _index((_plain(manifest, g) or {}).get("gates")), "fixture": fixtures,
+           "early_check": {**_index(early.get("keys")), **_index(early.get("counts"))},
+           "premise": _index(meth.get("premises"))}
+
+    def resolves(check):
+        return (isinstance(check, dict) and text(check.get("kind")) and text(check.get("id"))
+                and check["id"] in ids.get(check["kind"], {}))
+
+    declared = bool(rules) and len(_index(rules)) == len(rules)
+    bad_conditions, bad_branches, bad_grounds, bad_assumptions, bad_merges, bad_causal = [], [], [], [], [], []
+    causal = False
+    for rule in rules:
+        rid, kind = rule.get("id"), rule.get("kind")
+        conditions = _rows(rule.get("conditions"))
+        types, fx = rule.get("claim_types"), rule.get("fixtures")
+        declared &= bool(_written(kind)
+                         and _written(rule.get("rule")) and _strings(rule.get("inputs"))
+                         and _strings(types) and all(t in ceiling for t in types)
+                         and conditions and _strings(fx) and all(f in fixtures for f in fx))
+        rule_rank = max((_claim_rank(x) for x in types or []), default=-1)
+        rule_causal_fallback = False
+        if not _input_grounds_ok(rule, resolves, terms):
+            bad_grounds.append(rid)
+        assumptions = _rows(rule.get("assumptions"))
+        if _claims_causal(rule) and not all(_written(_obj(a).get("text")) and _written(_obj(a).get("if_wrong"))
+                                            for a in assumptions if assumptions):
+            bad_assumptions.append(rid)
+        if not assumptions and _claims_causal(rule):
+            bad_assumptions.append(rid)
+        for cond in conditions:
+            fallback = _obj(cond.get("if_fails"))
+            check = _obj(cond.get("check"))
+            fb_type = fallback.get("claim_type")
+            if not (_written(cond.get("id")) and _written(cond.get("condition")) and resolves(check)
+                    and _written(fallback.get("conclusion"))
+                    and ("claim_type" not in fallback or (fb_type in CLAIM_TYPES and _claim_rank(fb_type) <= rule_rank))):
+                bad_conditions.append((rid, cond.get("id")))
+            elif _claims_causal(rule) and check["kind"] == "premise" and fallback.get("claim_type") in ("associational", "descriptive"):
+                causal = True
+                rule_causal_fallback = True
+        if _claims_causal(rule) and not rule_causal_fallback:
+            bad_causal.append(rid)
+        merges = rule.get("merges")
+        if merges is not None:
+            merge_ok = isinstance(merges, list) and merges
+            for entry in merges if isinstance(merges, list) else []:
+                entry = entry if isinstance(entry, dict) else {}
+                inherited = entry.get("fixtures")
+                merge_ok = merge_ok and _written(entry.get("kind")) and _strings(inherited) and all(
+                    f in fixtures and f in (fx or []) for f in inherited)
+            if not merge_ok:
+                bad_merges.append(rid)
+        if not _promises_share(rule):
+            continue
+        for name in ("exact", "bounded", "no_rate"):
+            branch = _obj(_obj(rule.get("branches")).get(name))
+            if "not_applicable" in branch:
+                valid = "fixture" not in branch and _written(branch["not_applicable"]) and resolves(branch.get("check"))
+            else:
+                fid = branch.get("fixture")
+                valid = (text(fid) and fid in fixtures and _branch_answer(g, name, fixtures[fid], rule.get("bound_columns"))
+                         and (name == "exact" or branch.get("result") in results))
+            if not valid:
+                bad_branches.append((rid, name))
+    g.add("Judgment rules declared", declared, "design.judgment_rules needs unique ids, a kind label, rule, inputs, claim_types, conditions and fixtures")
+    g.add("Judgment rule conditions resolve and state what survives", not bad_conditions,
+          f"repair judgment_rules.conditions check and if_fails for {bad_conditions}")
+    g.add("Judgment rule inputs are grounded", not bad_grounds,
+          f"repair judgment_rules.input_grounds (completeness, coverage, Stage 2 term) for {bad_grounds}")
+    g.add("Causal rules name assumptions and what if they are wrong", not bad_assumptions,
+          f"repair judgment_rules.assumptions for {bad_assumptions}")
+    g.add("Merged rules keep every inherited fixture", not bad_merges,
+          f"repair judgment_rules.merges so every fixture of each merged kind still passes for {bad_merges}")
+    g.add("Rate rules cover exact, bounded and no-rate results", not bad_branches,
+          f"repair judgment_rules.branches, bound_columns, worked answers or Stage 1 result for {bad_branches}")
+    g.add("Causal ceiling has a causal rule", "causal" not in ceiling or causal,
+          "allowed_claim_types: add the rule or remove causal from the ceiling before lock")
+    g.add("Each causal rule has an associational or descriptive fallback", not bad_causal,
+          f"repair a premise whose failure leaves an associational or descriptive conclusion for {bad_causal}")
 
 
 def decision_flip_checks(g, d):
@@ -1161,6 +1599,7 @@ def g5(root):
     subj = [CLAIMS] + [pth for pth in dpaths if text(pth)] + comps
     review_checks(g, S5_REVIEWS[0], "second_designer", subj, "Second Designer inference")
     review_checks(g, S5_REVIEWS[1], "risk_reviewer", subj, "Risk Reviewer numbers")
+    review_cost_checks(g, "5")
     stage5_review_shape_checks(g, root)
     repair.cap_checks(g)
     return g.result()
@@ -1209,8 +1648,130 @@ def finish_order_checks(g, root, c, ap, comps):
           f"run_state completed_steps.finish.completed_at_utc {done} must not be later than this G5 run ({now:%Y-%m-%dT%H:%M:%SZ})")
 
 
+
+def decision_rule_checks(g, d):
+    """Stage 3 locks how each judgment branch maps to a Stage 1 action, before results are seen."""
+    rule = _obj(d.get("decision_rule"))
+    g.use(R_STEP["G1"][1])
+    apr = _rows((_plain(R_STEP["G1"][1], g) or {}).get("actions_per_result"))
+    options = [r.get("action") for r in apr]
+    result_action = {r.get("result"): r.get("action") for r in apr}
+    branches = _obj(rule.get("branches"))
+    share_rules = [r for r in _rows(d.get("judgment_rules")) if _promises_share(r)]
+    needed = ("exact", "bounded", "no_rate") if share_rules else ()
+    agrees = True
+    for jr in share_rules:
+        for name in needed:
+            res = _obj(_obj(jr.get("branches")).get(name)).get("result")
+            if res in result_action and branches.get(name) not in (None, result_action[res]):
+                agrees = False
+    ok = (_written(rule.get("id")) and rule.get("fallback") in options and bool(branches)
+          and "gap" not in branches
+          and all(_written(k) and v in options for k, v in branches.items())
+          and all(name in branches for name in needed)
+          and agrees)
+    g.add("Decision rule maps each judgment branch to a locked action", ok,
+          "design.decision_rule needs an id, a fallback in the Stage 1 actions, and branches mapping to those actions"
+          + ("; a population share needs exact, bounded and no_rate branches that match the Stage 1 result" if share_rules else "")
+          + "; reserve the name gap")
+
+
+def recommendation_trace_checks(g, claim, ledger, meth, sealed):
+    label = f"Claim {claim.get('id')}"
+    lex = _obj(meth.get("operational")).get("action_lexicon") or []
+    hit = text(claim.get("quote")) and M.m_words(claim["quote"], lex)
+    recommendation = claim.get("type") == "recommendation"
+    g.add(f"{label} action wording typed recommendation", not hit or recommendation,
+          f"{label}.type: action wording in quote requires recommendation")
+    if not (hit or recommendation):
+        return
+    trace = _obj(claim.get("trace"))
+    stage1 = R_STEP["G1"][1]
+    for path in (stage1, GROK_DESIGN):
+        g.use(path)
+    decision = _plain(stage1, g) or {}
+    options = [r.get("action") for r in _rows(decision.get("actions_per_result"))]
+    obj = _obj(trace.get("objective")).get("quote")
+    objective_ok = _written(obj) and obj in (_read_text(g.root, stage1) or "")
+    if _written(obj) and not objective_ok:
+        for stage in ("1", "2"):
+            conv = SH.conversation_checks(g, stage)
+            if conv and any(SH._authorized(conv, s) and SH._in(s.get("quote"), conv.bodies.get(s.get("capture")))
+                            and obj in s["quote"] for s in conv.statements.values()):
+                objective_ok = True
+                break
+    action = trace.get("action")
+    limits = trace.get("limits")
+    limits_ok = _strings(limits, empty=True) and all(v in decision.get("limits", []) for v in limits)
+    locked_rule = _obj((_plain(GROK_DESIGN, g) or {}).get("decision_rule"))
+    selectable = {locked_rule.get("fallback"), *(_obj(locked_rule.get("branches")).values())}
+    g.add(f"{label} trace uses locked options", objective_ok and limits_ok and action in options
+          and all(trace.get(k) in options and trace[k] != action and trace[k] in selectable
+                  for k in ("alternative", "if_condition_fails"))
+          and _written(trace.get("alternative_why")), f"{label}.trace: repair objective.quote, action, alternative, alternative_why, if_condition_fails or limits")
+    design = _plain(GROK_DESIGN, g) or {}
+    locked = _obj(design.get("decision_rule"))
+    applied = trace.get("applied_branch")
+    gap = _written(trace.get("gap"))
+    findings = trace.get("findings") if isinstance(trace.get("findings"), list) else []
+    cond_status = _obj(trace.get("condition")).get("status")
+    if gap or applied == "gap":
+        applies = (trace.get("decision_rule_ref") == locked.get("id") and applied == "gap" and gap
+                   and action == locked.get("fallback")
+                   and _written(trace.get("gap_finding")) and trace.get("gap_finding") in findings)
+        repair = f"{label}.trace: record the gap, cite a finding in the trace, and take the decision_rule fallback; do not improvise"
+    elif cond_status == "uncertain" and "uncertain" not in _obj(locked.get("branches")):
+        applies = (trace.get("decision_rule_ref") == locked.get("id") and action == locked.get("fallback"))
+        repair = f"{label}.trace: an uncertain condition takes the decision_rule fallback unless the rule names an uncertain branch"
+    else:
+        selected = _obj(locked.get("branches")).get(applied)
+        applies = (trace.get("decision_rule_ref") == locked.get("id") and applied in _obj(locked.get("branches"))
+                   and applied != "gap" and action == selected)
+        repair = f"{label}.trace: decision_rule_ref and applied_branch must select the locked action"
+    g.add(f"{label} applies the locked decision rule", applies, repair)
+    rules = _index((_plain(GROK_DESIGN, g) or {}).get("judgment_rules"))
+    ok, _, ref, rec = gate_record_read(g.root, "G4b")
+    if ok:
+        g.use(ref["path"])
+    inputs = _index(rec.get("inputs"), "path") if ok else {}
+    findings = trace.get("findings")
+    valid = _strings(findings)
+    for fid in findings if valid else []:
+        finding = ledger.get(fid, {})
+        rid = finding.get("rule")
+        rule = rules.get(rid, {}) if text(rid) else {}
+        valid &= bool(finding.get("type") != "recommendation" and finding.get("type") in (rule.get("claim_types") or [])
+                      and any(text(e.get("path")) and e["path"] in inputs and inputs[e["path"]]["sha256"] == e.get("sha256")
+                              for e in _rows(finding.get("evidence"))))
+    g.add(f"{label} findings resolve to rules and Stage 4 evidence", valid,
+          f"{label}.trace.findings: cite ledger findings with an allowed rule type and evidence from the current G4b inputs")
+    cond = _obj(trace.get("condition"))
+    statement, evidence = cond.get("statement"), _rows(cond.get("evidence"))
+    nums = numbers_in(" ".join(limits)) if limits_ok else set()
+    valid = bool(evidence) and _written(statement)
+    for e in evidence:
+        if not ref_current(g.root, e) or sealed.get(e["path"]) != e["sha256"].lower():
+            valid = False
+            continue
+        path = e["path"]
+        g.use(path)
+        nums |= evidence_numbers(path, _read_text(g.root, path))
+    derived = cond.get("derived", [])
+    valid &= isinstance(derived, list)
+    for der in _rows(derived):
+        value = _num(str(der.get("value", "")))
+        if value is None or not _written(der.get("basis")):
+            valid = False
+        nums.add(value)
+    g.add(f"{label} condition backed by sealed evidence", valid and cond.get("status") in ("met", "uncertain")
+          and numbers_in(statement) <= nums, f"{label}.trace.condition: "
+          + ("recommend if_condition_fails and trace its own condition" if cond.get("status") == "not_met"
+             else "state met or uncertain and trace each number to sealed evidence, derived or cited limits"))
+
+
 def claim_checks(g, root, c, dpaths):
     """The G5 claim checks, shared by G5 and the G5P precheck so that a precheck mirrors G5 exactly."""
+    g.use(R_STEP["G3"][1])
     s3 = _plain(R_STEP["G3"][1], g) or {}
     allowed = ((s3.get("methodology") or {}).get("analytical_target") or {}).get("allowed_claim_types") if isinstance(s3.get("methodology"), dict) else None
     allowed = [a for a in allowed if a in CLAIM_TYPES] if isinstance(allowed, list) and allowed else list(CLAIM_TYPES)
@@ -1221,11 +1782,13 @@ def claim_checks(g, root, c, dpaths):
           "claims: non-empty list with unique ids (every material claim in the deliverables)")
     sealed = sealed_evidence(root)
     texts = {pth: _read_text(root, pth) for pth in dpaths if text(pth)}
+    ledger = _index(claims)
     covered = set()
     for x in claims:
         x = x if isinstance(x, dict) else {}
         lab = f"Claim {x.get('id')}"
         g.add(f"{lab} type within the claim ceiling", x.get("type") in allowed, f"type in {allowed} (locked design)")
+        recommendation_trace_checks(g, x, ledger, _obj(s3.get("methodology")), sealed)
         q, dv = x.get("quote"), x.get("deliverable")
         g.add(f"{lab} deliverable listed in deliverables", text(dv) and dv in dpaths,
               f"claim deliverable {dv!r} must be one of the ledger deliverables {sorted(p for p in dpaths if text(p))}; when the report "

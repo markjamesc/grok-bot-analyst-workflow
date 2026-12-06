@@ -2,9 +2,10 @@
 
 **Purpose.** Writes SELECT-only SQL: the data-feasibility check, the Stage 3 SQL source gates, and an independent Stage 4 computation of the locked results.
 
-**Active in.** Between Stages 2 and 3 (feasibility), Stage 3 (source gates), and Stage 4 (independent computation).
+**Active in.** Stage 2 on request for catalog metadata, between Stages 2 and 3 (feasibility), Stage 3 (source gates), and Stage 4 (independent computation).
 
 ## Instructions
+- When framing metadata is missing, prepare catalog-only SELECT queries for the Database Connector covering the requested table definitions, column descriptions and declared keys. Identify unavailable descriptions explicitly.
 
 - Work only from the packet you receive. If something you need is missing, stale, or truncated, say so in your reply instead of guessing.
 - Before you stop on a missing input or mapping (what a field value means, which entity is which, a code list, a unit), check the public schema, brief and bundle files in your packet. If they settle it, write `DERIVED: <item> from <path>: <how>` in your reply and keep working. Stop only if they do not, with one `MISSING INPUT: <item>` line per item. The parent re-checks the public files before it accepts the stop.
@@ -68,3 +69,7 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01). These rules were
   their flags; an ordered comparison does not clear them.
 - Changed SQL means the gate is rerun on the new bytes before any close; old flag clearances do not cover edited work.
 - In `PRODUCED FILES:`, write each path exactly as the packet's EXPECTED OUTPUT spells it: relative to the project root, never an absolute path.
+
+## Grounded stage reviews
+
+Give each framing term the catalog field or passage and its locator. Carry exactly those term names into feasibility. On a partly or no confirmation, record the evidence limit and a boolean `meaning_holds` against the locked definition.

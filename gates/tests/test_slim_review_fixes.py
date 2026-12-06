@@ -239,7 +239,7 @@ class Stage12(unittest.TestCase):
         return run_gate("G2F", r, record=False)
 
     def test_g2f_question_yes_term_partly_fails_then_owner_proceed_passes(self):
-        terms = [{"term": "active customer", "confirmed": "yes"}, {"term": "order amount", "confirmed": "partly"}]
+        terms = [{"term": "active customer status", "confirmed": "yes"}, {"term": "order amount", "confirmed": "partly"}]
         rec = self._g2f_base(self.copy(), terms)
         f = failed(rec)
         self.assertIn("Question question-1 no term weaker than the question unless the owner ruled", f)
@@ -253,9 +253,9 @@ class Stage12(unittest.TestCase):
         self.assertEqual(rec["result"], "PASS", failed(rec))
 
     def test_g2f_all_yes_terms_pass_and_bad_term_shape_fails(self):
-        rec = self._g2f_base(self.copy(), [{"term": "active customer", "confirmed": "yes"}])
+        rec = self._g2f_base(self.copy(), [{"term": "active customer status", "confirmed": "yes"}, {"term": "order amount", "confirmed": "yes"}])
         self.assertEqual(rec["result"], "PASS", failed(rec))
-        rec = self._g2f_base(self.copy(), [{"term": "active customer", "confirmed": "maybe"}])
+        rec = self._g2f_base(self.copy(), [{"term": "active customer status", "confirmed": "maybe"}])
         self.assertIn("Question question-1 term confirmations well-formed", failed(rec))
 
 

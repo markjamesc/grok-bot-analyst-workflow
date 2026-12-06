@@ -37,7 +37,7 @@ class RulingEnforcesConditions(unittest.TestCase):
     def project(self, confirmed="partly", feas="partly", accept=("partly",), limit=LIMIT, rec_limit=LIMIT, bound=None,
                 measured=None, owner_decision=None, quote=I5.QUOTE, r=None):
         r = r or self.c.copy()
-        t1 = {"term": "active customer status", "confirmed": confirmed, "reason": "status flag only partly populated"}
+        t1 = {"term": "active customer status", "confirmed": confirmed, "meaning_holds": True, "reason": "status flag only partly populated"}
         if rec_limit is not None:
             t1["limit"] = rec_limit
         if measured is not None:

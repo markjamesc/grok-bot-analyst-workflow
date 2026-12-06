@@ -2,6 +2,24 @@
 
 All notable changes to this design draft are recorded here. Dates are America/Chicago.
 
+## 0.8.3 — 2026-12-06
+
+- Final review pass: a judgment-rule term must be a locked Stage 2 term; each causal rule has its own weaker-claim fallback; a share branch’s action must match the Stage 1 result it binds; leftover Stage 5 wording no longer invites a review on the merits of the action.
+
+## 0.8.2 — 2026-12-06
+
+- Stage 5 applies the Stage 3 `decision_rule` to the warranted finding. The recommendation trace names `decision_rule_ref` and `applied_branch`. A recommendation that contradicts the locked mapping fails, unless a recorded gap takes the fallback. Governing questions for Stages 2, 3 and 5 sit near the top of the stage instructions and in the README.
+
+## 0.8.1 — 2026-12-06
+
+- Stage 3 is headed “One rule per kind of judgment.” Each rule grounds its inputs, including completeness and coverage, and maps verified inputs to the strongest supported answer, including what to report when inputs are incomplete. Kind labels are open; extra checks follow the claims a rule promises, not a closed list. A merge keeps every inherited fixture. Purpose lines sit at the top of the Stage 2 and Stage 3 sections (and in the README stage summary).
+
+## 0.8.0 — 2026-12-06
+
+- Stage 2 now restates the question in records and a slot map, seals a short independent challenge note before comparison, and records a disposition (`source`, `usage`, `objective`, `carried`, `asked`, or `unsupported`). A proxy cannot be settled by a source. At most two pairs may be carried; Stage 3 must design each carried pair. The Stakeholder may answer a remaining business-intent question; the owner is last; the lock message alone is not a settlement.
+
+Stage 2 binds reviewed terms to sources and owner choices. Feasibility sends changed meanings back for review. Stage 3 locks judgment rules and rate fixtures. Stage 5 traces recommendations to findings, evidence and the owner’s options. G2, G2F, G3 and G5 check review time.
+
 ## 0.7.3 — 2026-12-02 (Explorer role: calibration tweaks from stress test rounds 2 and 3)
 
 - **Limits note widened** (`docs/roles/explorer.md`): possibilities inferred only from the data's shape, and caveats that do not change the requested result, go in `LIMITS` with any suggested sensitivity check; amber only when the caveat can change the requested result.

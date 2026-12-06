@@ -40,6 +40,7 @@ STAGE3_REVIEWS = {
 
 # (regex on the check id, due phase, evidence kind). First match wins; the default is first_candidate / receipts.
 STAGE3_RULES = [
+    (re.compile(r"^Review cost logged for Stage 3$"), "final_review", "stage3_reviews"),
     (re.compile(r"^R: Methodology operations ledger "), "first_send", "ops"),
     (re.compile(r"^R: Methodology send identity "), "first_send", "ops"),
     (re.compile(r"^R: Methodology review coverage \S+ capture (?P<sid>.+)$"), "intake", "send_reply"),
@@ -91,6 +92,8 @@ def _evidence_exists(root, stage, kind, m):
         return s is None or s.get("reply") is not None or s.get("capture") is not None
     if kind == "replies":
         return any(s.get("reply") is not None for s in _ops_sends(root, stage))
+    if kind == "stage3_reviews":
+        return all(_exists(root, path) for path in STAGE3_REVIEWS.values())
     if kind == "review":
         return _exists(root, STAGE3_REVIEWS.get(m.group("label"), "")) if m else True
     if kind == "gate_record":

@@ -134,3 +134,10 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 - **Waits and pauses.** The Parent owns every open wait (5-minute check, 10-minute status or resend request,
   escalation 10 minutes later) and writes a `paused, waiting on <role or item>` ledger line whenever it stops work on
   an open run (docs/roles/parent.md).
+
+## Grounded review packets
+
+- Stage 2 first sends the Second Designer the locked decision, original question and approved sources only, and captures the independent note before the framing comparison packet. The comparison packet gives the Lead Designer, Second Designer and Risk Reviewer the same versions of every term source document and any catalog extract, with hashes and locators. The critique’s expected output includes `term_checks` for every row, both classifications, and a subject hash for the sealed note. A carried pair must appear in the Stage 3 packet as a judgment rule with `sensitivity`.
+- The feasibility packet lists the locked framing terms and requests `meaning_holds` for each partly or no term.
+- The blind Stage 3 packet requests independently derived `judgment_rules` in the same shape: ground each input, including completeness and coverage, then one general rule per kind that maps the verified inputs to the strongest answer they support, and what to report when they are incomplete. Compare the sealed designs by rule, input and condition id.
+- Stage 5 review packets identify the ledger and current G5P record. Ask the Second Designer to follow the trace from evidence to finding and from finding to action. Ask the Risk Reviewer to recompute the condition against the owner’s limits.

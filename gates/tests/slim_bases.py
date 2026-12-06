@@ -23,9 +23,9 @@ def check_result(rec, name):
     return hit[0]
 
 
-def build_stage12(tmp, spelled_brief=True):
+def build_stage12(tmp, spelled_brief=True, name="s12"):
     """Stages 1-2 locked through the hardened lock (receipt views rendered first)."""
-    base = os.path.join(tmp, "s12")
+    base = os.path.join(tmp, name)
     old = F.BRIEF
     try:
         if spelled_brief:
@@ -37,13 +37,13 @@ def build_stage12(tmp, spelled_brief=True):
     return base
 
 
-def build_through_g4d(tmp):
+def build_through_g4d(tmp, design_extra=None):
     """All five stages on an R-certified project: G1..G4d recorded PASS, Stage 5 ledger, reviews and owner approval."""
     base = os.path.join(tmp, "s15")
     F.build_r_certified_project(base)
     F.add_stage2(base, os.path.join(tmp, "pin15"))
     F.add_feasibility(base)
-    F.add_stage3(base)
+    F.add_stage3(base, design_extra=design_extra)
     F.add_stage4_outputs(base)
     for g in ("G1", "G2", "G2F", "G3S", "G3K", "G3", "G4a", "G4b", "G4c", "G4d"):
         if g == "G4c":

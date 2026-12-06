@@ -71,3 +71,15 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 - **After reruns.** Use the Gate Runner's rerun records and issue a new clearance version for the current flag ids.
   Re-review changed design meaning even when a flag id is unchanged. An earlier clearance does not approve edited
   work.
+
+## Grounded stage reviews
+
+Open each source at its locator. Confirm whose attribute or statement it records and when. A tag establishes that a ticket was tagged. A customer message establishes what the customer said.
+
+For each partly or no term, compare the supported meaning with the locked meaning. A current address substituted for the address at offer date requires `meaning_holds: false`. Return it for Stage 2 review and owner lock.
+
+For each kind of judgment, check that one general rule maps the verified inputs to the strongest answer they support, and that the design says how to verify those inputs and what to report when they are incomplete. Work the bounded, no-rate and extreme evidence-state rows by hand, including an intact roster with no follow-up and a missing roster. Name a rule and condition by id where the calculation succeeds but the conclusion is false. Explain which check catches it. For each `not_applicable` branch or coverage excuse, open the cited check and determine whether it covers every eligible unit’s outcome.
+
+Recompute each number in the trace condition, including trial cost against the cap and achievable precision against the threshold. Check that `applied_branch` is the branch the sealed condition actually falls in, and that the recommended action is the one the locked decision rule selects for that branch (or the fallback, if a recorded gap is shown in the deliverable).
+
+Check the assembled question for a missing slot (window, unit, or what a blank record means) and for a causal claim inferred from a plain comparison. Confirm whether each source defines the term or only stands in for it.

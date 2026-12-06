@@ -23,24 +23,34 @@ Every bot in this version is a Grok Bot, so they share one model family. Separat
 | Parent | Orchestrator | Pins the workflow, writes the persona and runs the Stakeholder group chat, packs and sends packets, routes reviews, puts decisions to the owner and records his approvals, escalates. Does not run gates, capture, seal or close, execute SQL, or advance a stage; does not author analysis or interpretation. |
 | Coordinator | Operational role | Requests each gate run with an attempt id and advances a stage only on a PASS for the attempt it requested (`python3 -m gates.attempt`); counts repairs. |
 | Gate Runner | Operational role | Runs every Python gate (G0–G6, G5P, GD, GP) and the capture, promote, seal and close tools; records every outcome under the Coordinator's attempt id. |
-| Database Connector | Operational role | Executes the SQL Analyst's SELECT-only SQL read-only on the frozen snapshot (feasibility, G3S, Stage 4) and returns the identity of the snapshot it actually opened. |
+| Database Connector | Operational role | Executes the SQL Analyst's SELECT-only SQL read-only on the frozen snapshot (Stage 2 catalog metadata on request, feasibility, G3S, Stage 4) and returns the identity of the snapshot it actually opened. |
 | Stakeholder | Child bot | Stages 1–2 only. Plays the business person in a group chat with the owner and the parent: opens the case, answers clarifying questions from the brief, reacts to the framing. Reads only the public brief and a persona written from it; never locks anything. |
 | Lead Designer | Child bot | Writes the Stage 1 decision document, drafts Stages 2–3, and writes the Stage 5 write-up. |
 | Second Designer | Child bot | Writes an independent Stage 3 design before seeing the lead's, then compares; also Stage 2 critique and Stage 5 inference review. |
 | Risk Reviewer | Child bot | Checks framing at Stage 2, red-teams the design at Stage 3, reviews source gates and post-reconciliation evidence, and audits every number at Stage 5. |
 | Analyst R-A | Child bot | Independent judged analysis in R. |
 | Analyst R-B | Child bot | Second independent judged analysis in R. Does not see R-A before freeze. |
-| SQL Analyst | Child bot | SELECT-only SQL: data-feasibility check, Stage 3 source gates (Gate Runner runs them through the Database Connector, Risk Reviewer reviews), and an independent Stage 4 computation on the frozen hashed snapshot. |
+| SQL Analyst | Child bot | SELECT-only SQL: Stage 2 catalog metadata on request, data-feasibility check, Stage 3 source gates (Gate Runner runs them through the Database Connector, Risk Reviewer reviews), and an independent Stage 4 computation on the frozen hashed snapshot. |
 
 Role instructions: [docs/roles/](docs/roles/). Operational roles (repair round 1, 2026-11-22): the **Gate Runner** runs every gate and the capture, promote, seal and close tools; the **Database Connector** executes the SQL Analyst's SELECT-only SQL read-only on the frozen snapshot and reports the snapshot it opened; the **Coordinator** requests each gate run with an attempt id and advances a stage only on a PASS for the attempt it requested. The parent orchestrates and never does those three jobs itself. **Stage 5 reuses these existing bots:** the Lead Designer writes the interpretation, the Second Designer checks the inference, and the Risk Reviewer audits every number (and may recompute arithmetic from sealed results, but never sees the answer key). There are no dedicated finish bots.
 
 ## Stages
 
 1. **Start** — a live conversation in a group chat: the Stakeholder opens, the parent asks clarifying questions, the owner weighs in; every message relied on is captured exactly. The Lead Designer writes the Stage 1 decision document (agreed decision and question) from the brief and the captures; the owner locks it in his own words; the parent pins the workflow and the Gate Runner runs G1.
-2. **Framing** — turn the decision into one precise question, talked through with the Stakeholder in the same group chat and locked by the owner in his own words.
-3. **Design** — lock how the question will be measured and tested. A **data-feasibility gate** sits between Stage 2 and Stage 3. In Stage 3 the SQL Analyst writes the SQL source gates; the Gate Runner runs them through the Database Connector.
+2. **Framing** — turn the decision into one precise question, talked through with the Stakeholder in the same group chat and locked by the owner in his own words. Ground each concept in the records that instantiate it (field definitions, not record values).
+3. **Design** — lock how the question will be measured and tested. Compress the possible evidence states into one rule that maps verified inputs to the strongest answer they support. A **data-feasibility gate** sits between Stage 2 and Stage 3. In Stage 3 the SQL Analyst writes the SQL source gates; the Gate Runner runs them through the Database Connector.
 4. **Execution** — write and check the code (R-A, R-B, and SELECT-only SQL on the frozen hashed snapshot). The Gate Runner reconciles SQL against R (G4b); the Risk Reviewer then checks the reconciled evidence.
 5. **Finish** — interpret the sealed results and recommend an action. Scoring happens only after the freeze, by someone who was not a live role.
+
+For the Stage 2 meaning check, Stage 3 claim grounds and Stage 5 decision trace, see [grounded stage reviews](docs/stages.md#grounding-questions-judgments-and-recommendations).
+
+| Stage | Job | Governing question |
+|---|---|---|
+| 2 | Meaning | What in the records gives the question's terms their meaning? |
+| 3 | Ground | What conditions would make an answer warranted? |
+| 5 | Judgment | What does the evidence warrant us in saying, and which available action does that warranted finding select under the decision criteria fixed before the results were seen? |
+
+Stage 2: ground each concept in the records that instantiate it. Stage 3: compress the possible evidence states into one rule that maps verified inputs to the strongest answer they support ([one rule per kind of judgment](docs/stages.md#stage-3--one-rule-per-kind-of-judgment)).
 
 Details: [docs/stages.md](docs/stages.md) and [docs/explainer.md](docs/explainer.md).
 
@@ -50,7 +60,7 @@ These are design requirements for this draft. Items 1, 8 and 9 have Python gate 
 
 1. **Python gates with parity tests** against the current R gates. Implemented: see [Status](#status).
 2. **Analysis stays in R.** SQL is SELECT-only (feasibility, Stage 3 source gates, and an independent Stage 4 computation on the frozen hashed snapshot). The Gate Runner runs the SQL source gates at Stage 3 (the Database Connector executes them) and reconciles SQL against R at Stage 4 (G4b). The Risk Reviewer reviews the source gates and, after reconciliation, the evidence.
-3. **Data-feasibility gate** between Stage 2 and Stage 3: `yes` / `partly` / `no`, with a reason. Stages 1 and 2 stay blind to the data. Data must never shape or add questions. A `partly` or `no` goes to the owner.
+3. **Data-feasibility gate** between Stage 2 and Stage 3: `yes` / `partly` / `no`, with a reason. Stage 2 grounds terms in documented schema and code definitions while case observations stay sealed. A material change in meaning returns to Stage 2 for review and owner lock. Other limits follow the owner's conditional ruling.
 4. **Fewer, clearer rules**, backed by the evidence rules below.
 5. **Greater autonomy.** Escalate only materially consequential analytical or business changes, and genuinely required approvals.
 6. **Persistent lessons** from benchmark runs: process lessons only, never keys or case answers. See [docs/lessons.md](docs/lessons.md).
@@ -129,3 +139,5 @@ This is design documentation plus the Python gate implementation.
 - No workflow has been started from these gates yet.
 
 Details and test commands: [gates/README.md](gates/README.md) and [docs/gates.md](docs/gates.md).
+
+See the [rc25 grounded terms, judgment rules and recommendation traces](docs/gates.md#rc25-grounded-terms-judgment-rules-and-recommendation-traces) for the stage checks and reviewer duties.
