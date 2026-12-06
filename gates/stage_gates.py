@@ -939,7 +939,7 @@ def _branch_answer(g, branch, fixture, columns):
 
 
 # Documented default kind labels only. The gate does not restrict `kind` to this list.
-DEFAULT_JUDGMENT_KINDS = ("share", "rate", "difference", "comparison", "effect", "causal")
+DEFAULT_JUDGMENT_KINDS = ("share", "difference", "effect")  # documented defaults; aliases such as rate or comparison may be used as labels
 SHARE_KIND_LABELS = frozenset({"rate", "share", "proportion"})
 
 
@@ -951,7 +951,7 @@ def _claim_rank(name):
 
 
 
-def _input_grounds_ok(rule, resolves):
+def _input_grounds_ok(rule, resolves, terms=None):
     names = list(rule.get("inputs") or []) if _strings(rule.get("inputs")) else []
     grounds = _rows(rule.get("input_grounds"))
     by = {}
@@ -963,6 +963,8 @@ def _input_grounds_ok(rule, resolves):
             continue
         by[name] = gnd
         if not (_written(gnd.get("establishes")) and _written(gnd.get("term")) and resolves(_obj(gnd.get("completeness")))):
+            ok = False
+        if terms is not None and gnd.get("term") not in terms:
             ok = False
         absence = bool(gnd.get("absence"))
         if "coverage" in gnd:
@@ -993,6 +995,8 @@ def judgment_rule_checks(g, d):
     decision = R_STEP["G1"][1]
     g.use(manifest)
     g.use(decision)
+    g.use(R_STEP["G2"][1])
+    terms = {row.get("term") for row in _rows((_plain(R_STEP["G2"][1], g) or {}).get("terms")) if _written(row.get("term"))} or None
     meth = _obj((_plain(R_STEP["G3"][1], g) or {}).get("methodology"))
     ceiling = _obj(meth.get("analytical_target")).get("allowed_claim_types") or []
     results = [a.get("result") for a in _rows((_plain(decision, g) or {}).get("actions_per_result"))]
@@ -1006,7 +1010,7 @@ def judgment_rule_checks(g, d):
                 and check["id"] in ids.get(check["kind"], {}))
 
     declared = bool(rules) and len(_index(rules)) == len(rules)
-    bad_conditions, bad_branches, bad_grounds, bad_assumptions, bad_merges = [], [], [], [], []
+    bad_conditions, bad_branches, bad_grounds, bad_assumptions, bad_merges, bad_causal = [], [], [], [], [], []
     causal = False
     for rule in rules:
         rid, kind = rule.get("id"), rule.get("kind")
@@ -1017,7 +1021,8 @@ def judgment_rule_checks(g, d):
                          and _strings(types) and all(t in ceiling for t in types)
                          and conditions and _strings(fx) and all(f in fixtures for f in fx))
         rule_rank = max((_claim_rank(x) for x in types or []), default=-1)
-        if not _input_grounds_ok(rule, resolves):
+        rule_causal_fallback = False
+        if not _input_grounds_ok(rule, resolves, terms):
             bad_grounds.append(rid)
         assumptions = _rows(rule.get("assumptions"))
         if _claims_causal(rule) and not all(_written(_obj(a).get("text")) and _written(_obj(a).get("if_wrong"))
@@ -1035,6 +1040,9 @@ def judgment_rule_checks(g, d):
                 bad_conditions.append((rid, cond.get("id")))
             elif _claims_causal(rule) and check["kind"] == "premise" and fallback.get("claim_type") in ("associational", "descriptive"):
                 causal = True
+                rule_causal_fallback = True
+        if _claims_causal(rule) and not rule_causal_fallback:
+            bad_causal.append(rid)
         merges = rule.get("merges")
         if merges is not None:
             merge_ok = isinstance(merges, list) and merges
@@ -1070,6 +1078,8 @@ def judgment_rule_checks(g, d):
           f"repair judgment_rules.branches, bound_columns, worked answers or Stage 1 result for {bad_branches}")
     g.add("Causal ceiling has a causal rule", "causal" not in ceiling or causal,
           "allowed_claim_types: add the rule or remove causal from the ceiling before lock")
+    g.add("Each causal rule has an associational or descriptive fallback", not bad_causal,
+          f"repair a premise whose failure leaves an associational or descriptive conclusion for {bad_causal}")
 
 
 def decision_flip_checks(g, d):
@@ -1643,17 +1653,26 @@ def decision_rule_checks(g, d):
     """Stage 3 locks how each judgment branch maps to a Stage 1 action, before results are seen."""
     rule = _obj(d.get("decision_rule"))
     g.use(R_STEP["G1"][1])
-    options = [r.get("action") for r in _rows((_plain(R_STEP["G1"][1], g) or {}).get("actions_per_result"))]
+    apr = _rows((_plain(R_STEP["G1"][1], g) or {}).get("actions_per_result"))
+    options = [r.get("action") for r in apr]
+    result_action = {r.get("result"): r.get("action") for r in apr}
     branches = _obj(rule.get("branches"))
-    share = any(_promises_share(r) for r in _rows(d.get("judgment_rules")))
-    needed = ("exact", "bounded", "no_rate") if share else ()
+    share_rules = [r for r in _rows(d.get("judgment_rules")) if _promises_share(r)]
+    needed = ("exact", "bounded", "no_rate") if share_rules else ()
+    agrees = True
+    for jr in share_rules:
+        for name in needed:
+            res = _obj(_obj(jr.get("branches")).get(name)).get("result")
+            if res in result_action and branches.get(name) not in (None, result_action[res]):
+                agrees = False
     ok = (_written(rule.get("id")) and rule.get("fallback") in options and bool(branches)
           and "gap" not in branches
           and all(_written(k) and v in options for k, v in branches.items())
-          and all(name in branches for name in needed))
+          and all(name in branches for name in needed)
+          and agrees)
     g.add("Decision rule maps each judgment branch to a locked action", ok,
           "design.decision_rule needs an id, a fallback in the Stage 1 actions, and branches mapping to those actions"
-          + ("; a population share needs exact, bounded and no_rate branches" if share else "")
+          + ("; a population share needs exact, bounded and no_rate branches that match the Stage 1 result" if share_rules else "")
           + "; reserve the name gap")
 
 
@@ -1684,8 +1703,11 @@ def recommendation_trace_checks(g, claim, ledger, meth, sealed):
     action = trace.get("action")
     limits = trace.get("limits")
     limits_ok = _strings(limits, empty=True) and all(v in decision.get("limits", []) for v in limits)
+    locked_rule = _obj((_plain(GROK_DESIGN, g) or {}).get("decision_rule"))
+    selectable = {locked_rule.get("fallback"), *(_obj(locked_rule.get("branches")).values())}
     g.add(f"{label} trace uses locked options", objective_ok and limits_ok and action in options
-          and all(trace.get(k) in options and trace[k] != action for k in ("alternative", "if_condition_fails"))
+          and all(trace.get(k) in options and trace[k] != action and trace[k] in selectable
+                  for k in ("alternative", "if_condition_fails"))
           and _written(trace.get("alternative_why")), f"{label}.trace: repair objective.quote, action, alternative, alternative_why, if_condition_fails or limits")
     design = _plain(GROK_DESIGN, g) or {}
     locked = _obj(design.get("decision_rule"))

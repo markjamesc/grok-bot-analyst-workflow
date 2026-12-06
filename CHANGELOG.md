@@ -2,6 +2,10 @@
 
 All notable changes to this design draft are recorded here. Dates are America/Chicago.
 
+## 0.8.3 — 2026-12-06
+
+- Final review pass: a judgment-rule term must be a locked Stage 2 term; each causal rule has its own weaker-claim fallback; a share branch’s action must match the Stage 1 result it binds; leftover Stage 5 wording no longer invites a review on the merits of the action.
+
 ## 0.8.2 — 2026-12-06
 
 - Stage 5 applies the Stage 3 `decision_rule` to the warranted finding. The recommendation trace names `decision_rule_ref` and `applied_branch`. A recommendation that contradicts the locked mapping fails, unless a recorded gap takes the fallback. Governing questions for Stages 2, 3 and 5 sit near the top of the stage instructions and in the README.
