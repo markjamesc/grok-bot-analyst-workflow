@@ -205,6 +205,8 @@ def stage2_term_checks(g, f, convs):
     by_name = _index(terms, "term")
     subjects = {p: _read_text(g.root, p) or "" for p in f.get("review_subjects", [])
                 if text(p)} if isinstance(f.get("review_subjects"), list) else {}
+    for path in subjects:
+        g.use(path)
     lock = _plain(SH.lock_rel("2"), g) or {}
     cited = [r.get("statement") for r in _rows(f.get("sources")) if _written(r.get("use"))]
 
@@ -213,7 +215,7 @@ def stage2_term_checks(g, f, convs):
         path, locator = doc.get("path"), src.get("locator")
         if not (text(path) and path in subjects and ref_current(g.root, doc) and _written(locator)):
             return False
-        physical = os.path.relpath(safe_rel(g.root, path), os.path.realpath(g.root))
+        physical = os.path.relpath(os.path.realpath(safe_rel(g.root, path)), os.path.realpath(g.root))
         if any(SH.FORBIDDEN_INPUT_RE.search(p) or p.lower().startswith("data/") for p in (path, physical)):
             return False
         g.use(path)
@@ -578,7 +580,6 @@ def g3k(root):
 def g3(root):
     g = Gate("G3", root)
     g3_core_checks(g)
-    review_cost_checks(g, "3")
     g3_lock_checks(g)
     return g.result()
 
@@ -617,6 +618,7 @@ def g3_core_checks(g):
     next_stage_entry_checks(g, root, d)
     decision_flip_checks(g, d)
     judgment_rule_checks(g, d)
+    review_cost_checks(g, "3")
     rounding_tolerance_checks(g, d)
     design_version_checks(g, _plain(R_STEP["G3"][1], g))
     assembled_version_checks(g, root, _plain(R_STEP["G3"][1], g), d)
@@ -790,7 +792,7 @@ def _branch_answer(g, branch, fixture, columns):
 def judgment_rule_checks(g, d):
     rules = _rows(d.get("judgment_rules"))
     fixtures = _index(d.get("fixtures"))
-    manifest = "artifacts/stage3/source_gates/manifest.json"
+    manifest = G3S_MANIFEST
     decision = R_STEP["G1"][1]
     g.use(manifest)
     g.use(decision)
@@ -1416,8 +1418,7 @@ def finish_order_checks(g, root, c, ap, comps):
 def recommendation_trace_checks(g, claim, ledger, meth, sealed):
     label = f"Claim {claim.get('id')}"
     lex = _obj(meth.get("operational")).get("action_lexicon") or []
-    words = re.split(r"[\W_]+", str(claim.get("quote", "")).lower())
-    hit = any(text(word) and word.lower() in words for word in lex)
+    hit = text(claim.get("quote")) and M.m_words(claim["quote"], lex)
     recommendation = claim.get("type") == "recommendation"
     g.add(f"{label} action wording typed recommendation", not hit or recommendation,
           f"{label}.type: action wording in quote requires recommendation")
@@ -1425,7 +1426,7 @@ def recommendation_trace_checks(g, claim, ledger, meth, sealed):
         return
     trace = _obj(claim.get("trace"))
     stage1 = R_STEP["G1"][1]
-    for path in (stage1, GROK_DESIGN, R_STEP["G3"][1]):
+    for path in (stage1, GROK_DESIGN):
         g.use(path)
     decision = _plain(stage1, g) or {}
     options = [r.get("action") for r in _rows(decision.get("actions_per_result"))]
@@ -1486,6 +1487,7 @@ def recommendation_trace_checks(g, claim, ledger, meth, sealed):
 
 def claim_checks(g, root, c, dpaths):
     """The G5 claim checks, shared by G5 and the G5P precheck so that a precheck mirrors G5 exactly."""
+    g.use(R_STEP["G3"][1])
     s3 = _plain(R_STEP["G3"][1], g) or {}
     allowed = ((s3.get("methodology") or {}).get("analytical_target") or {}).get("allowed_claim_types") if isinstance(s3.get("methodology"), dict) else None
     allowed = [a for a in allowed if a in CLAIM_TYPES] if isinstance(allowed, list) and allowed else list(CLAIM_TYPES)
