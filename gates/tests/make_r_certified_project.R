@@ -19,6 +19,21 @@ dir.create(out, recursive = TRUE, showWarnings = FALSE)
 project_root <- normalizePath(out)
 add_extras <- function(name) {
   x <- extras[[name]]
+  if (name == "stage3_locked_design.json") {
+    p <- file.path(project_root, "artifacts", name)
+    v <- m_read(p)
+    v$methodology$analytical_target$allowed_claim_types <- list("descriptive", "recommendation")
+    v$methodology$operational$action_lexicon <- c(v$methodology$operational$action_lexicon, "expand")
+    for (key in names(extras$analytical_target)) {
+      v$methodology$analytical_target[[key]] <- extras$analytical_target[[key]]
+    }
+    if ("causal" %in% v$methodology$analytical_target$allowed_claim_types) {
+      v$methodology$modules$causal <- list(required = TRUE, rationale = "Selection can bias the group difference.",
+                                          plan = "Check assignment before estimating an effect.")
+    }
+    if (length(extras$premises)) v$methodology$premises <- extras$premises
+    t_write(project_root, file.path("artifacts", name), v)
+  }
   if (is.null(x)) return(invisible(NULL))
   p <- file.path(project_root, "artifacts", name)
   v <- m_read(p)

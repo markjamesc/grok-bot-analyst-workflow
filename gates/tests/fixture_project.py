@@ -78,6 +78,17 @@ def rj(root, rel):
         return json.load(fh)
 
 
+SCHEMA_PATH = "docs/stage2/catalog.md"
+SCHEMA_TEXT = ("active customer status: customers.active records the customer's status at the snapshot date.\n"
+               "order amount: orders.amount records the charged amount when the order was placed.\n")
+SCHEMA_REF = {"path": SCHEMA_PATH, "sha256": hashlib.sha256(SCHEMA_TEXT.encode()).hexdigest()}
+TERMS = [{"term": name, "meaning": meaning,
+          "source": {"kind": "field", "doc": SCHEMA_REF, "locator": field, "records": meaning},
+          "other_readings": []}
+         for name, field, meaning in [
+             ("active customer status", "customers.active", "the customer's status at the snapshot date"),
+             ("order amount", "orders.amount", "the charged amount when the order was placed")]]
+
 EXTRAS = {
     "stage1_decision.json": {"actions_per_result": [{"result": "above threshold", "action": "expand"},
                                                     {"result": "below threshold", "action": "hold"}],
@@ -88,7 +99,7 @@ EXTRAS = {
                                          {"statement": "ST2", "use": "preference"}]},
     "stage2_framing.json": {"population": "Active customers", "metric": "Order amount per customer", "threshold": 10,
                             "window": {"start": "2026-01-01", "end": "2026-03-31"},
-                            "review_subjects": ["docs/stage2/FRAMING_RECORD.md"],
+                            "terms": TERMS, "review_subjects": ["docs/stage2/FRAMING_RECORD.md", SCHEMA_PATH],
                             "sources": [{"brief_quote": "in the window 2026-01-01 to 2026-03-31"},
                                         {"statement": "ST1", "use": "fact"},
                                         {"statement": "ST3", "use": "clarification"}]},
@@ -174,6 +185,7 @@ CSV_ORDERS = "id,customer_id,amount\n1,c1,10\n2,c1,5.5\n3,c2,7\n4,c3,10\n"
 
 
 def build_r_project(root, last=4):
+    wt(root, SCHEMA_PATH, SCHEMA_TEXT)
     extras = os.path.join(os.path.dirname(root), os.path.basename(root) + "-extras.json")
     with open(extras, "w") as fh:
         json.dump(EXTRAS, fh)
@@ -190,11 +202,28 @@ def review(root, rel, role, subjects, findings=None):
                           "findings": findings if findings is not None else [{"id": "A1", "class": "advisory", "status": "open"}]})
 
 
+def add_cost(root, stage, roles=("second_designer", "risk_reviewer")):
+    os.makedirs(os.path.join(root, "artifacts"), exist_ok=True)
+    with open(os.path.join(root, "artifacts/review_costs.jsonl"), "a", encoding="utf-8") as stream:
+        for role in roles:
+            stream.write(json.dumps({"stage": stage, "role": role, "round": 1, "elapsed_minutes": 2}) + "\n")
+
+
 def add_stage2(root, pin_base):
     wt(pin_base, "docs/workflow.md", "pinned workflow text\n")
     wj(root, "artifacts/workflow_pin.json", {"base": pin_base, "commit": "a331d6c", "files": [ref(pin_base, "docs/workflow.md")]})
-    review(root, "artifacts/stage2/reviews/second_designer_critique.json", "second_designer", ["docs/stage2/FRAMING_RECORD.md"])
-    review(root, "artifacts/stage2/reviews/risk_reviewer_framing_check.json", "risk_reviewer", ["docs/stage2/FRAMING_RECORD.md"])
+    wt(root, SCHEMA_PATH, SCHEMA_TEXT)
+    framing = rj(root, "artifacts/stage2_framing.json")
+    subjects = framing["review_subjects"]
+    critique = "artifacts/stage2/reviews/second_designer_critique.json"
+    review(root, critique, "second_designer", subjects)
+    record = rj(root, critique)
+    record["term_checks"] = [{"term": row["term"], "verdict": "no_competing_reading",
+                              "reason": "The catalog identifies the attribute and its reference time."}
+                             for row in framing["terms"]]
+    wj(root, critique, record)
+    review(root, "artifacts/stage2/reviews/risk_reviewer_framing_check.json", "risk_reviewer", subjects)
+    add_cost(root, "2")
     add_live_stakeholder(root)
 
 
@@ -205,8 +234,15 @@ def add_feasibility(root, feas="yes", extra_q=None):
                        {"table": "orders", "column": "amount", "type": "real"},
                        {"table": "customers", "column": "id", "type": "text", "primary_key": True}],
          "quality": [{"table": "orders", "column": "amount", "null_rate": 0.0}]}
+    framing = "artifacts/stage2_framing.json"
+    terms = rj(root, framing)["terms"] if os.path.isfile(os.path.join(root, framing)) else TERMS
+    q["terms"] = [{"term": row["term"], "confirmed": "yes"} for row in terms]
     if extra_q:
         q.update(extra_q)
+    for term in q["terms"]:
+        if term.get("confirmed") in ("partly", "no"):
+            term.setdefault("meaning_holds", True)
+    add_cost(root, "2F", ("risk_reviewer",))
     wj(root, "artifacts/stage2f_feasibility.json", {"stage": "2F", "questions": [q]})
     review(root, "artifacts/stage2f/reviews/risk_reviewer_feasibility.json", "risk_reviewer", ["artifacts/stage2f_feasibility.json"])
 
@@ -271,6 +307,13 @@ def add_stage3(root, sql_overrides=None, design_extra=None):
                                        {"reading": "at or above TH1", "action": "expand",
                                         "rule": {"column": "total", "op": ">=", "value": 10, "then": "expand", "else": "hold"}}]}],
               "review_subjects": ["artifacts/stage3_grok_design.json", "artifacts/stage3_locked_design.json"]}
+    design["judgment_rules"] = [{"id": "J1", "kind": "comparison", "claim_types": ["descriptive"],
+                                 "rule": "Compare each customer total with the threshold.",
+                                 "inputs": ["orders.amount", "orders.customer_id"], "fixtures": ["F1"],
+                                 "conditions": [{"id": "unique_orders", "condition": "Each order is counted once.",
+                                                 "check": {"kind": "source_gate", "id": "keys"},
+                                                 "if_fails": {"conclusion": "Withhold the customer total."}}]}]
+    add_cost(root, "3")
     design.update(design_extra or {})
     wj(root, "artifacts/stage3_grok_design.json", design)
     add_check_contract(root, gates)
@@ -520,6 +563,7 @@ DELIVERABLES = {"stage5-evidence.md": "Customer c1 spent 15.5 over 2 orders.\n",
 
 def build_r_certified_project(root):
     """An R-certified project: the R Procedure Gate CLI ran start..finish and finalize (make_r_certified_project.R)."""
+    wt(root, SCHEMA_PATH, SCHEMA_TEXT)
     extras = os.path.join(os.path.dirname(root), os.path.basename(root) + "-extras.json")
     with open(extras, "w") as fh:
         json.dump(dict(EXTRAS, deliverables={k: v.rstrip("\n") for k, v in DELIVERABLES.items()}), fh)
@@ -545,8 +589,12 @@ def claims_ledger(root, claims=None):
     s4 = "outputs/ra/summary.csv"
     claims = claims if claims is not None else [
         {"id": "C1", "type": "descriptive", "deliverable": "stage5-evidence.md", "quote": "Customer c1 spent 15.5 over 2 orders.",
-         "evidence": [ref(root, s4)]},
-        {"id": "C2", "type": "descriptive", "deliverable": "stage5-decision.md",
+         "rule": "J1", "evidence": [ref(root, s4)]},
+        {"id": "C2", "type": "recommendation",
+         "trace": {"findings": ["C1"], "objective": {"quote": "total order amount above 10"},
+                   "action": "expand", "alternative": "hold", "alternative_why": "Holding would exclude a qualifying customer.",
+                   "condition": {"statement": "The customer total is 15.5.", "status": "met", "evidence": [ref(root, s4)]},
+                   "if_condition_fails": "hold", "limits": ["Snapshot window only"]}, "deliverable": "stage5-decision.md",
          "quote": "Decision: expand for c1, whose total is above the threshold of 10.",
          "evidence": [ref(root, s4), ref(root, "artifacts/stage2_framing.json")]},
         {"id": "C3", "type": "descriptive", "deliverable": "monitoring-plan.md", "quote": "Monitor c1 and c2 each month.",
@@ -556,6 +604,7 @@ def claims_ledger(root, claims=None):
 
 def add_stage5(root, claims=None):
     lock_stage4(root)            # item 5: Stage 5 starts after the Stage 4 technical lock
+    add_cost(root, "5")
     claims_ledger(root, claims)
     subj = ["artifacts/stage5_claims.json"] + list(DELIVERABLES)
     # Role-prefixed finding ids (case02 change A9): the two Stage 5 reviews never share a finding id.
