@@ -898,11 +898,19 @@ These checks apply unconditionally. Existing runs use their pinned code. Re-pinn
 
 | MECHANICAL check | Gate / function |
 |---|---|
+| Stage 2 question sentence declared | G2 / stage2_question_map_checks |
+| Stage 2 question slots declared | G2 / stage2_question_map_checks |
+| Stage 2 independent note declared | G2 / stage2_note_checks |
+| Stage 2 independent note sealed before comparison | G2 / stage2_note_checks |
+| Stage 2 independent note mismatches are contested | G2 / stage2_note_checks |
 | Stage 2 terms declared | G2 / stage2_term_checks |
 | Stage 2 term sources found in approved documents | G2 / stage2_term_checks |
+| Stage 2 term sources state producer and time | G2 / stage2_term_checks |
 | Stage 2 terms appear in the reviewed framing | G2 / stage2_term_checks |
 | Stage 2 contested terms carry examples | G2 / stage2_term_checks |
-| Stage 2 contested terms settled by a source or the owner | G2 / stage2_term_checks |
+| Stage 2 proxies are not settled by source | G2 / stage2_term_checks |
+| Stage 2 contested terms settled by the Stage 2 disposition | G2 / stage2_term_checks |
+| At most two Stage 2 pairs are carried | G2 / stage2_term_checks and G3 / carried_term_rule_checks |
 | Second Designer term checks cover every term | G2 / stage2_term_checks |
 | Feasibility terms equal the framing terms | G2F / feasibility_term_binding_checks |
 | Partly or no terms state whether the meaning holds | G2F / feasibility_term_binding_checks |
@@ -911,6 +919,7 @@ These checks apply unconditionally. Existing runs use their pinned code. Re-pinn
 | Judgment rule conditions resolve and state what survives | G3, readiness and lock precheck / judgment_rule_checks |
 | Rate rules cover exact, bounded and no-rate results | G3, readiness and lock precheck / judgment_rule_checks |
 | Causal ceiling has a causal rule | G3, readiness and lock precheck / judgment_rule_checks |
+| Carried Stage 2 terms have a Stage 3 sensitivity rule | G3, readiness and lock precheck / carried_term_rule_checks |
 | Claim X action wording typed recommendation | G5P and G5 / recommendation_trace_checks |
 | Claim X trace uses locked options | G5P and G5 / recommendation_trace_checks |
 | Claim X findings resolve to rules and Stage 4 evidence | G5P and G5 / recommendation_trace_checks |
@@ -919,8 +928,8 @@ These checks apply unconditionally. Existing runs use their pinned code. Re-pinn
 
 | REVIEWER judgment | Role |
 |---|---|
-| Identify omitted consequential terms and competing readings. Test the separating example and the choice the owner actually made. | Second Designer |
-| Open the locator and verify the attribute, speaker and time. Compare partial support with the locked meaning. | Risk Reviewer |
+| Write the independent note; test omitted slots and terms; classify the separating example under both readings. | Second Designer |
+| Open the locator; confirm who recorded what and when, and whether the source defines the term or stands in for it; check the assembled question. | Risk Reviewer |
 | Independently derive the rules and identify consequential differences by condition. | Second Designer |
 | Work the rate branches and challenge outcome coverage and selection assumptions. | Risk Reviewer |
 | Test whether the finding’s wording implies an effect under a descriptive label and whether the condition favors the strongest alternative. | Second Designer |

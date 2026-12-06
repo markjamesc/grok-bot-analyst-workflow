@@ -137,7 +137,7 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 
 ## Grounded review packets
 
-- Stage 2 packets give the Lead Designer, Second Designer and Risk Reviewer the same versions of every term source document and any catalog extract, with hashes and locators. The critique’s expected output includes `term_checks` for every row.
+- Stage 2 first sends the Second Designer the locked decision, original question and approved sources only, and captures the independent note before the framing comparison packet. The comparison packet gives the Lead Designer, Second Designer and Risk Reviewer the same versions of every term source document and any catalog extract, with hashes and locators. The critique’s expected output includes `term_checks` for every row, both classifications, and a subject hash for the sealed note. A carried pair must appear in the Stage 3 packet as a judgment rule with `sensitivity`.
 - The feasibility packet lists the locked framing terms and requests `meaning_holds` for each partly or no term.
 - The blind Stage 3 packet requests independently derived `judgment_rules`. Compare the sealed designs by rule and condition id.
 - Stage 5 review packets identify the ledger and current G5P record. Ask the Second Designer to follow the trace from evidence to finding and from finding to action. Ask the Risk Reviewer to recompute the condition against the owner’s limits.

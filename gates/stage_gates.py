@@ -200,6 +200,135 @@ def _index(rows, key="id"):
     return {r[key]: r for r in _rows(rows) if _written(r.get(key))}
 
 
+
+SLOT_IDS = ("unit", "population", "exposure", "outcome", "window", "measure", "judgment")
+NOTE_REL = "artifacts/stage2/second_designer_note.json"
+SETTLE_KINDS = ("source", "usage", "objective", "carried", "asked", "unsupported")
+
+
+def stage2_question_map_checks(g, f):
+    """The locked question is restated in records and given explicit analytic slots."""
+    g.add("Stage 2 question sentence declared", _written(f.get("question_sentence")),
+          "framing.question_sentence restates the question in terms of the records")
+    slots = f.get("slots") if isinstance(f.get("slots"), dict) else {}
+    terms = _index(_rows(f.get("terms")), "term")
+    missing, bad = [], []
+    for sid in SLOT_IDS:
+        row = _obj(slots.get(sid)) if sid in slots else None
+        if row is None:
+            missing.append(sid)
+            continue
+        if _written(row.get("n/a")) and not text(row.get("term")):
+            continue
+        if _written(row.get("term")) and row.get("term") in terms:
+            continue
+        bad.append(sid)
+    g.add("Stage 2 question slots declared", not missing and not bad,
+          "framing.slots needs unit, population, exposure, outcome, window, measure and judgment, each a term id or n/a with a reason"
+          + (f"; missing: {missing}" if missing else "") + (f"; unresolved: {bad}" if bad else ""))
+
+
+def stage2_note_checks(g, f, critique):
+    """A short independent challenge is sealed before the Second Designer sees the drafted terms."""
+    note = _plain(NOTE_REL, g) or {}
+    present = _written(note.get("determinate_reason")) or (
+        _written(note.get("reading")) and _written(note.get("separating_example")))
+    g.add("Stage 2 independent note declared", present,
+          f"{NOTE_REL}: record a consequential alternative reading and separating example, or determinate_reason")
+    current = ref_of(g.root, NOTE_REL)
+    subjects = critique.get("subjects")
+    got = {s.get("path"): (s.get("sha256") or "").lower()
+           for s in subjects if isinstance(s, dict)} if isinstance(subjects, list) else {}
+    sealed = bool(current["sha256"]) and got.get(NOTE_REL) == current["sha256"]
+    g.add("Stage 2 independent note sealed before comparison", sealed,
+          "the Second Designer critique must list the independent note at its current hash before comparison")
+    if current["sha256"]:
+        g.use(NOTE_REL)
+    reading = note.get("reading")
+    if not _written(reading):
+        g.add("Stage 2 independent note mismatches are contested", True, "no alternative reading in the note")
+        return
+    found = any(SH.norm(reading).casefold() in [SH.norm(v).casefold() for v in row.get("other_readings") or []
+                                                if _written(v)]
+                for row in _rows(f.get("terms")))
+    g.add("Stage 2 independent note mismatches are contested", found,
+          f"the note's reading {reading!r} must appear in terms[].other_readings and be settled")
+
+
+def _stage1_text(g):
+    return _read_text(g.root, R_STEP["G1"][1]) or ""
+
+
+def _asked_settled(choice, cited, lock, convs):
+    sid = choice.get("statement")
+    who = choice.get("by")
+    if not (text(sid) and sid in cited and who in ("stakeholder", "owner")):
+        return False
+    for conv in convs:
+        statement = conv.statements.get(sid, {})
+        capture = conv.captures.get(statement.get("capture"), {})
+        if statement.get("capture") == lock.get("capture"):
+            continue
+        if not SH._in(statement.get("quote"), conv.bodies.get(statement.get("capture"))):
+            continue
+        if who == "stakeholder":
+            if capture.get("speaker") == "stakeholder" and statement.get("kind") == "clarification":
+                return True
+        elif SH._authorized(conv, statement):
+            return True
+    return False
+
+
+def _disposition_ok(row, src, approved, cited, lock, convs, g):
+    choice = _obj(row.get("settled_by"))
+    kind = choice.get("kind")
+    if kind == "source":
+        return src.get("relation") == "defines" and approved(choice if _obj(choice.get("doc")) else src)
+    if kind == "usage":
+        return approved(choice)
+    if kind == "objective":
+        quote = choice.get("quote")
+        return _written(quote) and SH.norm(quote).casefold() in SH.norm(_stage1_text(g)).casefold()
+    if kind == "carried":
+        readings = choice.get("readings")
+        return _strings(readings) and len({SH.norm(v).casefold() for v in readings}) >= 2
+    if kind == "asked":
+        return _asked_settled(choice, cited, lock, convs)
+    if kind == "unsupported":
+        return _written(choice.get("reason"))
+    return False
+
+
+def carried_term_rule_checks(g, d, fr=None):
+    """A Stage 2 carried pair is designed in Stage 3; agreement later does not settle the meaning."""
+    fr = fr if fr is not None else (_plain(R_STEP["G2"][1], g) or {})
+    missing = []
+    carried = 0
+    for row in _rows(fr.get("terms")):
+        choice = _obj(row.get("settled_by"))
+        if choice.get("kind") != "carried":
+            continue
+        carried += 1
+        want = {SH.norm(v).casefold() for v in (choice.get("readings") or []) if _written(v)}
+        found = False
+        for rule in _rows(d.get("judgment_rules")):
+            sens = _obj(rule.get("sensitivity"))
+            if sens.get("term") != row.get("term"):
+                continue
+            have = {SH.norm(v).casefold() for v in (sens.get("readings") or []) if _written(v)}
+            if want and want <= have:
+                found = True
+                break
+        if not found:
+            missing.append(row.get("term"))
+    g.add("Carried Stage 2 terms have a Stage 3 sensitivity rule", not missing,
+          f"terms {missing}: add judgment_rules[].sensitivity covering both readings" if missing
+          else "each carried pair has a Stage 3 rule")
+    if carried:
+        g.add("At most two Stage 2 pairs are carried", carried <= 2,
+              "carry at most two pairs; batch remaining choices as asked")
+
+
 def stage2_term_checks(g, f, convs):
     terms = _rows(f.get("terms"))
     by_name = _index(terms, "term")
@@ -209,6 +338,9 @@ def stage2_term_checks(g, f, convs):
         g.use(path)
     lock = _plain(SH.lock_rel("2"), g) or {}
     cited = [r.get("statement") for r in _rows(f.get("sources")) if _written(r.get("use"))]
+    critique = _plain("artifacts/stage2/reviews/second_designer_critique.json", g) or {}
+    stage2_question_map_checks(g, f)
+    stage2_note_checks(g, f, critique)
 
     def approved(src):
         doc = _obj(src.get("doc"))
@@ -222,42 +354,51 @@ def stage2_term_checks(g, f, convs):
         return SH.norm(locator).casefold() in SH.norm(subjects[path]).casefold()
 
     declared = bool(terms) and len(by_name) == len(terms)
-    sources, reviewed, examples, settled = [], [], [], []
+    sources, reviewed, examples, settled, provenance, proxies = [], [], [], [], [], []
+    carried = 0
     for row in terms:
         name, meaning = row.get("term"), row.get("meaning")
         src, readings = _obj(row.get("source")), row.get("other_readings")
         declared &= bool(_written(meaning) and src.get("kind") in ("field", "code", "event", "passage")
                          and _written(src.get("records")) and _written(src.get("locator"))
-                         and ref_current(g.root, src.get("doc")) and _strings(readings, empty=True))
+                         and ref_current(g.root, src.get("doc")) and _strings(readings, empty=True)
+                         and src.get("relation") in ("defines", "proxies"))
+        if src.get("kind") in ("field", "code", "event") and not (
+                _written(src.get("produced_by")) and _written(src.get("set_when"))):
+            provenance.append(name)
         if not approved(src):
             sources.append(name)
         if not (text(name) and text(meaning) and any(name in body and meaning in body for body in subjects.values())):
             reviewed.append(name)
         if not readings:
+            if src.get("relation") == "proxies":
+                proxies.append(name)
             continue
         ex = _obj(row.get("examples"))
         inside = ex.get("inside")
-        if not (_strings(inside) and len({SH.norm(v).casefold() for v in inside}) >= 2 and _strings(ex.get("outside"))):
+        if not (_strings(inside) and len({SH.norm(v).casefold() for v in inside}) >= 2
+                and _strings(ex.get("outside")) and _written(ex.get("differs_by"))):
             examples.append(name)
-        choice = _obj(row.get("settled_by"))
-        if choice.get("kind") == "source":
-            if approved(choice):
-                continue
-            sources.append(name)
-        sid = choice.get("statement")
-        if choice.get("kind") == "owner" and text(sid) and sid in cited:
-            if any(s.get("capture") != lock.get("capture") and SH._authorized(c, s)
-                   and SH._in(s.get("quote"), c.bodies.get(s.get("capture")))
-                   for c in convs for s in [c.statements.get(sid, {})]):
-                continue
-        settled.append(name)
-    g.add("Stage 2 terms declared", declared, "framing.terms needs unique names, meaning, source and other_readings")
+        if src.get("relation") == "proxies" and _obj(row.get("settled_by")).get("kind") == "source":
+            proxies.append(name)
+        if _obj(row.get("settled_by")).get("kind") == "carried":
+            carried += 1
+        if not _disposition_ok(row, src, approved, cited, lock, convs, g):
+            settled.append(name)
+    g.add("Stage 2 terms declared", declared, "framing.terms needs unique names, meaning, source, relation and other_readings")
     g.add("Stage 2 term sources found in approved documents", not sources,
           f"terms {sources}: cite a field, code, event path or passage found in an approved outcome-blind document sent to both reviewers")
+    g.add("Stage 2 term sources state producer and time", not provenance,
+          f"terms {provenance}: source.produced_by and source.set_when say who recorded the value and when it applies")
     g.add("Stage 2 terms appear in the reviewed framing", not reviewed, f"review_subjects must contain term and meaning for {reviewed}")
-    g.add("Stage 2 contested terms carry examples", not examples, f"terms {examples}: supply two distinct inside examples and one outside")
-    g.add("Stage 2 contested terms settled by a source or the owner", not settled, f"terms {settled}: repair settled_by and sources")
-    critique = _plain("artifacts/stage2/reviews/second_designer_critique.json", g) or {}
+    g.add("Stage 2 contested terms carry examples", not examples,
+          f"terms {examples}: supply two distinct inside examples, one outside, and differs_by")
+    g.add("Stage 2 proxies are not settled by source", not proxies,
+          f"terms {proxies}: a proxy cannot use settled_by source; record it for lock and G2F or change the scope")
+    g.add("Stage 2 contested terms settled by the Stage 2 disposition", not settled,
+          f"terms {settled}: repair settled_by (source, usage, objective, carried, asked or unsupported) and its evidence")
+    g.add("At most two Stage 2 pairs are carried", carried <= 2,
+          "carry at most two pairs; batch remaining choices as asked")
     checks = _rows(critique.get("term_checks"))
     valid = bool(checks) and len(checks) == len(by_name) and _index(checks, "term").keys() == by_name.keys()
     for row in checks:
@@ -266,12 +407,17 @@ def stage2_term_checks(g, f, convs):
         if verdict == "no_competing_reading":
             continue
         readings = term.get("other_readings")
-        valid &= bool(verdict in ("settled", "ask_owner") and _written(row.get("separating_example"))
+        lead_c, other_c = row.get("lead_class"), row.get("other_class")
+        differ = _written(lead_c) and _written(other_c) and SH.norm(lead_c).casefold() != SH.norm(other_c).casefold()
+        valid &= bool(verdict in ("settled", "ask_stakeholder", "ask_owner", "carried", "objective", "unsupported")
+                      and _written(row.get("separating_example"))
                       and _written(row.get("other_reading")) and _strings(readings)
                       and SH.norm(row["other_reading"]).casefold() in [SH.norm(v).casefold() for v in readings]
-                      and (verdict != "ask_owner" or _obj(term.get("settled_by")).get("kind") == "owner"))
+                      and _written(lead_c) and _written(other_c))
+        if differ:
+            valid &= bool(_obj(term.get("settled_by")).get("kind") in SETTLE_KINDS)
     g.add("Second Designer term checks cover every term", valid,
-          "critique.term_checks needs every framing term, its competing reading, separating example and verdict")
+          "critique.term_checks needs every framing term, its competing reading, separating example, both classifications and verdict")
 
 
 def feasibility_term_binding_checks(g, fr, qs):
@@ -618,6 +764,7 @@ def g3_core_checks(g):
     next_stage_entry_checks(g, root, d)
     decision_flip_checks(g, d)
     judgment_rule_checks(g, d)
+    carried_term_rule_checks(g, d)
     review_cost_checks(g, "3")
     rounding_tolerance_checks(g, d)
     design_version_checks(g, _plain(R_STEP["G3"][1], g))

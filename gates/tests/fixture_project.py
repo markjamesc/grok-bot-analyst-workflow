@@ -83,11 +83,14 @@ SCHEMA_TEXT = ("active customer status: customers.active records the customer's 
                "order amount: orders.amount records the charged amount when the order was placed.\n")
 SCHEMA_REF = {"path": SCHEMA_PATH, "sha256": hashlib.sha256(SCHEMA_TEXT.encode()).hexdigest()}
 TERMS = [{"term": name, "meaning": meaning,
-          "source": {"kind": "field", "doc": SCHEMA_REF, "locator": field, "records": meaning},
+          "source": {"kind": "field", "doc": SCHEMA_REF, "locator": field, "records": meaning,
+                     "relation": "defines", "produced_by": producer, "set_when": when},
           "other_readings": []}
-         for name, field, meaning in [
-             ("active customer status", "customers.active", "the customer's status at the snapshot date"),
-             ("order amount", "orders.amount", "the charged amount when the order was placed")]]
+         for name, field, meaning, producer, when in [
+             ("active customer status", "customers.active", "the customer's status at the snapshot date",
+              "the billing system", "at the snapshot date"),
+             ("order amount", "orders.amount", "the charged amount when the order was placed",
+              "order capture", "when the order was placed")]]
 
 EXTRAS = {
     "stage1_decision.json": {"actions_per_result": [{"result": "above threshold", "action": "expand"},
@@ -99,6 +102,14 @@ EXTRAS = {
                                          {"statement": "ST2", "use": "preference"}]},
     "stage2_framing.json": {"population": "Active customers", "metric": "Order amount per customer", "threshold": 10,
                             "window": {"start": "2026-01-01", "end": "2026-03-31"},
+                            "question_sentence": "Count each customer whose status is recorded as active at the snapshot date and whose charged order amounts at placement total above 10 in the locked window.",
+                            "slots": {"unit": {"term": "active customer status"},
+                                      "population": {"term": "active customer status"},
+                                      "exposure": {"n/a": "The question lists eligible customers; it does not compare exposure groups."},
+                                      "outcome": {"term": "order amount"},
+                                      "window": {"n/a": "The window is the locked framing window from 2026-01-01 to 2026-03-31."},
+                                      "measure": {"term": "order amount"},
+                                      "judgment": {"n/a": "The requested result is a descriptive listing, not a causal claim."}},
                             "terms": TERMS, "review_subjects": ["docs/stage2/FRAMING_RECORD.md", SCHEMA_PATH],
                             "sources": [{"brief_quote": "in the window 2026-01-01 to 2026-03-31"},
                                         {"statement": "ST1", "use": "fact"},
@@ -209,14 +220,36 @@ def add_cost(root, stage, roles=("second_designer", "risk_reviewer")):
             stream.write(json.dumps({"stage": stage, "role": role, "round": 1, "elapsed_minutes": 2}) + "\n")
 
 
+NOTE_REL = "artifacts/stage2/second_designer_note.json"
+DEFAULT_NOTE = {"determinate_reason": "The catalog identifies the attribute and its reference time for each declared term."}
+
+
 def add_stage2(root, pin_base):
     wt(pin_base, "docs/workflow.md", "pinned workflow text\n")
     wj(root, "artifacts/workflow_pin.json", {"base": pin_base, "commit": "a331d6c", "files": [ref(pin_base, "docs/workflow.md")]})
     wt(root, SCHEMA_PATH, SCHEMA_TEXT)
     framing = rj(root, "artifacts/stage2_framing.json")
+    template = EXTRAS["stage2_framing.json"]
+    changed = False
+    for key in ("question_sentence", "slots"):
+        if not framing.get(key):
+            framing[key] = template[key]
+            changed = True
+    for row in framing.get("terms") or []:
+        src = row.setdefault("source", {})
+        for field, value in (("relation", "defines"),
+                             ("produced_by", "the recorded source"),
+                             ("set_when", "at the time the source records")):
+            if not src.get(field):
+                src[field] = value
+                changed = True
+    if changed:
+        wj(root, "artifacts/stage2_framing.json", framing)
     subjects = framing["review_subjects"]
     critique = "artifacts/stage2/reviews/second_designer_critique.json"
-    review(root, critique, "second_designer", subjects)
+    if not os.path.isfile(os.path.join(root, NOTE_REL)):
+        wj(root, NOTE_REL, DEFAULT_NOTE)
+    review(root, critique, "second_designer", list(subjects) + [NOTE_REL])
     record = rj(root, critique)
     record["term_checks"] = [{"term": row["term"], "verdict": "no_competing_reading",
                               "reason": "The catalog identifies the attribute and its reference time."}

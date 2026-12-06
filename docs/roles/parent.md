@@ -89,3 +89,5 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 ## Grounded stage reviews
 
 Send the same hashed source documents and catalog extract to all three framing roles. Route a changed meaning through both Stage 2 reviews and a fresh owner lock before repeating feasibility. Append a review_costs.jsonl line with stage, role, integer round and elapsed_minutes for each reviewer round. G2F requires the Risk Reviewer. G2, G3 and G5 require both reviewers.
+
+At Stage 2, first send the Second Designer the locked decision, original question and approved sources only, and have the Gate Runner capture the independent note before issuing the framing comparison packet. Ask the Stakeholder for a captured clarification only when a usage or business-intent question remains after defining sources, approved usage, a quotable Stage 1 objective and, where allowed, a carried pair. Escalate to the owner only if the Stakeholder cannot answer. Never treat the Stakeholder's approval or the lock message as a settlement. Put proxies, carried pairs and asked selections in the lock packet.

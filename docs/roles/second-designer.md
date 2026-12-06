@@ -24,6 +24,7 @@
 
 ## Inputs
 - The full current subject files, whole, with their hashes
+- At Stage 2, first packet: the locked decision, original question and approved sources only, with no Lead Designer term meanings. Second packet, after your independent note is sealed: the framing, for term checks and comparison.
 - At Stage 3, first packet: the Stage 3 inputs only, with no Lead Designer draft or reasoning. Second packet, after your independent design is sealed: the lead's design, for comparison.
 
 ## Outputs
@@ -49,7 +50,7 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 
 ## Grounded stage reviews
 
-For every row of the term table, write a `term_checks` entry naming the term. Give the strongest other reading and an invented or outcome-blind example the readings classify differently. Use `settled` and quote the deciding source, or `ask_owner` when both readings remain plausible and the choice changes the count or action. Explain a verdict of `no_competing_reading`. Mark a missing consequential term must_fix.
+Before seeing the Lead Designer's framing, write the independent note: one consequential alternative reading with a separating case, or a reason the wording is determinate. After it is sealed, write a `term_checks` entry for every term, with both classifications of the separating example. Use `settled`, `objective`, `carried`, `ask_stakeholder`, `ask_owner` or `unsupported` as the disposition requires. Explain `no_competing_reading`. Matching classifications do not prove equivalence. Mark a missing slot, a missing term or a proxy treated as a definition must_fix. Compare the sealed note with the whole drafted question.
 
 Derive judgment_rules independently in the blind design. At comparison report differences by rule and condition id.
 

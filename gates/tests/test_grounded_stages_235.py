@@ -15,6 +15,17 @@ from gates.tests import fixture_project as F
 from gates.tests import slim_bases as B
 
 
+
+def refresh_stage2_lock(root):
+    """Re-bind the Stage 2 owner lock to the current framing after a test edit."""
+    from gates import stakeholder as SH
+    F.render_receipt_views(root, "2")
+    path = os.path.join(root, SH.lock_rel("2"))
+    if os.path.exists(path):
+        os.remove(path)
+    SH.lock(root, "2", "S2-M02", "Approved, lock the framing.")
+
+
 CRITIQUE = "artifacts/stage2/reviews/second_designer_critique.json"
 FRAMING = "artifacts/stage2_framing.json"
 EVIDENCE = "outputs/ra/summary.csv"
@@ -37,11 +48,15 @@ def framing_case(tmp, case, flawed):
             meaning, reading = reading, meaning
             examples = {"inside": ["June order delivered and kept", "June order delivered then returned"],
                         "outside": ["June order returned before delivery"]}
-        chat.insert(-1, ("S2-choice", "owner", "2026-11-09T10:03:00-06:00", choice))
+        chat.insert(-1, ("S2-choice", "stakeholder", "2026-11-09T10:03:00-06:00", choice))
         statements.append(("ST4", "S2-choice", "clarification", choice, None))
         framing["sources"].append({"statement": "ST4", "use": "clarification"})
-        locator, settled = ("orders.placed_at" if flawed else "orders.delivered_at"), {"kind": "owner", "statement": "ST4"}
-        verdict, separating = "ask_owner", "An order placed in June was returned before delivery."
+        locator, settled = ("orders.placed_at" if flawed else "orders.delivered_at"), {
+            "kind": "asked", "by": "stakeholder", "statement": "ST4"}
+        verdict, separating = "ask_stakeholder", "An order placed in June was returned before delivery."
+        classes = ("counts", "does not count")
+        differs = "whether the June order reached delivery"
+        producer, when = "the order system", "when the order was placed or delivered"
     else:
         term, meaning = "reported late", "customer says delivery missed the promised date"
         reading = "any mention of delivery timing"
@@ -53,22 +68,48 @@ def framing_case(tmp, case, flawed):
         locator = "ticket.message"
         schema = "ticket.message records the customer's words. Count a reported missed promise. Exclude future questions."
         verdict, separating = "settled", examples["outside"][0]
+        classes = ("counts as a report", "does not count")
+        differs = "a completed past arrival versus a future question"
+        producer, when = "the customer, in a message", "when the customer wrote about a completed delivery"
     body = f"{term}: {meaning}.\n{schema}\n"
     doc = {"path": F.SCHEMA_PATH, "sha256": hashlib.sha256(body.encode()).hexdigest()}
     if case == "2":
         settled = {"kind": "source", "doc": doc, "locator": "Exclude future questions"}
+    examples = dict(examples, differs_by=differs)
     row = {"term": term, "meaning": meaning, "source": {"kind": "field", "doc": doc, "locator": locator,
-           "records": schema}, "other_readings": [reading], "examples": examples, "settled_by": settled}
+           "records": schema, "relation": "defines", "produced_by": producer, "set_when": when},
+           "other_readings": [reading], "examples": examples, "settled_by": settled}
     if case == "1" and flawed:
         row["other_readings"] = []
         row.pop("settled_by")
+        row["examples"] = {"inside": examples["inside"], "outside": examples["outside"], "differs_by": differs}
     framing["terms"] = [row]
     framing["metric"] = meaning
     framing["analytical_question"] = f"How many customers {term} in the window?"
+    framing["question_sentence"] = f"Count each eligible customer for whom {meaning}."
+    framing["slots"] = {"unit": {"term": term}, "population": {"term": term},
+                        "exposure": {"n/a": "The question counts eligible customers, not exposure groups."},
+                        "outcome": {"term": term},
+                        "window": {"n/a": "The window is the locked framing window."},
+                        "measure": {"term": term},
+                        "judgment": {"n/a": "The result is a descriptive count, not a causal claim."}}
+    note = {"reading": reading, "separating_example": separating}
     with patch.multiple(F, EXTRAS=extras, SCHEMA_TEXT=body, CHAT2=chat, STATEMENTS2=statements):
         root = B.build_stage12(tmp, spelled_brief=False)
+    F.wj(root, F.NOTE_REL, note)
     critique = F.rj(root, CRITIQUE)
-    critique["term_checks"] = [{"term": term, "other_reading": reading, "separating_example": separating, "verdict": verdict}]
+    critique["term_checks"] = [{"term": term, "other_reading": reading, "separating_example": separating,
+                                "lead_class": classes[0], "other_class": classes[1], "verdict": verdict}]
+    F.wj(root, CRITIQUE, critique)
+    # Refresh the critique subject hash after rewriting the note.
+    critique = F.rj(root, CRITIQUE)
+    subjects = []
+    for item in critique.get("subjects", []):
+        path = item.get("path")
+        subjects.append(F.ref(root, path) if path == F.NOTE_REL else item)
+    if not any(s.get("path") == F.NOTE_REL for s in subjects):
+        subjects.append(F.ref(root, F.NOTE_REL))
+    critique["subjects"] = subjects
     F.wj(root, CRITIQUE, critique)
     return root
 
@@ -211,7 +252,7 @@ class BriefCases(unittest.TestCase):
                     F.wj(root, SG.OUTPUTS, outputs)
                     self.assertIn("Fixture bounded ra matches worked answer", B.failed(run_gate("G4a", root)))
 
-    def test_owner_settles_returned_order(self):
+    def test_stakeholder_clarification_settles_returned_order(self):
         self.check_case("1", "Second Designer term checks cover every term")
 
     def test_equivalent_late_delivery_phrasings(self):
@@ -267,7 +308,29 @@ class GroundingFaults(unittest.TestCase):
             with self.subTest(check=name):
                 self.fault("G2", FRAMING, lambda f: edit(f["terms"][0]), name)
 
-    def test_generic_lock_and_stakeholder_cannot_settle_choice(self):
+    def test_settled_by_data_source_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = run_gate("G2", framing_case(tmp, "2", False), record=False)
+            self.assertEqual(rec["result"], "PASS", B.failed(rec))
+
+    def test_settled_by_stakeholder_capture_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rec = run_gate("G2", framing_case(tmp, "1", False), record=False)
+            self.assertEqual(rec["result"], "PASS", B.failed(rec))
+
+    def test_stakeholder_quote_missing_from_capture_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = framing_case(tmp, "1", False)
+            rec_path = "artifacts/stage2/conversation.json"
+            record = F.rj(root, rec_path)
+            for statement in record["statements"]:
+                if statement.get("id") == "ST4":
+                    statement["quote"] = "This quote is not in the capture."
+            F.wj(root, rec_path, record)
+            self.assertIn("Stage 2 contested terms settled by the Stage 2 disposition",
+                          B.failed(run_gate("G2", root)))
+
+    def test_generic_lock_and_unrelated_remark_cannot_settle_choice(self):
         for sid in ("ST3", "ST-lock"):
             with self.subTest(sid=sid), tempfile.TemporaryDirectory() as tmp:
                 from gates import stakeholder as SH
@@ -276,9 +339,96 @@ class GroundingFaults(unittest.TestCase):
                 if sid == "ST-lock":
                     SH.statement(root, "2", sid, "S2-M02", "clarification", "Approved, lock the framing.")
                     framing["sources"].append({"statement": sid, "use": "clarification"})
-                framing["terms"][0]["settled_by"]["statement"] = sid
+                framing["terms"][0]["settled_by"] = {"kind": "asked", "by": "owner", "statement": sid}
                 F.wj(root, FRAMING, framing)
-                self.assertIn("Stage 2 contested terms settled by a source or the owner", B.failed(run_gate("G2", root)))
+                if sid != "ST-lock":
+                    refresh_stage2_lock(root)
+                self.assertIn("Stage 2 contested terms settled by the Stage 2 disposition",
+                              B.failed(run_gate("G2", root)))
+
+    def test_owner_fallback_still_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = framing_case(tmp, "1", False)
+            from gates import stakeholder as SH
+            SH.capture(root, "2", "S2-owner-choice", "owner", "2026-11-09T10:04:00-06:00",
+                       b"Count only a repeat order that reached delivery.\n")
+            SH.statement(root, "2", "ST-owner", "S2-owner-choice", "clarification",
+                         "Count only a repeat order that reached delivery.")
+            framing = F.rj(root, FRAMING)
+            framing["sources"].append({"statement": "ST-owner", "use": "clarification"})
+            framing["terms"][0]["settled_by"] = {"kind": "asked", "by": "owner", "statement": "ST-owner"}
+            F.wj(root, FRAMING, framing)
+            refresh_stage2_lock(root)
+            rec = run_gate("G2", root, record=False)
+            self.assertEqual(rec["result"], "PASS", B.failed(rec))
+
+    def test_slot_miss_fails(self):
+        self.fault("G2", FRAMING, lambda f: f["slots"].pop("window"), "Stage 2 question slots declared")
+
+    def test_unsealed_independent_note_fails(self):
+        root = self.projects.copy()
+        F.wj(root, F.NOTE_REL, {"determinate_reason": "rewritten after the critique was sealed"})
+        self.assertIn("Stage 2 independent note sealed before comparison",
+                      B.failed(run_gate("G2", root, record=False)))
+
+    def test_unmatched_note_mismatch_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = framing_case(tmp, "2", False)
+            F.wj(root, F.NOTE_REL, {"reading": "a delivery tag with no customer report",
+                                    "separating_example": "Tagged late, customer asked a future question"})
+            critique = F.rj(root, CRITIQUE)
+            critique["subjects"] = [F.ref(root, s.get("path")) if s.get("path") == F.NOTE_REL else s
+                                    for s in critique["subjects"]]
+            F.wj(root, CRITIQUE, critique)
+            self.assertIn("Stage 2 independent note mismatches are contested",
+                          B.failed(run_gate("G2", root)))
+
+    def test_objective_quote_settles_and_missing_quote_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = framing_case(tmp, "1", False)
+            framing = F.rj(root, FRAMING)
+            quote = "Active customers only."
+            framing["terms"][0]["settled_by"] = {"kind": "objective", "quote": quote}
+            F.wj(root, FRAMING, framing)
+            refresh_stage2_lock(root)
+            rec = run_gate("G2", root, record=False)
+            self.assertEqual(rec["result"], "PASS", B.failed(rec))
+            framing["terms"][0]["settled_by"] = {"kind": "objective", "quote": "The executive wants receipt."}
+            F.wj(root, FRAMING, framing)
+            refresh_stage2_lock(root)
+            self.assertIn("Stage 2 contested terms settled by the Stage 2 disposition",
+                          B.failed(run_gate("G2", root, record=False)))
+
+    def test_carried_pair_requires_stage3_sensitivity_rule(self):
+        root = self.projects.copy()
+        framing = F.rj(root, FRAMING)
+        term = framing["terms"][0]
+        term["other_readings"] = ["an alternative unit"]
+        term["examples"] = {"inside": ["Case A kept", "Case B kept"], "outside": ["Case C excluded"],
+                            "differs_by": "the unit of analysis"}
+        term["settled_by"] = {"kind": "carried", "readings": [term["meaning"], "an alternative unit"]}
+        # Put term+meaning already in review subjects; meaning unchanged so reviewed wording still holds.
+        F.wj(root, FRAMING, framing)
+        refresh_stage2_lock(root)
+        critique = F.rj(root, CRITIQUE)
+        critique["term_checks"][0] = {"term": term["term"], "other_reading": "an alternative unit",
+                                      "separating_example": "Case C excluded", "lead_class": "counts",
+                                      "other_class": "excludes", "verdict": "carried"}
+        F.wj(root, CRITIQUE, critique)
+        rec = run_gate("G2", root, record=False)
+        self.assertEqual(rec["result"], "PASS", B.failed(rec))
+        self.assertIn("Carried Stage 2 terms have a Stage 3 sensitivity rule",
+                      B.failed(run_gate("G3", root, record=False)))
+        design = F.rj(root, SG.GROK_DESIGN)
+        design["judgment_rules"][0]["sensitivity"] = {"term": term["term"],
+                                                      "readings": [term["meaning"], "an alternative unit"]}
+        F.wj(root, SG.GROK_DESIGN, design)
+        subjects = design.get("review_subjects") or [SG.GROK_DESIGN, SG.R_STEP["G3"][1]]
+        F.review(root, "artifacts/stage3/reviews/second_designer_compare.json", "second_designer", subjects)
+        F.review(root, "artifacts/stage3/reviews/risk_reviewer_red_team.json", "risk_reviewer", subjects)
+        rec = run_gate("G3", root, record=False)
+        self.assertNotIn("Carried Stage 2 terms have a Stage 3 sensitivity rule", B.failed(rec))
+
 
     def test_feasibility_checks_even_with_owner_proceed(self):
         self.fault("G2F", SG.FEASIBILITY, lambda f: f["questions"][0].update(terms=[]),

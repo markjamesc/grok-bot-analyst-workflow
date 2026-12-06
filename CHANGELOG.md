@@ -4,6 +4,8 @@ All notable changes to this design draft are recorded here. Dates are America/Ch
 
 ## 0.8.0 — 2026-12-06
 
+- Stage 2 now restates the question in records and a slot map, seals a short independent challenge note before comparison, and records a disposition (`source`, `usage`, `objective`, `carried`, `asked`, or `unsupported`). A proxy cannot be settled by a source. At most two pairs may be carried; Stage 3 must design each carried pair. The Stakeholder may answer a remaining business-intent question; the owner is last; the lock message alone is not a settlement.
+
 Stage 2 binds reviewed terms to sources and owner choices. Feasibility sends changed meanings back for review. Stage 3 locks judgment rules and rate fixtures. Stage 5 traces recommendations to findings, evidence and the owner’s options. G2, G2F, G3 and G5 check review time.
 
 ## 0.7.3 — 2026-12-02 (Explorer role: calibration tweaks from stress test rounds 2 and 3)

@@ -81,3 +81,5 @@ For each partly or no term, compare the supported meaning with the locked meanin
 Work the bounded and no-rate rows by hand. Name a rule and condition by id where the calculation succeeds but the conclusion is false. Explain which check catches it. For each `not_applicable` branch, open the cited check and determine whether it covers every eligible unit’s outcome.
 
 Recompute each number in the trace condition, including trial cost against the cap and achievable precision against the threshold.
+
+Check the assembled question for a missing slot (window, unit, or what a blank record means) and for a causal claim inferred from a plain comparison. Confirm whether each source defines the term or only stands in for it.
