@@ -926,4 +926,4 @@ These checks apply unconditionally. Existing runs use their pinned code. Re-pinn
 | Test whether the finding’s wording implies an effect under a descriptive label and whether the condition favors the strongest alternative. | Second Designer |
 | Recompute cost and precision from the cited evidence. | Risk Reviewer |
 
-The gates check presence, hashes and links. Reviewers judge truth, omissions and the strength of the inference. The Parent records review time. Appending a later round preserves earlier gate records.
+The gates check presence, hashes and links. Reviewers judge truth, omissions and the strength of the inference. The Parent appends one line per role and round to `artifacts/review_costs.jsonl`. For example, `{"stage":"2F","role":"risk_reviewer","round":1,"elapsed_minutes":4.5}` records the feasibility review. G2, G3 and G5 require both `second_designer` and `risk_reviewer`. The gate record reports `review_rounds` and `review_minutes` totaled over those role entries. Appending a later round preserves earlier gate records.
