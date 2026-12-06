@@ -22,3 +22,7 @@
 - Writing or changing SQL, the extract's content, or any analysis.
 - Querying a live system or a snapshot other than the one requested.
 - Seeing or asking for the private answer key.
+
+## Grounded stage reviews
+
+For a framing metadata request, return only the requested catalog definitions and keys with the frozen snapshot identity. Preserve the locator and the wording that describes whose attribute it is and when it applies.

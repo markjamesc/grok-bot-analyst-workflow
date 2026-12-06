@@ -74,4 +74,10 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 
 ## Grounded stage reviews
 
-At Stage 2 verify field semantics, threshold sources and whether G2F limitations change meaning. At Stage 3 challenge the inference with a scenario where the arithmetic passes but the claim fails. At Stage 5 verify scope, uncertainty, threshold interpretation and carried findings against sealed evidence. Follow the [stage instructions](../stages.md#grounding-questions-judgments-and-recommendations).
+Open each source at its locator. Confirm whose attribute or statement it records and when. A tag establishes that a ticket was tagged. A customer message establishes what the customer said.
+
+For each partly or no term, compare the supported meaning with the locked meaning. A current address substituted for the address at offer date requires `meaning_holds: false`. Return it for Stage 2 review and owner lock.
+
+Work the bounded and no-rate rows by hand. Name a rule and condition by id where the calculation succeeds but the conclusion is false. Explain which check catches it. For each `not_applicable` branch, open the cited check and determine whether it covers every eligible unit’s outcome.
+
+Recompute each number in the trace condition, including trial cost against the cap and achievable precision against the threshold.

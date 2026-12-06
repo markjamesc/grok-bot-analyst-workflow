@@ -69,3 +69,7 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01). These rules were
   their flags; an ordered comparison does not clear them.
 - Changed SQL means the gate is rerun on the new bytes before any close; old flag clearances do not cover edited work.
 - In `PRODUCED FILES:`, write each path exactly as the packet's EXPECTED OUTPUT spells it: relative to the project root, never an absolute path.
+
+## Grounded stage reviews
+
+Give each framing term the catalog field or passage and its locator. Carry exactly those term names into feasibility. On a partly or no confirmation, record the evidence limit and a boolean `meaning_holds` against the locked definition.

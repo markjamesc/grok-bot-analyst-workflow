@@ -44,7 +44,7 @@
 41. **Real alternatives.** Stage 1 lists keeping the current policy and waiting or deferring as options, and the question does not presuppose the hoped-for answer. Stage 5 recommends the best justified action with no change as a real option and states any causal claim separately.
 42. **Decision-flip fixtures and known answers.** Stage 3 declares hand-checkable fixtures for the exact threshold, pooling, missing values and duplicate joins (G3); Stage 4 checks every implementation against them even when the implementations agree (G4a).
 43. **Tolerances only for rounding.** A tolerance is declared at the design lock for fields where rounding legitimately differs, with a reason; every other field matches exactly, and no tolerance is widened after results are seen (C39).
-44. **Reviews are checkable and first answers are kept.** Each review does a task someone could repeat; each role's first sealed answer is kept when it revises; reproduce, hold up and fits the action are judged as three separate claims; the parent keeps a light review-cost log (`artifacts/review_costs.jsonl`).
+44. **Reviews are checkable and first answers are kept.** Each review does a task someone could repeat; each role's first sealed answer is kept when it revises; reproduce, hold up and fits the action are judged as three separate claims; the Parent records each round in `artifacts/review_costs.jsonl`, checked at G2, G2F, G3 and G5.
 
 ## Run cap (head-to-head test)
 

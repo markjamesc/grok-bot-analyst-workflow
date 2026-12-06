@@ -131,3 +131,5 @@ This is design documentation plus the Python gate implementation.
 - No workflow has been started from these gates yet.
 
 Details and test commands: [gates/README.md](gates/README.md) and [docs/gates.md](docs/gates.md).
+
+See the [rc25 grounded terms, judgment rules and recommendation traces](docs/gates.md#rc25-grounded-terms-judgment-rules-and-recommendation-traces) for the stage checks and reviewer duties.

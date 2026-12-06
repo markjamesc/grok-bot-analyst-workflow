@@ -63,3 +63,7 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01). These rules were
   substitute (known limits KL-LC1, KL-LC2).
 - **Building mode.** This role also builds and repairs gate tools outside live runs. Building and operating a pinned
   live run are separate assignments; no tool or gate is edited during a live run.
+
+## Grounded stage reviews
+
+Check that both framing reviewers receive the same hashed term sources. At G2F report any changed meaning to the Parent. Run G5P on each candidate ledger before review and placement. G2, G2F, G3 and G5 report review rounds and minutes.

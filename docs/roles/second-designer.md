@@ -49,4 +49,8 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01).
 
 ## Grounded stage reviews
 
-At Stage 2 test an interpretation-sensitive term against equivalent examples and a close case outside its definition. Check the source context and explain why the boundary matters. Use invented or approved outcome-blind examples. At Stage 3 independently derive the general rules, claim grounds and necessary conditions before seeing the lead design. At comparison, use boundary cases to check that each rule preserves the distinctions that change the judgment. At Stage 5 check what the evidence warrants. Then accept that finding provisionally and test whether the recommendation is preferable to its strongest feasible alternative under the owner's locked priorities and constraints. Name the condition on which your judgment turns. Follow the [stage instructions](../stages.md#grounding-questions-judgments-and-recommendations).
+For every row of the term table, write a `term_checks` entry naming the term. Give the strongest other reading and an invented or outcome-blind example the readings classify differently. Use `settled` and quote the deciding source, or `ask_owner` when both readings remain plausible and the choice changes the count or action. Explain a verdict of `no_competing_reading`. Mark a missing consequential term must_fix.
+
+Derive judgment_rules independently in the blind design. At comparison report differences by rule and condition id.
+
+Does the sealed evidence support the finding exactly as worded, including scope and uncertainty? Grant the finding and ask whether the alternative is the strongest feasible locked option and whether the condition decides between them. If uncertain, does the deliverable say what would change the recommendation?
