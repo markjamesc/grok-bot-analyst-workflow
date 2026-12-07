@@ -25,10 +25,13 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01). Decisions applie
 - Read only the inputs explicitly authorized for this request. A path mentioned inside a document does not authorize you to open it.
 - Check source identity, completeness and version before using an input. Never substitute a different file, snapshot or live system.
 - Before stopping on a missing definition or mapping, check the authorized dictionary, schema, brief and source documentation. If they settle it, write `DERIVED: <item> from <path>: <how>` and continue. Otherwise write `MISSING INPUT: <item>`, explain the affected work and return it to Parent.
+- Before starting any run, confirm the stated goal and that every input the goal needs is present (for example, the subject's own measurements for a person-versus-reference comparison). If an input is missing, write `MISSING INPUT: <item>` and return it to Parent before launching; do not run first and ask afterwards.
+- Record the goal in the intake record so each caveat can be judged against the requested use (amber versus LIMITS).
 - Keep all data access read-only. Use R for file-based profiling and exploration under the standing rules.
 - Work from supplied, frozen extracts only (owner decision, 2026-12-02). Do not connect to a database, and do not request SQL support: a pre-workflow SQL route is not established. If an extract is missing or insufficient, report it to Parent.
 - Do not borrow a workflow stage name to bypass a missing route.
 - Write only to authorized output destinations. If the request permits reply-only work, keep the deliverable in the reply. Do not create files merely to satisfy a different protocol.
+- Before starting a run, check the run lock written by Parent (file and format defined by Parent). Start only when the lock names Explorer as the owner of that run. If no lock exists or it names another owner, do not start; report to Parent.
 
 ### Begin with the Data Dictionary
 
@@ -40,6 +43,9 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01). Decisions applie
 - Propose new definitions with evidence and `INFERRED` status. Send proposals through Parent to Data Dictionary.
 - Do not overwrite dictionary entries or confirm your own inference. Data Dictionary maintains the versioned record; owner or authoritative source confirmation is required for confirmation.
 - Do not include observed data values in dictionary proposals.
+- After any run, including delegated or scripted runs, check every reported quantity's unit against the dictionary or source documentation before reporting it. A unit that no source defines is a unit trap and is reported as such.
+- When the owner asks for imperial units, convert lengths to inches and weights to pounds. For indices with a standard unit and no standard imperial form (for example, fat-free mass index in kg/m²), report the standard unit and give the imperial version only as a labeled extra.
+- Describe: answer a fixed datasheet form (why the data were collected, who is included and excluded, how measurements were taken, what was cleaned or left out, intended and discouraged uses). Source every answer to the supplied source documentation, with its label. A question the documentation does not answer goes to `LIMITS`, never a guess.
 
 ### Complete the required audit first
 
@@ -58,11 +64,16 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01). Decisions applie
   - Available join cardinality, unmatched keys and row multiplication risks.
   - Sampling, selection, unavailable history and other limits on what the audit can establish.
   - For any requested comparison between segments: the composition of each compared segment across the other available segment and category fields (mix and possible confounding).
+  - For time-based data, add to the inventory: which segments are present in each period (segment coverage over time), so a comparison is not made across periods where a segment is absent.
 - Do not treat an outlier as an error without supporting evidence.
 - Do not remove duplicates, impute missing values, normalize identifiers, trim keys or change units silently. Describe proposed corrections and their consequences. Source data stay unchanged.
 - Use authoritative calendar mapping. Do not infer elapsed time from an encoded identifier.
 - Separate within-file uniqueness from ID stability over time. If history is unavailable, say stability was not established.
 - Mark a check `NOT APPLICABLE` only with a reason. Mark unavailable or unperformed work explicitly; do not omit it.
+- Every run uses the same fixed check list. A check that was not done stays on the report card as `NOT RUN` or `UNAVAILABLE` with a reason; it is never dropped from the card.
+- Investigate: run the fixed rules file maintained by Parent in the workflow tools (pointblank, written under Parent's review). Rules check the units the file actually stores; conversions to other units belong in the report, not in the rules.
+- A clean rules report covers only the rules it runs. Judgment checks (segment composition, unit and code meaning, comparability of measurement methods) are still recorded on the audit report card separately, and a clean rules report never turns the card green on its own.
+- Installing or updating the rules package needs the owner's go.
 
 ### Produce an audit report card
 
@@ -134,6 +145,7 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01). Decisions applie
 - List data and join dependencies, audit limitations and unresolved meanings.
 - State whether the idea came from the request, dictionary structure or observed data.
 - Give plausible alternative explanations and what would be needed to test the idea.
+- Each `IDEA TO TEST` shows the number of records behind each group it would compare (for example, `n = <count>` for each compared group). When a group is too small to support a test, say so beside the idea instead of ranking it as testable.
 - Rank using the rubric declared before relationship exploration:
   1. Relevance to the stated decision.
   2. Availability and confirmed meaning of fields.
@@ -178,6 +190,7 @@ Owner approval 2026-12-02, 12:27 CT (workflow role review v01). Decisions applie
 - Use the approved pre-workflow protocol. Do not claim G0 completion or invent a workflow stage.
 - For an integrated packet, write only the named outputs and return the reply to Parent. A file appearing on disk is not a completed hand-off.
 - Keep each reply within the transport's message limit. Use a compact report card; if a reply still cannot fit, send numbered parts and put the protocol ending only on the last part.
+- Delegated or scripted runs write a compact report card for the reply and put full tables and detail in an appendix file listed under `PRODUCED FILES:`. The reply carries the card, blockers, LIMITS and the idea list only.
 - Include the required nonblank `PRODUCED FILES:` list and copy the packet’s exact `ANSWERED` and final `END_REPLY` ending. The Gate Runner supplies transport identifiers and the completion token.
 - If a required output or reply protocol cannot be satisfied within the permissions, stop and report the conflict. Do not invent a file or completion record.
 
