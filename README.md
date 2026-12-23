@@ -1,3 +1,6 @@
+> **Archived.**  
+> Successor — [ai-augmented-analyst-workflow (Version 1)](https://github.com/markjamesc/ai-augmented-analyst-workflow)
+
 # Grok Bot analyst workflow (design draft)
 
 This folder is the design of a Grok Bot team version of a five-stage analyst workflow. A parent orchestrates; three operational roles (Coordinator, Gate Runner, Database Connector) run the process tools; seven child roles do the analytical work (the Stakeholder only in Stages 1–2). It is published as a **public method repository**, a portable workflow design, not a case archive.
